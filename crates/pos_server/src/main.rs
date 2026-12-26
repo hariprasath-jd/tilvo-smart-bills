@@ -1,5 +1,6 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
+mod os_integration;
 mod updater;
 
 use pos_core::{
@@ -1026,7 +1027,11 @@ fn try_reopen_existing(db_path: &str, no_open: bool) -> bool {
 fn main() {
     let args: Vec<String> = env::args().collect();
     let no_open = args.iter().any(|a| a == "--no-open");
+    let refresh_shortcut = args.iter().any(|a| a == "--refresh-shortcut");
     let disable_lock = env::var("POS_DISABLE_APP_LOCK")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let disable_os_reg = env::var("POS_DISABLE_OS_REGISTER")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
 
@@ -1136,6 +1141,21 @@ fn main() {
                     Err(e) => log_line(&db_log, &format!("Scheduled daily backup error: {}", e)),
                 }
                 std::thread::sleep(std::time::Duration::from_secs(15 * 60));
+            }
+        });
+    }
+
+    if (!no_open || refresh_shortcut) && !disable_os_reg {
+        let reg_db = db_path.clone();
+        std::thread::spawn(move || {
+            match os_integration::ensure_os_app_registration(
+                &reg_db,
+                updater::APP_VERSION,
+                refresh_shortcut,
+            ) {
+                Ok(Some(msg)) => log_line(&reg_db, &msg),
+                Ok(None) => {}
+                Err(e) => log_line(&reg_db, &format!("OS app registration skipped: {}", e)),
             }
         });
     }

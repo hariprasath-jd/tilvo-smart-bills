@@ -420,7 +420,7 @@ pub fn spawn_windows_self_update(downloaded_exe: &Path, db_path: &str) -> Result
              copy /Y \"{new}\" \"{cur}\" >nul 2>&1\r\n\
          )\r\n\
          del /Q \"{new}\" >nul 2>&1\r\n\
-         start \"\" \"{cur}\"\r\n\
+         start \"\" \"{cur}\" --refresh-shortcut\r\n\
          del /Q \"%~f0\" >nul 2>&1\r\n",
         pid = pid,
         cur = cur_str,
