@@ -1,84 +1,306 @@
-# Tilvo Smart Bills - Offline-First Retail POS (Windows 7 SP1 Ready)
+<div align="center">
 
-An offline-first GST Retail Point of Sale built with **Rust + Tauri v1.6 + SQLite** and engineered specifically to run reliably on **Windows 7 SP1 (32-bit & 64-bit)** as well as Windows 8.1/10/11 and Linux.
+<img src="src-tauri/icons/icon.png" alt="Tilvo Smart Bills logo" width="88" height="88" />
 
-## Two Editions (Compiled from One Source Tree)
+# Tilvo Smart Bills
 
-| Edition | Cargo Feature | Data Directory | Pre-Loaded Data |
-| --- | --- | --- | --- |
-| **Main Retail** | *(default)* | `%LOCALAPPDATA%\TilvoSmartBills\` | **None** — runs a one-time **Initial Store Setup Wizard** to create the store profile & owner Admin account. Zero demo credentials or sample items compiled in. |
-| **Demo** | `--features demo` | `%LOCALAPPDATA%\TilvoSmartBillsDemo\` | Pre-loaded sample store, 18 products, 3 customers, and `DEMO` badge (isolated from live data). |
+**Offline-first Indian GST Retail POS built in Rust — fast, encrypted, and engineered for Windows 7 SP1 through Windows 11.**
+
+[![Latest Release](https://img.shields.io/github/v/release/hariprasath-jd/tilvo-smart-bills?color=0d7a5f&label=release&style=flat-square)](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/latest)
+[![Build Status](https://img.shields.io/github/actions/workflow/status/hariprasath-jd/tilvo-smart-bills/build-win7.yml?branch=main&label=win7%20build&style=flat-square)](https://github.com/hariprasath-jd/tilvo-smart-bills/actions/workflows/build-win7.yml)
+[![Platform](https://img.shields.io/badge/platform-Win%207%20SP1%20%7C%208.1%20%7C%2010%20%7C%2011%20%7C%20Linux-1d4ed8?style=flat-square)](#windows-7-sp1-compatibility)
+[![Rust](https://img.shields.io/badge/rust-1.77.2%20(static%20CRT)-b7410e?style=flat-square)](#building--testing-from-source)
+[![Encryption](https://img.shields.io/badge/database-AES--256--GCM%20%2B%20DPAPI-0f172a?style=flat-square)](#security--encryption)
+[![Tests](https://img.shields.io/badge/tests-49%20passing-0d7a5f?style=flat-square)](#building--testing-from-source)
+
+[Download v1.0.5](#-download-latest-release-v105) · [Screenshots](#-screenshots) · [Features](#-key-features) · [Roles](#-role-based-access-control) · [Security](#-security--encryption) · [Build from Source](#-building--testing-from-source)
+
+</div>
+
+---
+
+## Overview
+
+**Tilvo Smart Bills** is a standalone, single-executable retail billing and inventory application designed for shops that need **zero cloud dependency**, **rock-solid GST math**, and **encrypted local storage**—even on older 32-bit and 64-bit **Windows 7 SP1** PCs without installing VC++ Redistributables or external runtimes.
+
+- **Zero External DLLs:** Statically linked MSVC CRT (`+crt-static`) verified on every CI release build.
+- **Zero Cloud Required:** Runs 100% offline with bundled SQLite running entirely in RAM and persisted via **AES-256-GCM**.
+- **Exact Paise Accounting:** Every rupee, discount, tax split, and round-off is computed in integer paise (`i64`).
+- **Desktop App Experience:** Silent GUI launch (`no console window`), automatic **Desktop & Start Menu shortcuts** on Windows 7/8/10/11 (OneDrive-safe), and locked browser chrome.
+
+---
+
+## Download Latest Release (`v1.0.5`)
+
+> All Windows executables are native static-CRT builds audited in CI for **zero `VCRUNTIME` / `MSVCP140` / `UCRT` imports** and an embedded app icon. Download the `.exe` directly (or `.zip` if your browser flags raw executables).
+
+| Edition | Architecture | Standalone `.exe` | Portable `.zip` | Pre-Loaded Data |
+| :--- | :--- | :--- | :--- | :--- |
+| **Main Retail** | Windows **64-bit (`x64`)** | [TilvoSmartBills.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v1.0.5/TilvoSmartBills.exe) | [TilvoSmartBills-win7-x64.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v1.0.5/TilvoSmartBills-win7-x64.zip) | None — launches **Setup Wizard** |
+| **Main Retail** | Windows **32-bit (`x86`)** | [TilvoSmartBills-x86.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v1.0.5/TilvoSmartBills-x86.exe) | [TilvoSmartBills-win7-x86.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v1.0.5/TilvoSmartBills-win7-x86.zip) | None — launches **Setup Wizard** |
+| **Demo Sandbox** | Windows **64-bit (`x64`)** | [TilvoSmartBills-Demo.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v1.0.5/TilvoSmartBills-Demo.exe) | [TilvoSmartBills-Demo-win7-x64.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v1.0.5/TilvoSmartBills-Demo-win7-x64.zip) | 18 sample SKUs, 3 customers |
+| **Demo Sandbox** | Windows **32-bit (`x86`)** | [TilvoSmartBills-Demo-x86.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v1.0.5/TilvoSmartBills-Demo-x86.exe) | [TilvoSmartBills-Demo-win7-x86.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v1.0.5/TilvoSmartBills-Demo-win7-x86.zip) | 18 sample SKUs, 3 customers |
+
+On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Start Menu (Programs)** shortcuts and registers `App Paths` so you can find it directly from Windows Search on Windows 7, 8.1, 10, and 11.
+
+> **Demo Sandbox Default Credentials** *(not compiled into Main Retail builds)*:
+> `admin` / `admin123` (Store Owner) · `cashier` / `cashier123` (Cashier) · `suadmin` / `suadmin123` (Super Admin)
+
+---
+
+## Screenshots
+
+### Billing Terminal (Active Cart, Held Bill Tab & Live GST Summary)
+![Tilvo Smart Bills Billing Terminal](docs/screenshots/02-billing-pos.png)
+
+### Receipt Preview & A4 Tax Invoice Printing
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/03-bill-preview-80mm.png" alt="80mm Thermal Bill Preview" />
+      <br /><sub><b>Pre-Payment 80mm / 58mm Thermal Preview</b> (toggleable)</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/04-invoice-a4.png" alt="A4 GST Tax Invoice" />
+      <br /><sub><b>A4 GST Tax Invoice</b> (HSN summary, Place of Supply, amount in words)</sub>
+    </td>
+  </tr>
+</table>
+
+### Daily GST Reports & Shop Appearance
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/07-reports.png" alt="Daily Sales and GST Reports" />
+      <br /><sub><b>Daily Sales & GST Reports</b> (Sales, Expenses, Net Cash Flow, Slabs & HSN)</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/09-appearance.png" alt="Settings Appearance Tab" />
+      <br /><sub><b>Appearance & Display</b> (per-user Text Size & 90%–120% App Size + Live Preview)</sub>
+    </td>
+  </tr>
+</table>
+
+### Super Admin Operations (Encrypted Backups & Structured Logs)
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/10-su-admin-backups.png" alt="Encrypted Backups and Restore" />
+      <br /><sub><b>Backup & Restore</b> (daily scheduled AES-256-GCM backups + password-protected restore)</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/11-su-admin-logs.png" alt="Structured Application Log Viewer" />
+      <br /><sub><b>Application Logs</b> (filterable by level, module, and search text)</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><b>More Screenshots</b> (Login, Invoices, Inventory, Expenses)</summary>
+<br />
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/01-login.png" alt="Clean Login Screen" />
+      <br /><sub><b>Login Screen</b> (minimal, zero autofill clutter)</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/05-invoices.png" alt="Invoices List" />
+      <br /><sub><b>Sales Invoices</b> (Paid, Refunded, Repurchased badges & Credit Notes)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/06-inventory.png" alt="Inventory and Stock Management" />
+      <br /><sub><b>Inventory & Stock</b> (low-stock badges, categories, CSV import/export)</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/08-expenses.png" alt="Shop Expenses Tracker" />
+      <br /><sub><b>Shop Expenses Tracker</b> (category filters, cash vs digital split)</sub>
+    </td>
+  </tr>
+</table>
+</details>
+
+---
+
+## Two Editions (One Source Tree)
+
+| Edition | Cargo Feature | Data Directory (Windows) | Data Directory (Linux) | Behavior |
+| :--- | :--- | :--- | :--- | :--- |
+| **Main Retail** | *(default)* | `%LOCALAPPDATA%\TilvoSmartBills\` | `~/.local/share/TilvoSmartBills/` | Starts clean with **no sample data**. Runs a one-time **Initial Store Setup Wizard** to create store profile and Admin owner account. |
+| **Demo** | `--features demo` | `%LOCALAPPDATA%\TilvoSmartBillsDemo\` | `~/.local/share/TilvoSmartBillsDemo/` | Completely isolated database pre-loaded with sample retail data and a visible **`DEMO`** badge. |
+
+---
 
 ## Key Features
 
-- **Fast Billing Terminal**
-  - USB barcode scanner ready (type/scan + `Enter` auto-adds matching SKU/barcode)
-  - Live product search by name, SKU, barcode, or HSN code + category filter chips
-  - Same-page **Held Bill Tabs** (`+ New Bill`, auto-parks unsaved active carts when switching)
-  - Inline **`+ New` customer** creation directly inside the billing pane
-  - Keyboard shortcuts: `F2` search, `F4` hold bill, `F8` checkout/pay, `Esc` close modal
-  - Toggleable **bill preview before payment** (`Settings -> Store & GST`)
-- **Exact Indian GST Engine (`crates/pos_core/src/gst.rs`)**
-  - All monetary math uses **integer paise** (`i64`) — zero floating-point rounding bugs
-  - Supports **0%, 5%, 12%, 18%, 28%** GST slabs & HSN codes
-  - Auto-switches **Intra-state (CGST + SGST)** vs **Inter-state (IGST)** from customer state code
-  - Toggle **Tax-Inclusive (MRP)** vs **Tax-Exclusive** billing on the fly
-  - Rejects `NaN`, `Infinity`, negative, and `>100%` discounts; handles invoice rollover past `9999`
-- **Thermal & A4 Invoice Printing (`frontend/print.js`)**
-  - Built-in print templates for **58mm thermal**, **80mm thermal**, and **A4 GST Tax Invoice** (pure ASCII `"Rs."` for Win7 and thermal printer font compatibility)
-  - Zero external fonts or CDNs — prints completely offline
-- **Inventory, Categories & Stock Protection**
-  - Category dropdown with **`+ Add New Category...`** auto-insert and **Settings -> Categories** manager (rename propagates to products; delete blocked if in use)
-  - Automatic stock deduction on checkout, restoration on refund, and **Repurchase** for refunded invoices (creates a new linked invoice; duplicate repurchase blocked)
-  - Overselling / negative stock blocked by default (toggleable in Settings)
-  - **CSV Export (Admin-only) & Import** (upsert by SKU) + full **Stock Movements** audit trail
-- **Role-Based Access Control (RBAC)**
-  - **Admin**: Full access to Inventory, Categories, Expenses, Reports, Refunds (with toggleable Admin password prompt), Repurchase, Users, Settings, and Encrypted Backups
-  - **Cashier**: Can bill, hold/resume tabs, add customers, and view/edit **only their own bills within 1 hour**. Cannot access Settings, Expenses, DB backup path, stock edits, price overrides, refunds, repurchase, or wholesale cost CSV export
-- **Shop Expenses Tracker & Reports**
-  - Admin-only `expenses` tracker with date/category filters, CRUD, and CSV export
-  - Date-range Daily Sales & GST Report: Gross Sales, GST collected, Average Bill, Refunds, **Total Expenses**, **Net Cash Flow (Sales - Expenses)**, payment split bar, GST Slab Summary, HSN Summary, and Top Selling Products
-- **Security & Encryption**
-  - **AES-256-GCM** encrypted database (`retail_pos.db.enc`) & backups — zero plaintext SQLite files on disk (runs in RAM via `rusqlite` `serialize`/`deserialize`)
-  - Encryption key protected by **Windows DPAPI** (`.dbkey.dpapi`) per Windows user account
-  - Password hashing: iterated salted SHA-256 (25,000 rounds)
-  - Localhost-only ephemeral port + per-launch `HttpOnly; SameSite=Strict` app cookie (`403 Forbidden` to outside browsers/tools)
-  - Silent background GUI subsystem on Windows (no black console window)
+### Billing & Checkout
+- **USB Barcode Scanner Ready:** Scan or type SKU/barcode and press `Enter` to instantly add items.
+- **Same-Page Held Bill Tabs:** Park active carts (`F4`) and switch between `+ New Bill` and parked tabs right above the cart — unsaved carts auto-park instead of being lost.
+- **Inline Customer Creation:** Click **`+ New`** beside the customer dropdown to add GSTIN/state-code customers mid-bill without leaving checkout.
+- **Pre-Payment Bill Preview:** Review a live **58mm / 80mm / A4** draft invoice before collecting payment *(toggleable in Settings)*.
+- **Multi-Mode Payments:** Cash (with quick-cash presets, strict validation, and change return), UPI, Card, and Split payments.
+- **Invoice Editing & Repurchase:** Edit paid bills safely (preserving original unit price snapshot, `raw_line_discount_paise`, and split amounts). Admin can **Repurchase** refunded bills into a new sequential invoice linked to the original.
+
+### Exact Indian GST Engine (`crates/pos_core/src/gst.rs`)
+- Integer **paise (`i64`)** arithmetic with checked overflow guards — zero floating-point rounding drift.
+- Supports **0%, 5%, 12%, 18%, 28%** slabs and HSN codes, plus `± Rs. 1` round-off.
+- Auto-switches **Intra-State (`CGST + SGST`)** vs **Inter-State (`IGST`)** from customer state code; resets cleanly back to Intra-State on Walk-in.
+- Instant **Tax-Inclusive (MRP)** vs **Tax-Exclusive** billing toggle persisted per held bill.
+- Sequential **Invoice** rollover past `9999` and sequential **Credit Notes (`CN-YYYY-0001`)** on refunds.
+- Strict validation for GSTIN/state code match, invoice prefix, `NaN`/`Infinity`, negative quantities, and `>100%` discounts.
+
+### Inventory, Categories & Stock Protection
+- Category dropdown with inline **`+ Add New Category...`** creation and full **Settings → Categories** manager (rename propagates to all products; delete blocked while in use).
+- Overselling / negative stock blocked by default (configurable via **Allow Negative Stock Sales**).
+- **Partial CSV Import & Export:** Updates existing SKUs while preserving omitted columns (`barcode`, `category`, `hsn_code`, `cost`, `gst`, `stock_qty`), rejects invalid GST values (e.g. `"18%"`) with a detailed error summary modal, and neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`).
+- Full **Stock Movements** audit trail (sales, edits, refunds with credit note reference, manual inward/outward adjustments).
+
+### Reports, Expenses, Feedback & Updates
+- **Daily Sales & GST Reports:** Gross Sales, GST Collected, Average Bill, Refunds (attributed to refund date), **Total Expenses**, **Net Cash Flow (Sales − Expenses)**, Payment Split bar, GST Slab Summary, HSN Summary, and Top Selling Products.
+- **Shop Expenses Tracker:** Track rent, utilities, salaries, packaging, maintenance, and custom categories with cash vs digital KPIs and CSV export.
+- **Responsive UI & Appearance:** Per-user **Text Size** (`Small`, `Normal`, `Large`, `X-Large` saved in DB), per-user **App Size** (`90%`, `100%`, `110%`, `120%`), collapsible sidebar with floating **profile hover card**, and responsive breakpoints down to `1024×600` / narrow screens.
+- **Built-in Bug Report & Feedback:** Cashiers and Admins submit bug reports or suggestions stored inside the encrypted DB; Super Admin reviews, resolves, or deletes them.
+- **Auto-Update System:** Checks GitHub Releases for matching edition (`retail`/`demo`) and architecture (`x64`/`x86`), verifies exact file size, **SHA-256 digest**, and PE header (`MZ`), then runs a hardened Windows self-update script with PID wait, `.bak` rollback, and full log tracing. Launches URLs safely via `rundll32.exe` (never `cmd /C start`).
+
+---
+
+## Role-Based Access Control
+
+| Capability | Cashier | Admin (Store Owner) | Super Admin |
+| :--- | :---: | :---: | :---: |
+| Billing, Held Tabs, Barcode Search, Print Receipts | Yes | Yes | Yes |
+| Add / Search Customers (inline & directory) | Yes | Yes | Yes |
+| Edit Own Paid Bills within **1-Hour Window** | Yes | Any bill | Any bill |
+| Personal Appearance (Text Size & App Size) | Yes | Yes | Yes |
+| Submit Feedback / Bug Reports (view own) | Yes | Yes | Yes (view & triage all) |
+| Inventory CRUD, Stock Adjustments, CSV Import/Export | View only *(costs masked)* | Yes | Yes |
+| Stock Movements, Categories, Store & GST Settings | — | Yes | Yes |
+| Refunds *(Credit Notes)* & Repurchase | — | Yes *(password prompt toggleable)* | Yes |
+| Daily GST Reports & Shop Expenses Tracker | — | Yes | Yes |
+| Check & Install Software Updates | Notice only | Yes | Yes |
+| User & Role Management | — | — | Yes |
+| Encrypted Backups Schedule, List & Password-Protected Restore | — | — | Yes |
+| Application Logs Viewer (`tilvosmartbills.log`) | — | — | Yes |
+
+> **Build-time Super Admin provisioning (Retail builds):** Set `TILVO_SU_ADMIN_USER`, `TILVO_SU_ADMIN_DISPLAY`, and `TILVO_SU_ADMIN_PASSWORD` (or `TILVO_SU_ADMIN_PASSWORD_HASH`) as GitHub Actions secrets during release builds. Secret hashes are tracked in DB settings so in-app password changes persist across restarts. Never pass these secrets into Demo builds.
+
+---
+
+## Security & Encryption
+
+| Layer | Implementation |
+| :--- | :--- |
+| **Database Encryption** | **AES-256-GCM** encrypted on disk (`retail_pos.db.enc`). SQLite runs in RAM via `rusqlite` `serialize`/`deserialize` — zero plaintext DB files written to disk. |
+| **Key Protection** | Random 256-bit key wrapped by **Windows DPAPI** (`.dbkey.dpapi`) per Windows user account (`0600` `.dbkey` on Unix). Refuses to overwrite if key file is missing beside an existing DB. |
+| **Password Hashing** | **PBKDF2-HMAC-SHA256** (`100,000` rounds in release) with per-user salt, constant-time comparison, dummy-hash login verification against user enumeration, and transparent rehash for legacy accounts. |
+| **Sessions & Restore** | 30-day session TTL; password change revokes other sessions. DB restore validates schema version & edition (`retail` vs `demo`), saves a pre-restore safety backup, and invalidates all pre-backup sessions. |
+| **Local HTTP Hardening** | Binds `127.0.0.1:0` only; per-launch `HttpOnly; SameSite=Strict` app cookie; `Host` & `Origin: null` rejection; `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy`; concurrency cap (`64`); verified `/api/health` single-instance handoff. |
+| **Safe Logging & Files** | Atomic unique temp writes (`sync_all` + rename), mutex-locked CRLF-sanitized logs (`2 MB` rotation), generic 500 error responses (details logged server-side only), path-traversal guards on static serving & backups, and CSV formula neutralization. |
+
+---
 
 ## Architecture
 
-```text
-win7-retail-pos/
-├── crates/
-│   ├── pos_core/       # Pure Rust + bundled SQLite + AES-256-GCM engine & business tests
-│   └── pos_server/     # Standalone HTTP server with embedded frontend/ (Win7 GUI EXE)
-├── src-tauri/          # Tauri v1.6 native desktop shell pinned for Windows 7 SP1
-├── frontend/           # Offline-first ES2019 HTML/CSS/JS UI + 58mm/80mm/A4 print engine
-├── scripts/            # Windows 7 build & portable launcher scripts
-└── .github/workflows/  # CI workflow for building x64 & x86 Windows 7 artifacts
+```mermaid
+flowchart LR
+    UI["frontend/\nES2019 HTML/CSS/JS\n+ 58mm/80mm/A4 print.js"] <-->|"HTTP /api/* (127.0.0.1:0)\nHttpOnly Cookie + CSP"| SRV["pos_server\n(embedded assets,\nupdater, OS shortcuts)"]
+    UI -.->|"Optional Tauri v1.6 IPC"| TAURI["src-tauri/\n(WebView2 109 shell)"]
+    SRV --> CORE["pos_core\n(GST paise engine, RBAC,\nCSV, reports, backups)"]
+    TAURI --> CORE
+    CORE <-->|"in-RAM serialize/deserialize\nAES-256-GCM + DPAPI"| DB[("retail_pos.db.enc\n+ daily backups/")]
+    SRV -.->|"HTTPS + SHA-256 verify"| GH["GitHub Releases\n(Auto-Updater)"]
 ```
 
-## Building & Testing
+```text
+tilvo-smart-bills/
+├── crates/
+│   ├── pos_core/           # Pure Rust + bundled SQLite, GST engine, crypto, PBKDF2, RBAC, 33 tests
+│   └── pos_server/         # Embedded frontend HTTP server, auto-updater, Win7-11 shortcuts, 8 tests
+├── src-tauri/              # Tauri v1.6 desktop shell pinned for Windows 7 SP1 WebView2 109
+├── frontend/               # Zero-dependency ES2019 UI + 58mm / 80mm / A4 offline print engine
+├── docs/
+│   ├── screenshots/        # Fresh v1.0.5 UI screenshots used in this README
+│   └── sample_products.csv # Sample CSV template for bulk product import
+├── scripts/                # Windows 7 build & portable launcher scripts
+└── .github/workflows/      # Native Windows 2022 matrix CI (x64 & x86, PE DLL import audit)
+```
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `F2` | Jump to **Billing** and focus barcode / SKU search |
+| `Enter` *(in search)* | Add exact barcode/SKU match (or single filtered item) to cart |
+| `F4` | **Hold / Park** active cart as a tab *(ignored while a modal is open or editing an invoice)* |
+| `F8` | Flush pending cart edits & open **Preview & Pay / Checkout** |
+| `Esc` | Close active modal *(locked during active update install)* |
+
+Browser navigation, reload (`F5`, `Ctrl+R`), zoom, print (`Ctrl+P`), and DevTools shortcuts are blocked so the app behaves cleanly like a dedicated POS terminal.
+
+---
+
+## Data, Backup & Log Locations
+
+| Item | Windows (Main Retail) | Windows (Demo) | Linux |
+| :--- | :--- | :--- | :--- |
+| **Encrypted DB** | `%LOCALAPPDATA%\TilvoSmartBills\retail_pos.db.enc` | `%LOCALAPPDATA%\TilvoSmartBillsDemo\retail_pos.db.enc` | `~/.local/share/TilvoSmartBills[Demo]/retail_pos.db.enc` |
+| **DPAPI Key File** | `.dbkey.dpapi` (same folder) | `.dbkey.dpapi` (same folder) | `.dbkey` (`0600`) |
+| **Daily Backups** | `backups\` (configurable) | `backups\` (configurable) | `backups/` |
+| **App Logs** | `tilvosmartbills.log` (`2 MB` rotated) | `tilvosmartbills.log` | `tilvosmartbills.log` |
+| **Update Staging** | `updates\` | `updates\` | `updates/` |
+
+---
+
+## Building & Testing from Source
+
+> **Rust `1.77.2`** (`rust-toolchain.win7.toml`) is the final official Rust release with Tier-1 Windows 7 SP1 support.
 
 ```bash
-# Run all unit & business integration tests (21 tests)
-cargo test --workspace
+# 1. Run all 49 automated tests
+cargo test --workspace                          # 10 pos_core unit + 8 pos_server retail
+cargo test -p pos_core --features demo --test business_cases  # 23 business integration tests
+cargo test -p pos_server --features demo        # 8 pos_server demo tests
 
-# Build Main Retail server (no pre-loaded data, Setup Wizard on first launch)
-cargo build --release -p pos_server
+# 2. Check frontend JS syntax
+node --check frontend/app.js && node --check frontend/print.js && node --check frontend/api.js
 
-# Build Demo server (pre-loaded sample data, isolated data directory)
-cargo build --release -p pos_server --features demo
+# 3. Build local standalone binaries (Linux or native Windows)
+cargo build --release -p pos_server                  # Main Retail (empty, Setup Wizard)
+cargo build --release -p pos_server --features demo  # Demo (pre-loaded sample store)
 
-# Cross-compile Windows 7 SP1 EXEs (requires Rust 1.77.2 + MinGW-w64 win32 toolchain)
-cargo +1.77.2 build --release --target x86_64-pc-windows-gnu -p pos_server
-cargo +1.77.2 build --release --target i686-pc-windows-gnu -p pos_server
-cargo +1.77.2 build --release --target x86_64-pc-windows-gnu -p pos_server --features demo
-cargo +1.77.2 build --release --target i686-pc-windows-gnu -p pos_server --features demo
+# 4. Cross-compile / check Windows 7 SP1 targets (from Linux with MinGW-w64)
+cargo +1.77.2 check -p pos_server --target x86_64-pc-windows-gnu
+cargo +1.77.2 check -p pos_server --target i686-pc-windows-gnu --features demo
 ```
 
-## Windows 7 SP1 Notes
+> **Note:** `pos_server` embeds `frontend/` at compile time via `include_bytes!`. Run `touch crates/pos_server/src/main.rs` before rebuilding if you only edited files inside `frontend/`.
 
-- **Rust 1.77.2** is the final official Rust release with Tier-1 Windows 7 SP1 support (`rust-toolchain.win7.toml`).
-- **Tauri v1.6** with `transparent: false` is used for WebView2 109 compatibility on Windows 7.
-- Standalone `pos_server.exe` builds require zero external DLLs or runtimes and open in Chrome 109 / Edge / default browser app mode.
+---
+
+## Windows 7 SP1 Compatibility
+
+- Targets **Rust `1.77.2`** with static MSVC CRT linking (`+crt-static`) in `.cargo/config.toml` for both `x86_64-pc-windows-msvc` and `i686-pc-windows-msvc`.
+- Pure ES2019 JavaScript and pure ASCII source files (uses `"Rs."` so thermal printers and Win7 legacy fonts never render garbled symbols).
+- Opens in Chrome 109 / Edge app mode (`--app=... --start-maximized`) with isolated profile flags suppressing password-save, translate, autofill, and crash-restore popups.
+- CI (`build-win7.yml`) automatically builds all 4 executables + 4 zips on every `v*` tag push and verifies every PE binary has zero disallowed DLL imports (`vcruntime`, `msvcp140`, `api-ms-win-crt`, `ucrtbase`) and contains `.rsrc` icon resources.
+
+<details>
+<summary><b>Troubleshooting & FAQ</b></summary>
+
+- **Windows SmartScreen warning on first launch:** Click *More info* -> *Run anyway* (unsigned open-source binary).
+- **Can I copy just `retail_pos.db.enc` to another PC?** No — Windows DPAPI ties `.dbkey.dpapi` to the Windows user account that created it. Use **Super Admin → Backup & Restore** or provide the matching `POS_DB_KEY` env var (64 hex chars).
+- **Where are the update / startup logs?** Sign in as **Super Admin** and open **Settings → Logs**, or read `tilvosmartbills.log` next to the database.
+- **Shortcut missing after moving the `.exe`?** Run once from the new location (or pass `--refresh-shortcut`) and both Desktop and Start Menu shortcuts update automatically.
+- **Does Demo touch live shop data?** Never — Demo uses a separate `TilvoSmartBillsDemo` folder and rejects cross-edition backup restores.
+
+</details>
+
+---
+
+<div align="center">
+<sub>Built with Rust, SQLite, AES-256-GCM, and zero cloud lock-in · <a href="https://github.com/hariprasath-jd/tilvo-smart-bills/releases">All Releases</a> · <a href="https://github.com/hariprasath-jd/tilvo-smart-bills/issues">Report an Issue</a></sub>
+</div>
