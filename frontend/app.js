@@ -1083,7 +1083,7 @@
               '<p class="small">This marks the invoice as <strong>Refunded</strong>, restores sold quantities back to inventory, and deducts loyalty points.</p>' +
               '<div class="field" style="margin-bottom:10px;"><label for="ref-reason">Reason</label><input id="ref-reason" class="input" placeholder="e.g. Damaged item returned" /></div>' +
               (needPw
-                ? '<div class="field"><label for="ref-password">Administrator Password *</label><input id="ref-password" class="input" type="password" autocomplete="current-password" placeholder="Enter your admin password to confirm" /></div>'
+                ? '<div class="field"><label for="ref-password">Administrator Password *</label><input id="ref-password" class="input" type="password" autocomplete="off" data-lpignore="true" placeholder="Enter your admin password to confirm" /></div>'
                 : '') +
             '</div>' +
             '<div class="modal-foot">' +
@@ -1844,10 +1844,10 @@
       '<div class="modal-head"><h3>' + (editing ? 'Edit User' : 'Add User') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
       '<div class="modal-body">' +
         '<div class="form-grid">' +
-          '<div class="field"><label>Username</label><input id="mu-uname" class="input" ' + (editing ? 'disabled' : '') + ' value="' + esc(u ? u.username : '') + '" /></div>' +
+          '<div class="field"><label>Username</label><input id="mu-uname" class="input" autocomplete="off" data-lpignore="true" ' + (editing ? 'disabled' : '') + ' value="' + esc(u ? u.username : '') + '" /></div>' +
           '<div class="field"><label>Display Name *</label><input id="mu-dname" class="input" value="' + esc(u ? u.display_name : '') + '" /></div>' +
           '<div class="field"><label>Role</label><select id="mu-role" class="select"><option value="cashier"' + (u && u.role === 'cashier' ? ' selected' : '') + '>Cashier</option><option value="admin"' + (u && u.role === 'admin' ? ' selected' : '') + '>Admin</option></select></div>' +
-          '<div class="field"><label>' + (editing ? 'New Password (optional)' : 'Password * (min 6 chars)') + '</label><input id="mu-pass" class="input" type="password" /></div>' +
+          '<div class="field"><label>' + (editing ? 'New Password (optional)' : 'Password * (min 6 chars)') + '</label><input id="mu-pass" class="input" type="password" autocomplete="off" data-lpignore="true" /></div>' +
           (editing ? '<div class="field span-2"><label style="display:flex;align-items:center;gap:6px;"><input id="mu-active" type="checkbox"' + (u.active ? ' checked' : '') + ' /> Account Active</label></div>' : '') +
         '</div>' +
       '</div>' +
@@ -2211,24 +2211,122 @@
       }).catch(function (err) { toast(err.message, 'err'); });
     });
 
-    // Global keyboard shortcuts for fast cashier operation
+    // Global keyboard guard: preserve POS shortcuts and text editing in inputs,
+    // block all web/browser navigation, reload, print, zoom, tab, and devtools shortcuts.
     document.addEventListener('keydown', function (e) {
+      var k = (e.key || '').toLowerCase();
+      var target = e.target;
+      var tag = target && target.tagName ? target.tagName.toUpperCase() : '';
+      var inputType = tag === 'INPUT' ? ((target.type || 'text').toLowerCase()) : '';
+      var isTextEditable = (
+        tag === 'TEXTAREA' ||
+        (tag === 'INPUT' && inputType !== 'checkbox' && inputType !== 'radio' && inputType !== 'button' && inputType !== 'submit' && inputType !== 'reset') ||
+        Boolean(target && target.isContentEditable)
+      );
+      var mod = e.ctrlKey || e.metaKey;
+
       if (e.key === 'Escape' && !$('modal-root').classList.contains('hidden')) {
+        e.preventDefault();
         closeModal();
         return;
       }
-      if (!state.user) return;
-      if (e.key === 'F2') {
-        e.preventDefault();
-        switchView('pos');
-        $('pos-search').focus();
-      } else if (e.key === 'F4' && state.activeView === 'pos') {
-        e.preventDefault();
-        openHoldModal();
-      } else if (e.key === 'F8' && state.activeView === 'pos' && state.cart.length) {
-        e.preventDefault();
-        openCheckoutModal();
+
+      // POS shortcuts (without Ctrl/Meta/Alt)
+      if (!mod && !e.altKey) {
+        if (k === 'f2') {
+          e.preventDefault();
+          if (state.user) {
+            switchView('pos');
+            $('pos-search').focus();
+          }
+          return;
+        }
+        if (k === 'f4') {
+          e.preventDefault();
+          if (state.user && state.activeView === 'pos') openHoldModal();
+          return;
+        }
+        if (k === 'f8') {
+          e.preventDefault();
+          if (state.user && state.activeView === 'pos' && state.cart.length) openCheckoutModal();
+          return;
+        }
       }
+
+      // Block browser function keys (leave Alt+F4 for OS window close)
+      if (
+        k === 'f1' || k === 'f3' || k === 'f5' || k === 'f6' ||
+        k === 'f7' || k === 'f9' || k === 'f10' || k === 'f11' || k === 'f12'
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+
+      // Block Alt browser navigation and menu shortcuts
+      if (e.altKey && !mod) {
+        if (k === 'arrowleft' || k === 'arrowright' || k === 'home' || k === 'd' || k === 'e' || k === 'f') {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+      }
+
+      // Block Ctrl/Meta browser shortcuts (allow standard text editing inside editable fields)
+      if (mod) {
+        if (isTextEditable && !e.altKey) {
+          if (!e.shiftKey && (k === 'c' || k === 'v' || k === 'x' || k === 'a' || k === 'z' || k === 'y')) {
+            return;
+          }
+          if (e.shiftKey && k === 'z') {
+            return;
+          }
+        }
+        var blockCtrlShift = e.shiftKey && (
+          k === 'i' || k === 'j' || k === 'c' || k === 'r' || k === 'n' ||
+          k === 't' || k === 'b' || k === 'delete' || k === 'm' || k === 'k'
+        );
+        var blockCtrlKey = (
+          k === 'r' || k === 'f' || k === 'g' || k === 'p' || k === 's' ||
+          k === 'o' || k === 'u' || k === 'n' || k === 't' || k === 'w' ||
+          k === 'h' || k === 'j' || k === 'd' || k === 'l' || k === 'k' ||
+          k === 'e' || k === 'b' || k === 'i' || k === 'm' || k === 'q' ||
+          k === '+' || k === '=' || k === '-' || k === '_' || k === '0' ||
+          k === 'tab' || k === 'pageup' || k === 'pagedown' || k === 'f4' || k === 'f5' ||
+          k === 'c' || k === 'v' || k === 'x' || k === 'a' || k === 'z' || k === 'y'
+        );
+        if (blockCtrlShift || blockCtrlKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+      }
+
+      // Block Backspace browser navigation outside text inputs
+      if (k === 'backspace' && !isTextEditable) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+
+    // Block browser right-click context menu
+    document.addEventListener('contextmenu', function (e) {
+      e.preventDefault();
+    });
+
+    // Block Ctrl+Wheel browser zoom
+    document.addEventListener('wheel', function (e) {
+      if (e.ctrlKey) {
+        e.preventDefault();
+      }
+    }, { passive: false });
+
+    // Prevent drag/drop of files or links from navigating away from the POS
+    document.addEventListener('dragover', function (e) {
+      e.preventDefault();
+    });
+    document.addEventListener('drop', function (e) {
+      e.preventDefault();
     });
   }
 

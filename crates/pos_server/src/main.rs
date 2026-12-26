@@ -512,12 +512,93 @@ fn serve_static(req: Request, frontend_dir: Option<&Path>, path: &str) {
 }
 
 #[cfg(target_os = "windows")]
-fn launch_app_window(url: &str) {
+fn prepare_browser_profile(db_path: &str) -> PathBuf {
+    let profile_dir = Path::new(db_path)
+        .parent()
+        .map(|p| p.join("app-profile"))
+        .unwrap_or_else(|| PathBuf::from("app-profile"));
+    let default_dir = profile_dir.join("Default");
+    let _ = fs::create_dir_all(&default_dir);
+
+    // Ensure Chrome/Edge skips first-run wizard on Win7 Chrome 109 / Edge
+    let first_run = profile_dir.join("First Run");
+    if !first_run.exists() {
+        let _ = fs::write(&first_run, b"");
+    }
+
+    // Suppress password-save, autofill, translate, and crash-restore popups while keeping
+    // any other user preferences (such as selected printer / page size) intact.
+    let prefs_path = default_dir.join("Preferences");
+    let mut prefs: serde_json::Value = fs::read_to_string(&prefs_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .filter(|v: &serde_json::Value| v.is_object())
+        .unwrap_or_else(|| json!({}));
+
+    if let Some(obj) = prefs.as_object_mut() {
+        obj.insert("credentials_enable_service".to_string(), json!(false));
+        obj.insert("credentials_enable_autosignin".to_string(), json!(false));
+        if !obj.get("autofill").map(|v| v.is_object()).unwrap_or(false) {
+            obj.insert("autofill".to_string(), json!({}));
+        }
+        if let Some(a) = obj.get_mut("autofill").and_then(|v| v.as_object_mut()) {
+            a.insert("profile_enabled".to_string(), json!(false));
+            a.insert("credit_card_enabled".to_string(), json!(false));
+        }
+        if !obj.get("translate").map(|v| v.is_object()).unwrap_or(false) {
+            obj.insert("translate".to_string(), json!({}));
+        }
+        if let Some(t) = obj.get_mut("translate").and_then(|v| v.as_object_mut()) {
+            t.insert("enabled".to_string(), json!(false));
+        }
+        if !obj.get("profile").map(|v| v.is_object()).unwrap_or(false) {
+            obj.insert("profile".to_string(), json!({}));
+        }
+        if let Some(p) = obj.get_mut("profile").and_then(|v| v.as_object_mut()) {
+            p.insert("password_manager_enabled".to_string(), json!(false));
+            p.insert("exit_type".to_string(), json!("Normal"));
+            p.insert("exited_cleanly".to_string(), json!(true));
+        }
+        if !obj.get("browser").map(|v| v.is_object()).unwrap_or(false) {
+            obj.insert("browser".to_string(), json!({}));
+        }
+        if let Some(b) = obj.get_mut("browser").and_then(|v| v.as_object_mut()) {
+            b.insert("check_default_browser".to_string(), json!(false));
+        }
+    }
+    let _ = fs::write(&prefs_path, prefs.to_string());
+
+    profile_dir
+}
+
+#[cfg(target_os = "windows")]
+fn launch_app_window(url: &str, db_path: &str) {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+    let profile_dir = prepare_browser_profile(db_path);
     let url_arg = format!("--app={}", url);
+    let user_data_arg = format!("--user-data-dir={}", profile_dir.to_string_lossy());
+    let flags = [
+        url_arg.as_str(),
+        user_data_arg.as_str(),
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-infobars",
+        "--disable-session-crashed-bubble",
+        "--hide-crash-restore-bubble",
+        "--disable-features=Translate,TranslateUI,AutofillServerCommunication,OptimizationHints,MediaRouter",
+        "--disable-extensions",
+        "--disable-sync",
+        "--disable-notifications",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-save-password-bubble",
+        "--disable-pinch",
+        "--overscroll-history-navigation=0",
+        "--window-size=1366,840",
+    ];
     let chrome_paths = [
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
@@ -526,7 +607,7 @@ fn launch_app_window(url: &str) {
     ];
     for p in &chrome_paths {
         if Path::new(p).is_file() {
-            if Command::new(p).arg(&url_arg).spawn().is_ok() {
+            if Command::new(p).args(flags).spawn().is_ok() {
                 return;
             }
         }
@@ -538,7 +619,7 @@ fn launch_app_window(url: &str) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn launch_app_window(_url: &str) {}
+fn launch_app_window(_url: &str, _db_path: &str) {}
 
 fn log_line(db_path: &str, msg: &str) {
     use std::io::Write;
@@ -640,7 +721,7 @@ fn try_reopen_existing(db_path: &str, no_open: bool) -> bool {
         let auth_url = format!("http://127.0.0.1:{}/?k={}", port, key);
         log_line(db_path, &format!("Already running on port {} - reopening app window", port));
         if !no_open && cfg!(target_os = "windows") {
-            launch_app_window(&auth_url);
+            launch_app_window(&auth_url, db_path);
         }
         return true;
     }
@@ -721,9 +802,10 @@ fn main() {
 
     if !no_open && cfg!(target_os = "windows") {
         let open_url = launch_url.clone();
+        let open_db = db_path.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(450));
-            launch_app_window(&open_url);
+            launch_app_window(&open_url, &open_db);
         });
     }
 

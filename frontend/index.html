@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" translate="no" class="notranslate">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="google" content="notranslate" />
   <meta name="description" content="Tilvo Smart Bills - Offline-first GST Retail Point of Sale for Windows 7 SP1" />
   <title>Tilvo Smart Bills - Retail Point of Sale</title>
   <link rel="stylesheet" href="styles.css" />
@@ -19,20 +20,20 @@
         </div>
       </div>
 
-      <form id="login-form" class="login-form">
+      <form id="login-form" class="login-form" autocomplete="off">
         <div id="login-error" class="login-error hidden"></div>
         <div class="field">
           <label for="login-username">Username</label>
-          <input id="login-username" class="input" type="text" autocomplete="username" placeholder="Enter username" required />
+          <input id="login-username" class="input" type="text" autocomplete="off" data-lpignore="true" placeholder="Enter username" required />
         </div>
         <div class="field">
           <label for="login-password">Password</label>
-          <input id="login-password" class="input" type="password" autocomplete="current-password" placeholder="Enter password" required />
+          <input id="login-password" class="input" type="password" autocomplete="off" data-lpignore="true" placeholder="Enter password" required />
         </div>
         <button id="login-submit" class="btn btn-primary btn-lg btn-block" type="submit">Sign In to Register</button>
       </form>
 
-      <form id="setup-form" class="login-form hidden">
+      <form id="setup-form" class="login-form hidden" autocomplete="off">
         <div id="setup-error" class="login-error hidden"></div>
         <p class="small muted" style="margin:0 0 6px;">First-time setup: create your store profile and administrator account. No sample data is pre-loaded.</p>
         <div class="field">
@@ -62,7 +63,7 @@
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <div class="field">
             <label for="su-user">Admin Username *</label>
-            <input id="su-user" class="input" type="text" placeholder="min 3 chars" autocomplete="username" required />
+            <input id="su-user" class="input" type="text" placeholder="min 3 chars" autocomplete="off" data-lpignore="true" required />
           </div>
           <div class="field">
             <label for="su-display">Owner / Display Name *</label>
@@ -72,11 +73,11 @@
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <div class="field">
             <label for="su-pass">Password *</label>
-            <input id="su-pass" class="input" type="password" placeholder="min 6 chars" autocomplete="new-password" required />
+            <input id="su-pass" class="input" type="password" placeholder="min 6 chars" autocomplete="off" data-lpignore="true" required />
           </div>
           <div class="field">
             <label for="su-pass2">Confirm Password *</label>
-            <input id="su-pass2" class="input" type="password" placeholder="Re-enter password" autocomplete="new-password" required />
+            <input id="su-pass2" class="input" type="password" placeholder="Re-enter password" autocomplete="off" data-lpignore="true" required />
           </div>
         </div>
         <button id="setup-submit" class="btn btn-primary btn-lg btn-block" type="submit">Create Store &amp; Start Billing</button>
@@ -522,7 +523,7 @@
         </div>
 
         <div id="set-store-wrap" class="card" style="max-width:740px;">
-          <form id="settings-form" class="form-grid">
+          <form id="settings-form" class="form-grid" autocomplete="off">
             <div class="field"><label for="set-name">Store Name</label><input id="set-name" class="input" required /></div>
             <div class="field"><label for="set-phone">Phone</label><input id="set-phone" class="input" /></div>
             <div class="field span-2"><label for="set-address">Address</label><input id="set-address" class="input" /></div>
