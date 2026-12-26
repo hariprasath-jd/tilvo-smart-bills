@@ -1105,7 +1105,8 @@ fn launch_app_window(url: &str, db_path: &str) {
         "--disable-save-password-bubble",
         "--disable-pinch",
         "--overscroll-history-navigation=0",
-        "--window-size=1366,840",
+        "--window-size=1280,700",
+        "--start-maximized",
     ];
     let chrome_paths = [
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",

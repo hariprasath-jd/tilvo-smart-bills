@@ -11,6 +11,7 @@
   var BANNER_KEY = 'tilvosmartbills_banner_dismissed_boot';
   var SIDEBAR_KEY = 'tilvosmartbills_sidebar_collapsed';
   var UPDATE_DIALOG_KEY = 'tilvosmartbills_update_dialog_boot';
+  var APP_SIZE_KEY = 'tilvosmartbills_app_size';
 
   var state = {
     user: null,
@@ -20,6 +21,7 @@
     appEdition: 'retail',
     appArch: 'x64',
     bootId: '',
+    appSize: 'normal',
     updateStatus: null,
     updatePollTimer: null,
     products: [],
@@ -105,11 +107,123 @@
     return 'badge-gray';
   }
 
+  function fontSizeLabel(fs) {
+    if (fs === 'small') return 'Small';
+    if (fs === 'large') return 'Large';
+    if (fs === 'xlarge') return 'X-Large';
+    return 'Normal';
+  }
+
+  function appSizeLabel(sz) {
+    if (sz === 'compact') return '90%';
+    if (sz === 'large') return '110%';
+    if (sz === 'xlarge') return '120%';
+    return '100%';
+  }
+
+  function appSizeStorageKey(user) {
+    return user && user.username ? (APP_SIZE_KEY + '_' + String(user.username).toLowerCase()) : APP_SIZE_KEY;
+  }
+
+  function loadSavedAppSize(user) {
+    var val = storageGet(appSizeStorageKey(user)) || storageGet(APP_SIZE_KEY) || 'normal';
+    var allowed = { compact: 1, normal: 1, large: 1, xlarge: 1 };
+    return allowed[val] ? val : 'normal';
+  }
+
   function applyFontSize(fs) {
     var allowed = { small: 1, normal: 1, large: 1, xlarge: 1 };
     var val = allowed[fs] ? fs : 'normal';
     document.documentElement.setAttribute('data-font-size', val);
-    if ($('user-font-size')) $('user-font-size').value = val;
+    if ($('set-font-size')) $('set-font-size').value = val;
+    document.querySelectorAll('[data-font-opt]').forEach(function (btn) {
+      var active = btn.getAttribute('data-font-opt') === val;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    updateProfilePopover();
+  }
+
+  function applyAppSize(sz, persist) {
+    var allowed = { compact: 1, normal: 1, large: 1, xlarge: 1 };
+    var val = allowed[sz] ? sz : 'normal';
+    state.appSize = val;
+    document.documentElement.setAttribute('data-app-size', val);
+    if ($('set-app-size')) $('set-app-size').value = val;
+    document.querySelectorAll('[data-size-opt]').forEach(function (btn) {
+      var active = btn.getAttribute('data-size-opt') === val;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    if (persist) {
+      storageSet(appSizeStorageKey(state.user), val);
+      storageSet(APP_SIZE_KEY, val);
+    }
+    updateProfilePopover();
+  }
+
+  function userInitials(user) {
+    if (!user) return 'U';
+    var src = String(user.display_name || user.username || 'U').trim();
+    var parts = src.replace(/[()]/g, ' ').split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0].charAt(0) + parts[1].charAt(0)).toUpperCase();
+    }
+    return src.slice(0, 2).toUpperCase() || 'U';
+  }
+
+  function updateProfilePopover() {
+    var u = state.user;
+    var initials = userInitials(u);
+    var role = (u && u.role) || 'cashier';
+    var roleCls = 'role-' + (role === 'superadmin' || role === 'admin' ? role : 'cashier');
+
+    var av = $('sidebar-avatar-initials');
+    if (av) {
+      av.textContent = initials;
+      av.className = 'profile-avatar-circle ' + roleCls;
+    }
+    var phcAv = $('phc-avatar');
+    if (phcAv) {
+      phcAv.textContent = initials;
+      phcAv.className = 'profile-avatar-circle phc-avatar ' + roleCls;
+    }
+    if ($('phc-name')) $('phc-name').textContent = (u && u.display_name) || '-';
+    if ($('phc-username')) $('phc-username').textContent = u && u.username ? ('@' + u.username) : '-';
+    if ($('phc-role')) {
+      $('phc-role').textContent = roleDisplayLabel(role);
+      $('phc-role').className = 'badge ' + roleBadgeClass(role);
+    }
+    if ($('phc-prefs')) {
+      var fs = (u && u.font_size) || document.documentElement.getAttribute('data-font-size') || 'normal';
+      $('phc-prefs').textContent = 'Text: ' + fontSizeLabel(fs) + ' | App Size: ' + appSizeLabel(state.appSize);
+    }
+  }
+
+  function showProfilePopover() {
+    var sb = $('app-sidebar');
+    var anchor = $('sidebar-profile-collapsed');
+    var card = $('profile-hover-card');
+    if (!sb || !anchor || !card || !state.user || !sb.classList.contains('collapsed')) return;
+    updateProfilePopover();
+    card.classList.remove('hidden');
+    card.setAttribute('aria-hidden', 'false');
+    var rect = anchor.getBoundingClientRect();
+    var cardH = card.offsetHeight || 110;
+    var left = Math.round(rect.right + 12);
+    var top = Math.round(rect.top + (rect.height / 2) - cardH + 26);
+    var maxTop = window.innerHeight - cardH - 10;
+    if (top < 10) top = 10;
+    if (top > maxTop) top = Math.max(10, maxTop);
+    card.style.left = left + 'px';
+    card.style.top = top + 'px';
+  }
+
+  function hideProfilePopover() {
+    var card = $('profile-hover-card');
+    if (!card) return;
+    card.classList.add('hidden');
+    card.setAttribute('aria-hidden', 'true');
   }
 
   function toast(msg, kind) {
@@ -195,6 +309,7 @@
       btn.title = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
       btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     }
+    hideProfilePopover();
     storageSet(SIDEBAR_KEY, collapsed ? '1' : '0');
   }
 
@@ -512,6 +627,7 @@
 
   function showLogin() {
     state.user = null;
+    hideProfilePopover();
     if ($('login-password')) $('login-password').value = '';
     if ($('login-error')) {
       $('login-error').textContent = '';
@@ -533,7 +649,9 @@
     state.taxInclusive = Boolean(settings.tax_inclusive);
     if (demoMode !== undefined) applyDemoBadge(demoMode);
     if (meta) applyAppMeta(meta);
+    applyAppSize(loadSavedAppSize(user), false);
     applyFontSize(user && user.font_size ? user.font_size : 'normal');
+    updateProfilePopover();
 
     if ($('login-password')) $('login-password').value = '';
     if ($('su-pass')) $('su-pass').value = '';
@@ -565,7 +683,9 @@
       else el.classList.add('hidden');
     });
 
-    if (!isSuperAdmin() && (state.setTab === 'users' || state.setTab === 'backup' || state.setTab === 'logs')) {
+    if (!isAdmin()) {
+      state.setTab = 'appearance';
+    } else if (!isSuperAdmin() && (state.setTab === 'users' || state.setTab === 'backup' || state.setTab === 'logs')) {
       state.setTab = 'store';
     }
 
@@ -653,7 +773,7 @@
   // ---------------------------------------------------------------------------
 
   function switchView(view) {
-    if ((view === 'settings' || view === 'expenses') && !isAdmin()) {
+    if (view === 'expenses' && !isAdmin()) {
       toast('Administrator access required', 'warn');
       view = 'pos';
     }
@@ -687,16 +807,25 @@
     } else if (view === 'feedback') {
       loadFeedbackView();
     } else if (view === 'settings') {
-      if (!isSuperAdmin() && (state.setTab === 'users' || state.setTab === 'backup' || state.setTab === 'logs')) {
+      if (!isAdmin()) {
+        state.setTab = 'appearance';
+      } else if (!isSuperAdmin() && (state.setTab === 'users' || state.setTab === 'backup' || state.setTab === 'logs')) {
         state.setTab = 'store';
       }
+      if ($('settings-page-sub')) {
+        $('settings-page-sub').textContent = isAdmin()
+          ? 'Customize appearance, and configure store GST details, categories, updates, and administration.'
+          : 'Customize your personal text size and display scale.';
+      }
       applySettingsTabVisibility();
-      fillSettingsForm();
-      if (state.setTab === 'categories') loadCategoriesManage();
+      applyAppSize(state.appSize || loadSavedAppSize(state.user), false);
+      applyFontSize((state.user && state.user.font_size) || 'normal');
+      if (isAdmin()) fillSettingsForm();
+      if (state.setTab === 'categories' && isAdmin()) loadCategoriesManage();
       if (state.setTab === 'users' && isSuperAdmin()) loadUsers();
       if (state.setTab === 'backup' && isSuperAdmin()) loadBackupsView();
       if (state.setTab === 'logs' && isSuperAdmin()) loadLogsView();
-      if (state.setTab === 'updates') refreshUpdateStatus(false);
+      if (state.setTab === 'updates' && isAdmin()) refreshUpdateStatus(false);
     }
   }
 
@@ -2279,9 +2408,10 @@
     document.querySelectorAll('[data-set-tab]').forEach(function (x) {
       x.classList.toggle('active', x.getAttribute('data-set-tab') === state.setTab);
     });
-    if ($('set-store-wrap')) $('set-store-wrap').classList.toggle('hidden', state.setTab !== 'store');
-    if ($('set-categories-wrap')) $('set-categories-wrap').classList.toggle('hidden', state.setTab !== 'categories');
-    if ($('set-updates-wrap')) $('set-updates-wrap').classList.toggle('hidden', state.setTab !== 'updates');
+    if ($('set-appearance-wrap')) $('set-appearance-wrap').classList.toggle('hidden', state.setTab !== 'appearance');
+    if ($('set-store-wrap')) $('set-store-wrap').classList.toggle('hidden', !(isAdmin() && state.setTab === 'store'));
+    if ($('set-categories-wrap')) $('set-categories-wrap').classList.toggle('hidden', !(isAdmin() && state.setTab === 'categories'));
+    if ($('set-updates-wrap')) $('set-updates-wrap').classList.toggle('hidden', !(isAdmin() && state.setTab === 'updates'));
     if ($('set-users-wrap')) $('set-users-wrap').classList.toggle('hidden', !(isSuperAdmin() && state.setTab === 'users'));
     if ($('set-backup-wrap')) $('set-backup-wrap').classList.toggle('hidden', !(isSuperAdmin() && state.setTab === 'backup'));
     if ($('set-logs-wrap')) $('set-logs-wrap').classList.toggle('hidden', !(isSuperAdmin() && state.setTab === 'logs'));
@@ -2700,6 +2830,22 @@
         applySidebarCollapsed(!(sb && sb.classList.contains('collapsed')));
       });
     }
+    if ($('sidebar-profile-collapsed')) {
+      var profBtn = $('sidebar-profile-collapsed');
+      profBtn.addEventListener('mouseenter', showProfilePopover);
+      profBtn.addEventListener('mouseleave', hideProfilePopover);
+      profBtn.addEventListener('focus', showProfilePopover);
+      profBtn.addEventListener('blur', hideProfilePopover);
+      profBtn.addEventListener('click', function () {
+        var card = $('profile-hover-card');
+        if (card && !card.classList.contains('hidden')) hideProfilePopover();
+        else showProfilePopover();
+      });
+    }
+    window.addEventListener('resize', hideProfilePopover);
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') hideProfilePopover();
+    });
     if ($('ob-btn-dismiss')) {
       $('ob-btn-dismiss').addEventListener('click', dismissOpeningBanner);
     }
@@ -2936,16 +3082,51 @@
       }).catch(function (err) { toast(err.message, 'err'); });
     });
 
-    // Per-user font size preference (available to every logged-in user)
-    if ($('user-font-size')) {
-      $('user-font-size').addEventListener('change', function () {
-        var val = $('user-font-size').value;
-        applyFontSize(val);
-        if (!state.user) return;
-        api.setFontSize(val).then(function (u) {
-          state.user.font_size = u.font_size;
-          toast('Text size saved: ' + u.font_size, 'ok');
-        }).catch(function (err) { toast(err.message, 'err'); });
+    // Appearance preferences (Text Size saved to DB per user; App Size saved per user locally)
+    function saveFontSizePref(val) {
+      applyFontSize(val);
+      if (!state.user) return;
+      api.setFontSize(val).then(function (u) {
+        state.user.font_size = u.font_size;
+        updateProfilePopover();
+        toast('Text size saved: ' + fontSizeLabel(u.font_size), 'ok');
+      }).catch(function (err) { toast(err.message, 'err'); });
+    }
+    function saveAppSizePref(val) {
+      applyAppSize(val, true);
+      toast('App size set to ' + appSizeLabel(val), 'ok');
+    }
+    if ($('set-font-size')) {
+      $('set-font-size').addEventListener('change', function () {
+        saveFontSizePref($('set-font-size').value);
+      });
+    }
+    document.querySelectorAll('[data-font-opt]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        saveFontSizePref(btn.getAttribute('data-font-opt'));
+      });
+    });
+    if ($('set-app-size')) {
+      $('set-app-size').addEventListener('change', function () {
+        saveAppSizePref($('set-app-size').value);
+      });
+    }
+    document.querySelectorAll('[data-size-opt]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        saveAppSizePref(btn.getAttribute('data-size-opt'));
+      });
+    });
+    if ($('btn-appearance-reset')) {
+      $('btn-appearance-reset').addEventListener('click', function () {
+        applyAppSize('normal', true);
+        applyFontSize('normal');
+        if (state.user) {
+          api.setFontSize('normal').then(function (u) {
+            state.user.font_size = u.font_size;
+            updateProfilePopover();
+          }).catch(function () {});
+        }
+        toast('Appearance reset to defaults', 'ok');
       });
     }
 
@@ -2972,6 +3153,9 @@
     document.querySelectorAll('[data-set-tab]').forEach(function (t) {
       t.addEventListener('click', function () {
         var tab = t.getAttribute('data-set-tab');
+        if ((tab === 'store' || tab === 'categories' || tab === 'updates') && !isAdmin()) {
+          return toast('Administrator access required', 'warn');
+        }
         if ((tab === 'users' || tab === 'backup' || tab === 'logs') && !isSuperAdmin()) {
           return toast('Super Admin access required', 'warn');
         }

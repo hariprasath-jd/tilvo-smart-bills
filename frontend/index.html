@@ -156,25 +156,19 @@
           </span>
         </button>
 
-        <button type="button" class="nav-btn admin-only" data-view="settings" title="Settings &amp; Updates">
+        <button type="button" class="nav-btn" data-view="settings" title="Settings &amp; Appearance">
           <span class="nav-btn-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             <span class="nav-label">Settings</span>
           </span>
-          <span id="badge-update" class="nav-count warn hidden" title="Update available">!</span>
+          <span id="badge-update" class="nav-count warn hidden admin-only" title="Update available">!</span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
-        <div class="sidebar-font-row">
-          <label for="user-font-size" class="sidebar-font-label">Text</label>
-          <select id="user-font-size" class="sidebar-font-select" aria-label="Font size preference">
-            <option value="small">Small</option>
-            <option value="normal" selected>Normal</option>
-            <option value="large">Large</option>
-            <option value="xlarge">X-Large</option>
-          </select>
-        </div>
+        <button id="sidebar-profile-collapsed" type="button" class="sidebar-profile-collapsed" aria-label="User profile info" aria-describedby="profile-hover-card">
+          <span id="sidebar-avatar-initials" class="profile-avatar-circle">SO</span>
+        </button>
         <div class="user-chip">
           <div class="user-chip-text">
             <div id="nav-user-name" class="user-name">Store Owner</div>
@@ -182,9 +176,9 @@
           </div>
           <span class="badge badge-green sidebar-live-badge">Live</span>
         </div>
-        <button id="btn-logout" type="button" class="btn btn-block" title="Switch User / Sign Out">
-          <span class="logout-label-full">Switch User / Sign Out</span>
-          <span class="logout-label-short">Exit</span>
+        <button id="btn-logout" type="button" class="btn btn-block sidebar-logout-btn" title="Log Out" aria-label="Log Out">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          <span class="logout-label-full">Log Out</span>
         </button>
         <div id="sidebar-version" class="sidebar-version">v1.0.3</div>
       </div>
@@ -616,18 +610,120 @@
       <section id="view-settings" class="view-panel hidden">
         <div class="page-header">
           <div>
-            <h2>Store Settings</h2>
-            <p>Configure store GST details, billing options, categories, updates, and system administration.</p>
+            <h2>Settings</h2>
+            <p id="settings-page-sub">Customize appearance, and configure store GST details, categories, updates, and administration.</p>
           </div>
         </div>
 
-        <div class="sub-tabs">
-          <button type="button" class="sub-tab active" data-set-tab="store">Store &amp; GST</button>
+        <div class="sub-tabs" role="tablist" aria-label="Settings sections">
+          <button type="button" class="sub-tab admin-only active" data-set-tab="store">Store &amp; GST</button>
+          <button type="button" class="sub-tab" data-set-tab="appearance">Appearance</button>
           <button type="button" class="sub-tab admin-only" data-set-tab="categories">Categories</button>
           <button type="button" class="sub-tab admin-only" data-set-tab="updates">Updates <span id="tab-badge-update" class="badge badge-amber hidden" style="margin-left:4px;">New</span></button>
           <button type="button" class="sub-tab su-admin-only" data-set-tab="users">Users &amp; Roles</button>
           <button type="button" class="sub-tab su-admin-only" data-set-tab="backup">Backup &amp; Restore</button>
           <button type="button" class="sub-tab su-admin-only" data-set-tab="logs">Logs</button>
+        </div>
+
+        <div id="set-appearance-wrap" class="card hidden" style="max-width:740px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+            <div>
+              <h3 style="margin:0 0 4px;">Appearance &amp; Display</h3>
+              <p class="muted small" style="margin:0;">Adjust text readability and overall app scale for your screen. Changes apply immediately.</p>
+            </div>
+            <button id="btn-appearance-reset" type="button" class="btn btn-sm">Reset Defaults</button>
+          </div>
+
+          <div class="appearance-section">
+            <div class="appearance-head">
+              <div>
+                <div class="appearance-title">Text Size</div>
+                <div class="small muted">Saved to your user profile across sessions.</div>
+              </div>
+              <select id="set-font-size" class="select appearance-select" aria-label="Text size">
+                <option value="small">Small</option>
+                <option value="normal" selected>Normal</option>
+                <option value="large">Large</option>
+                <option value="xlarge">X-Large</option>
+              </select>
+            </div>
+            <div class="option-card-grid" role="group" aria-label="Text size options">
+              <button type="button" class="option-card" data-font-opt="small">
+                <span class="option-card-sample" style="font-size:12px;">Aa</span>
+                <span class="option-card-label">Small</span>
+                <span class="option-card-sub">12.5px</span>
+              </button>
+              <button type="button" class="option-card active" data-font-opt="normal">
+                <span class="option-card-sample" style="font-size:14px;">Aa</span>
+                <span class="option-card-label">Normal</span>
+                <span class="option-card-sub">14px</span>
+              </button>
+              <button type="button" class="option-card" data-font-opt="large">
+                <span class="option-card-sample" style="font-size:16px;">Aa</span>
+                <span class="option-card-label">Large</span>
+                <span class="option-card-sub">15.5px</span>
+              </button>
+              <button type="button" class="option-card" data-font-opt="xlarge">
+                <span class="option-card-sample" style="font-size:18px;">Aa</span>
+                <span class="option-card-label">X-Large</span>
+                <span class="option-card-sub">17px</span>
+              </button>
+            </div>
+          </div>
+
+          <hr class="appearance-divider" />
+
+          <div class="appearance-section">
+            <div class="appearance-head">
+              <div>
+                <div class="appearance-title">App Size</div>
+                <div class="small muted">Scale spacing, sidebar, cart, cards, and buttons to fit your monitor.</div>
+              </div>
+              <select id="set-app-size" class="select appearance-select" aria-label="App size">
+                <option value="compact">Compact (90%)</option>
+                <option value="normal" selected>Normal (100%)</option>
+                <option value="large">Large (110%)</option>
+                <option value="xlarge">X-Large (120%)</option>
+              </select>
+            </div>
+            <div class="option-card-grid" role="group" aria-label="App size options">
+              <button type="button" class="option-card" data-size-opt="compact">
+                <span class="option-card-sample mono">90%</span>
+                <span class="option-card-label">Compact</span>
+                <span class="option-card-sub">More on screen</span>
+              </button>
+              <button type="button" class="option-card active" data-size-opt="normal">
+                <span class="option-card-sample mono">100%</span>
+                <span class="option-card-label">Normal</span>
+                <span class="option-card-sub">Balanced</span>
+              </button>
+              <button type="button" class="option-card" data-size-opt="large">
+                <span class="option-card-sample mono">110%</span>
+                <span class="option-card-label">Large</span>
+                <span class="option-card-sub">Roomier touch</span>
+              </button>
+              <button type="button" class="option-card" data-size-opt="xlarge">
+                <span class="option-card-sample mono">120%</span>
+                <span class="option-card-label">X-Large</span>
+                <span class="option-card-sub">Easy distance</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="appearance-preview">
+            <div class="appearance-preview-label">Live Preview</div>
+            <div class="appearance-preview-row">
+              <div>
+                <strong>Aashirvaad Atta 10kg</strong>
+                <div class="small muted">SKU: GRC-002 | GST 0% | 22 bag in stock</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <span class="badge badge-green">In Stock</span>
+                <strong class="tabular" style="font-size:1.15em;">Rs. 460.00</strong>
+                <button type="button" class="btn btn-primary btn-sm" tabindex="-1">Add to Bill</button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div id="set-store-wrap" class="card" style="max-width:740px;">
@@ -842,6 +938,22 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- COLLAPSED SIDEBAR PROFILE HOVER POPOVER -->
+  <div id="profile-hover-card" class="profile-hover-card hidden" role="tooltip" aria-hidden="true">
+    <div class="phc-top">
+      <div id="phc-avatar" class="profile-avatar-circle phc-avatar">SO</div>
+      <div class="phc-identity">
+        <div id="phc-name" class="phc-name">Store Owner</div>
+        <div id="phc-username" class="phc-username">@owner</div>
+      </div>
+    </div>
+    <div class="phc-badges">
+      <span id="phc-role" class="badge badge-blue">ADMIN</span>
+      <span class="badge badge-green">Live</span>
+    </div>
+    <div id="phc-prefs" class="phc-prefs">Text: Normal | App Size: 100%</div>
   </div>
 
   <!-- MODAL CONTAINER -->
