@@ -127,6 +127,11 @@
 
   function showLogin() {
     state.user = null;
+    if ($('login-password')) $('login-password').value = '';
+    if ($('login-error')) {
+      $('login-error').textContent = '';
+      $('login-error').classList.add('hidden');
+    }
     $('app-shell').classList.add('hidden');
     $('login-screen').classList.remove('hidden');
     $('setup-form').classList.add('hidden');
@@ -142,6 +147,10 @@
     state.dbPath = (user && user.role === 'admin' && dbPath) ? dbPath : '';
     state.taxInclusive = Boolean(settings.tax_inclusive);
     if (demoMode !== undefined) applyDemoBadge(demoMode);
+
+    if ($('login-password')) $('login-password').value = '';
+    if ($('su-pass')) $('su-pass').value = '';
+    if ($('su-pass2')) $('su-pass2').value = '';
 
     $('login-screen').classList.add('hidden');
     $('app-shell').classList.remove('hidden');
@@ -1931,6 +1940,7 @@
 
     $('btn-logout').addEventListener('click', function () {
       api.logout().finally(function () {
+        closeModal();
         state.dbPath = '';
         if ($('active-db-path')) $('active-db-path').textContent = '-';
         clearCart(false);
