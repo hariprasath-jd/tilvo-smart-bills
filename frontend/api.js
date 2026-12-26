@@ -383,7 +383,7 @@
 
     // Software Updates
     updateStatus: function () {
-      if (isTauri()) return Promise.resolve({ current_version: '1.0.3', update_available: false, checking: false });
+      if (isTauri()) return Promise.resolve({ current_version: '1.0.4', update_available: false, checking: false });
       return httpJson('GET', '/api/updates/status');
     },
     checkUpdates: function () {
