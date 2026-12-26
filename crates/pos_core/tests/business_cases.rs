@@ -1,9 +1,10 @@
 use pos_core::gst::{compute_quote, PricingLine};
 use pos_core::{
     CartLineInput, CheckoutRequest, CreateUserRequest, DiscountType, HoldBillRequest,
-    InitialSetupRequest, PosService, Product, RepurchaseSaleRequest, SaveBackupConfigRequest,
-    StockAdjustmentRequest, SubmitFeedbackRequest, SupplyType, UpdateFeedbackStatusRequest,
-    UpdateSaleRequest, UpsertCustomerRequest, UpsertExpenseRequest, UpsertProductRequest, UserRole,
+    InitialSetupRequest, PosService, Product, QuoteRequest, RepurchaseSaleRequest,
+    SaveBackupConfigRequest, StockAdjustmentRequest, SubmitFeedbackRequest, SupplyType,
+    UpdateFeedbackStatusRequest, UpdateSaleRequest, UpdateUserRequest, UpsertCustomerRequest,
+    UpsertExpenseRequest, UpsertProductRequest, UserRole,
 };
 
 fn setup_demo_roles() -> (PosService, String, String, String) {
@@ -979,3 +980,326 @@ fn feedback_bug_reports_isolation_and_su_admin_triage() {
     svc.delete_feedback(&su_tok, c_rep.id).unwrap();
     assert_eq!(svc.list_feedback(&su_tok).unwrap().len(), 1);
 }
+
+#[test]
+fn update_user_is_atomic_when_new_password_is_too_short() {
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let su = svc.login("suadmin", "suadmin123").unwrap();
+    let users = svc.list_users(&su.token).unwrap();
+    let cashier = users
+        .iter()
+        .find(|u| u.username == "cashier")
+        .unwrap()
+        .clone();
+
+    // Failing password validation must NOT mutate display_name, role, or active
+    let err = svc.update_user(
+        &su.token,
+        UpdateUserRequest {
+            id: cashier.id,
+            display_name: "SHOULD NOT STICK".into(),
+            role: UserRole::Admin,
+            active: false,
+            new_password: Some("abc".into()),
+            font_size: Some("xlarge".into()),
+        },
+    );
+    assert!(err.is_err());
+
+    let after = svc
+        .list_users(&su.token)
+        .unwrap()
+        .into_iter()
+        .find(|u| u.id == cashier.id)
+        .unwrap();
+    assert_eq!(after.display_name, cashier.display_name);
+    assert_eq!(after.role, UserRole::Cashier);
+    assert!(after.active);
+    assert_eq!(after.font_size, cashier.font_size);
+}
+
+#[test]
+fn product_and_csv_import_enforce_negative_stock_and_log_real_delta() {
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+
+    // upsert_product rejects negative stock when allow_negative_stock is false
+    let neg_prod = svc.upsert_product(
+        &admin.token,
+        UpsertProductRequest {
+            id: None,
+            sku: "NEG-1".into(),
+            barcode: String::new(),
+            name: "Negative Stock Item".into(),
+            category: "General".into(),
+            hsn_code: "1001".into(),
+            unit: "pcs".into(),
+            price_paise: 1000,
+            cost_paise: 500,
+            gst_rate_bps: 0,
+            stock_qty: -3.0,
+            low_stock_threshold: 2.0,
+            active: true,
+        },
+    );
+    assert!(neg_prod.is_err());
+
+    // Valid product rounded to 3 decimals
+    let prod = svc
+        .upsert_product(
+            &admin.token,
+            UpsertProductRequest {
+                id: None,
+                sku: "CSV-DELTA".into(),
+                barcode: String::new(),
+                name: "CSV Delta Test Item".into(),
+                category: "General".into(),
+                hsn_code: "1001".into(),
+                unit: "kg".into(),
+                price_paise: 5000,
+                cost_paise: 3000,
+                gst_rate_bps: 500,
+                stock_qty: 10.1234,
+                low_stock_threshold: 2.0,
+                active: true,
+            },
+        )
+        .unwrap();
+    assert!((prod.stock_qty - 10.123).abs() < 1e-6);
+
+    // CSV import rejects NaN price, inf stock, and negative stock, while logging real +5.0 delta on valid update
+    let res = svc
+        .import_products_csv(
+            &admin.token,
+            "sku,name,price_inr,stock_qty\n\
+             BAD-NAN,Bad NaN,NaN,1\n\
+             BAD-INF,Bad Inf,10,inf\n\
+             BAD-NEG,Bad Neg,10,-2\n\
+             CSV-DELTA,CSV Delta Test Item,55.00,15.123\n",
+        )
+        .unwrap();
+    assert_eq!(res.skipped, 3);
+    assert_eq!(res.updated, 1);
+
+    let moves = svc.list_stock_movements(&admin.token, 10).unwrap();
+    let csv_move = moves
+        .iter()
+        .find(|m| m.product_id == prod.id && m.reason == "CSV Import Update")
+        .expect("CSV update must log real delta");
+    assert!((csv_move.delta_qty - 5.0).abs() < 1e-6);
+}
+
+#[test]
+fn checkout_hold_split_customer_discount_and_report_guards() {
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let cashier = svc.login("cashier", "cashier123").unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+    let prod = svc
+        .list_products(&admin.token, None, None, false, false)
+        .unwrap()[0]
+        .clone();
+
+    // Missing customer rejected on checkout and hold_bill
+    assert!(svc
+        .checkout(
+            &cashier.token,
+            CheckoutRequest {
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                customer_id: Some(999_999),
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 25.0,
+                tax_inclusive: Some(true),
+                payment_method: "cash".into(),
+                cash_paise: 0,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 0,
+                notes: String::new(),
+                held_bill_id: None,
+            },
+        )
+        .is_err());
+
+    // Cashier cannot park a bill with overridden price
+    assert!(svc
+        .hold_bill(
+            &cashier.token,
+            HoldBillRequest {
+                label: "Sneaky hold".into(),
+                customer_id: None,
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 1.0,
+                    unit_price_paise: Some(100),
+                    line_discount_paise: 0,
+                }],
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                supply_type: SupplyType::Intra,
+                notes: String::new(),
+            },
+        )
+        .is_err());
+
+    // Negative line discount rejected
+    assert!(svc
+        .quote_sale(
+            &cashier.token,
+            QuoteRequest {
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: -50,
+                }],
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                tax_inclusive: Some(true),
+            },
+        )
+        .is_err());
+
+    // Negative split payment rejected (not silently clamped to 0)
+    let q = svc
+        .quote_sale(
+            &admin.token,
+            QuoteRequest {
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 99.0,
+                tax_inclusive: Some(true),
+            },
+        )
+        .unwrap();
+    assert!(svc
+        .checkout(
+            &admin.token,
+            CheckoutRequest {
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                customer_id: None,
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 99.0,
+                tax_inclusive: Some(true),
+                payment_method: "split".into(),
+                cash_paise: -100,
+                upi_paise: q.grand_total_paise + 100,
+                card_paise: 0,
+                tendered_paise: 0,
+                notes: String::new(),
+                held_bill_id: None,
+            },
+        )
+        .is_err());
+
+    // Valid checkout with DiscountType::None normalizes stored discount_value to 0.0
+    let sale = svc
+        .checkout(
+            &admin.token,
+            CheckoutRequest {
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                customer_id: None,
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 99.0,
+                tax_inclusive: Some(true),
+                payment_method: "upi".into(),
+                cash_paise: 0,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 0,
+                notes: String::new(),
+                held_bill_id: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(sale.discount_value, 0.0);
+
+    // Inverted / invalid report date ranges rejected
+    assert!(svc
+        .get_sales_report(&admin.token, Some("2026-12-20"), Some("2026-12-10"))
+        .is_err());
+    assert!(svc
+        .get_sales_report(&admin.token, Some("not-a-date"), Some("2026-12-10"))
+        .is_err());
+}
+
+#[test]
+fn gst_bill_discount_allocation_sum_matches_total() {
+    let make_prod = |id: i64, price_paise: i64| Product {
+        id,
+        sku: format!("S{}", id),
+        barcode: String::new(),
+        name: format!("P{}", id),
+        category: "General".into(),
+        hsn_code: "1001".into(),
+        unit: "pcs".into(),
+        price_paise,
+        cost_paise: 0,
+        gst_rate_bps: 500,
+        stock_qty: 10.0,
+        low_stock_threshold: 1.0,
+        active: true,
+        updated_at: String::new(),
+    };
+    let p1 = make_prod(1, 10);
+    let p2 = make_prod(2, 10);
+    let p3 = make_prod(3, 1);
+    let lines = vec![
+        pos_core::gst::PricingLine {
+            product: &p1,
+            qty: 1.0,
+            unit_price_paise: 10,
+            line_discount_paise: 0,
+        },
+        pos_core::gst::PricingLine {
+            product: &p2,
+            qty: 1.0,
+            unit_price_paise: 10,
+            line_discount_paise: 0,
+        },
+        pos_core::gst::PricingLine {
+            product: &p3,
+            qty: 1.0,
+            unit_price_paise: 1,
+            line_discount_paise: 0,
+        },
+    ];
+    for disc in [0.16, 0.19, 0.20, 0.21] {
+        let q = pos_core::gst::compute_quote(
+            &lines,
+            &SupplyType::Intra,
+            &DiscountType::Flat,
+            disc,
+            true,
+            false,
+        )
+        .unwrap();
+        let alloc_sum: i64 = q.lines.iter().map(|l| l.bill_discount_share_paise).sum();
+        assert_eq!(alloc_sum, q.bill_discount_paise);
+    }
+}
+

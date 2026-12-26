@@ -79,8 +79,14 @@ pub fn compute_quote(
                 l.product.name
             )));
         }
+        if l.line_discount_paise < 0 {
+            return Err(PosError::Validation(format!(
+                "Line discount cannot be negative for {}",
+                l.product.name
+            )));
+        }
         let gross = round_i64(l.unit_price_paise as f64 * l.qty);
-        let ld = l.line_discount_paise.max(0).min(gross);
+        let ld = l.line_discount_paise.min(gross);
         let net = gross - ld;
         subtotal_paise += gross;
         line_discount_total_paise += ld;
@@ -99,7 +105,8 @@ pub fn compute_quote(
             .min(total_net_before_bill_disc),
     };
 
-    // Allocate bill discount proportionally across lines, absorbing rounding remainder on last non-zero line.
+    // Allocate bill discount proportionally across lines, absorbing rounding remainder on last non-zero line
+    // and redistributing any overflow backwards so sum(allocated_shares) == bill_discount_paise always holds.
     let mut allocated_shares = vec![0i64; lines.len()];
     if bill_discount_paise > 0 && total_net_before_bill_disc > 0 {
         let mut remaining = bill_discount_paise;
@@ -109,7 +116,9 @@ pub fn compute_quote(
                 continue;
             }
             if i == last_nonzero_idx {
-                allocated_shares[i] = remaining.min(net);
+                let take = remaining.min(net);
+                allocated_shares[i] = take;
+                remaining -= take;
             } else {
                 let share = round_i64(
                     bill_discount_paise as f64 * (net as f64 / total_net_before_bill_disc as f64),
@@ -118,6 +127,19 @@ pub fn compute_quote(
                 .min(remaining);
                 allocated_shares[i] = share;
                 remaining -= share;
+            }
+        }
+        if remaining > 0 {
+            for i in (0..lines.len()).rev() {
+                if remaining == 0 {
+                    break;
+                }
+                let headroom = (net_after_line[i] - allocated_shares[i]).max(0);
+                if headroom > 0 {
+                    let extra = remaining.min(headroom);
+                    allocated_shares[i] += extra;
+                    remaining -= extra;
+                }
             }
         }
     }

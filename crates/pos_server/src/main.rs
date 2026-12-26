@@ -156,9 +156,16 @@ fn forbidden_page() -> Response<std::io::Cursor<Vec<u8>>> {
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(req: &mut Request) -> Result<T, PosError> {
-    let mut body = String::new();
-    req.as_reader().read_to_string(&mut body)?;
-    Ok(serde_json::from_str(&body)?)
+    use std::io::Read;
+    const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
+    let mut buf = Vec::new();
+    req.as_reader()
+        .take(MAX_JSON_BYTES + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_JSON_BYTES {
+        return Err(PosError::Validation("Request body exceeds 16 MB limit".into()));
+    }
+    Ok(serde_json::from_slice(&buf)?)
 }
 
 fn extract_token(req: &Request) -> String {
@@ -919,12 +926,20 @@ fn launch_app_window(_url: &str, _db_path: &str) {}
 
 fn log_line(db_path: &str, msg: &str) {
     use std::io::Write;
+    const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
     let log_path = Path::new(db_path)
         .parent()
         .map(|p| p.join("tilvosmartbills.log"))
         .unwrap_or_else(|| PathBuf::from("tilvosmartbills.log"));
     if let Some(parent) = log_path.parent() {
         let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = fs::metadata(&log_path) {
+        if meta.len() >= MAX_LOG_BYTES {
+            let rotated = log_path.with_extension("log.1");
+            let _ = fs::remove_file(&rotated);
+            let _ = fs::rename(&log_path, &rotated);
+        }
     }
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log_path) {
         let _ = writeln!(f, "{}", msg);

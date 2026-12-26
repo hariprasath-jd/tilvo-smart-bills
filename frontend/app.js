@@ -771,9 +771,14 @@
     state.editingInvoiceNo = '';
     state.editingNotes = '';
     state.editingOriginalQtyByProduct = {};
+    var missingCount = 0;
     state.cart = (held.items || []).map(function (it) {
       var prod = state.allProducts.filter(function (p) { return p.id === it.product_id; })[0];
-      return prod ? { product: prod, qty: it.qty, line_discount_paise: it.line_discount_paise || 0 } : null;
+      if (!prod) {
+        missingCount += 1;
+        return null;
+      }
+      return { product: prod, qty: it.qty, line_discount_paise: it.line_discount_paise || 0 };
     }).filter(Boolean);
     state.cartCustomerId = held.customer_id || null;
     state.discountType = held.discount_type || 'none';
@@ -787,6 +792,9 @@
     updateToggleButtons();
     renderCartTabs();
     refreshCartQuote();
+    if (missingCount > 0) {
+      toast(missingCount + ' unavailable/archived item(s) removed from parked bill - please verify cart', 'warn');
+    }
   }
 
   function autoParkCurrentIfNeeded() {
@@ -1307,22 +1315,8 @@
           var id = Number(btn.getAttribute('data-resume-hold'));
           var found = bills.filter(function (x) { return x.id === id; })[0];
           if (!found) return;
-          state.cart = found.items.map(function (it) {
-            var prod = state.allProducts.filter(function (p) { return p.id === it.product_id; })[0];
-            return prod ? { product: prod, qty: it.qty, line_discount_paise: it.line_discount_paise || 0 } : null;
-          }).filter(Boolean);
-          state.cartCustomerId = found.customer_id || null;
-          state.discountType = found.discount_type || 'none';
-          state.discountValue = found.discount_value || 0;
-          state.supplyType = found.supply_type || 'intra';
-          state.resumedHoldId = found.id;
-          $('cart-customer').value = state.cartCustomerId ? String(state.cartCustomerId) : '';
-          $('cart-disc-type').value = state.discountType;
-          $('cart-disc-value').value = String(state.discountValue);
-          $('cart-disc-value').disabled = state.discountType === 'none';
-          updateToggleButtons();
+          loadHeldIntoCart(found);
           switchView('pos');
-          refreshCartQuote();
           toast('Resumed ' + found.hold_code, 'ok');
         });
       });
@@ -1451,12 +1445,17 @@
             if (needPw && !pw) {
               return toast('Administrator password is required to refund', 'warn');
             }
+            var refBtn = $('btn-confirm-refund');
+            refBtn.disabled = true;
             api.refundSale(id, $('ref-reason').value, pw).then(function () {
               closeModal();
               loadInvoices();
               loadCoreData();
               toast('Invoice ' + no + ' refunded & stock restored', 'ok');
-            }).catch(function (err) { toast(err.message, 'err'); });
+            }).catch(function (err) {
+              refBtn.disabled = false;
+              toast(err.message, 'err');
+            });
           });
         });
       });
@@ -1492,12 +1491,14 @@
         '</div>' +
         '<div id="rpm-cash-pane">' +
           '<div class="field"><label for="rpm-tendered">Cash Tendered (Rs.)</label><input id="rpm-tendered" class="input tabular" type="number" step="1" min="0" value="' + totalRupees + '" style="font-size:16px;font-weight:700;" /></div>' +
+          '<div id="rpm-change-box" class="change-box"><span>Change to Return</span><span id="rpm-change-val">' + money(0) + '</span></div>' +
         '</div>' +
         '<div id="rpm-split-pane" class="hidden">' +
           '<div class="form-grid">' +
             '<div class="field"><label>Cash (Rs.)</label><input id="rsp-cash" class="input tabular" type="number" min="0" step="0.01" value="' + totalRupees + '" /></div>' +
             '<div class="field"><label>UPI (Rs.)</label><input id="rsp-upi" class="input tabular" type="number" min="0" step="0.01" value="0" /></div>' +
             '<div class="field"><label>Card (Rs.)</label><input id="rsp-card" class="input tabular" type="number" min="0" step="0.01" value="0" /></div>' +
+            '<div class="field" style="justify-content:center;"><div class="small muted">Remaining</div><strong id="rsp-rem" class="tabular">Rs. 0.00</strong></div>' +
           '</div>' +
         '</div>' +
         '<div class="field" style="margin-top:10px;"><label for="rpm-notes">Note (optional)</label><input id="rpm-notes" class="input" placeholder="e.g. Customer repurchased same items" /></div>' +
@@ -1507,6 +1508,32 @@
         '<button type="button" class="btn btn-primary" id="btn-confirm-repurchase">Confirm Repurchase</button>' +
       '</div>'
     );
+    function updateRepChange() {
+      var tend = Math.round(Number($('rpm-tendered').value || 0) * 100);
+      var diff = tend - total;
+      var box = $('rpm-change-box');
+      if (diff >= 0) {
+        box.classList.remove('short');
+        box.firstElementChild.textContent = 'Change to Return';
+        $('rpm-change-val').textContent = money(diff);
+      } else {
+        box.classList.add('short');
+        box.firstElementChild.textContent = 'Amount Short';
+        $('rpm-change-val').textContent = money(-diff);
+      }
+    }
+    function updateRepSplitRem() {
+      var c = Math.round(Number($('rsp-cash').value || 0) * 100);
+      var u = Math.round(Number($('rsp-upi').value || 0) * 100);
+      var k = Math.round(Number($('rsp-card').value || 0) * 100);
+      var rem = total - (c + u + k);
+      $('rsp-rem').textContent = money(rem);
+      $('rsp-rem').style.color = rem === 0 ? 'var(--accent-ink)' : 'var(--danger)';
+    }
+    $('rpm-tendered').addEventListener('input', updateRepChange);
+    ['rsp-cash', 'rsp-upi', 'rsp-card'].forEach(function (sid) {
+      $(sid).addEventListener('input', updateRepSplitRem);
+    });
     document.querySelectorAll('[data-rpm]').forEach(function (tab) {
       tab.addEventListener('click', function () {
         method = tab.getAttribute('data-rpm');
@@ -2503,7 +2530,15 @@
       api.logout().finally(function () {
         closeModal();
         state.dbPath = '';
+        state.lastLogsText = '';
+        state.updateStatus = null;
         if ($('active-db-path')) $('active-db-path').textContent = '-';
+        ['logs-viewer', 'backup-result'].forEach(function (id) {
+          if ($(id)) $(id).textContent = '';
+        });
+        ['backups-tbody', 'users-tbody', 'expenses-tbody', 'invoices-tbody', 'feedback-tbody', 'held-bills-list'].forEach(function (id) {
+          if ($(id)) $(id).innerHTML = '';
+        });
         clearCart(false);
         showLogin();
       });

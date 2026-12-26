@@ -594,7 +594,23 @@ impl PosService {
                 }
             }
         }
-        let affected = conn.execute(
+        let validated_new_pw = if let Some(ref new_pw) = req.new_password {
+            let trimmed = new_pw.trim();
+            if !trimmed.is_empty() {
+                if trimmed.len() < 6 {
+                    return Err(PosError::Validation(
+                        "New password must be at least 6 characters".into(),
+                    ));
+                }
+                Some(trimmed.to_string())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let tx = conn.unchecked_transaction()?;
+        let affected = tx.execute(
             "UPDATE users SET display_name = ?1, role = ?2, active = ?3 WHERE id = ?4",
             params![
                 display_name,
@@ -608,28 +624,21 @@ impl PosService {
         }
         if let Some(fs) = req.font_size {
             let normalized = normalize_font_size(&fs);
-            conn.execute(
+            tx.execute(
                 "UPDATE users SET font_size = ?1 WHERE id = ?2",
                 params![normalized, req.id],
             )?;
         }
-        if let Some(new_pw) = req.new_password {
-            let trimmed = new_pw.trim();
-            if !trimmed.is_empty() {
-                if trimmed.len() < 6 {
-                    return Err(PosError::Validation(
-                        "New password must be at least 6 characters".into(),
-                    ));
-                }
-                conn.execute(
-                    "UPDATE users SET password_hash = ?1 WHERE id = ?2",
-                    params![hash_password(trimmed), req.id],
-                )?;
-            }
+        if let Some(new_pw) = validated_new_pw {
+            tx.execute(
+                "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+                params![hash_password(&new_pw), req.id],
+            )?;
         }
         if !req.active {
-            conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![req.id])?;
+            tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![req.id])?;
         }
+        tx.commit()?;
         self.persist(&conn)?;
         conn.query_row(
             "SELECT id, username, display_name, role, active, COALESCE(font_size, 'normal'), created_at FROM users WHERE id = ?1",
@@ -1023,6 +1032,7 @@ impl PosService {
     pub fn upsert_product(&self, token: &str, req: UpsertProductRequest) -> PosResult<Product> {
         let conn = self.lock();
         let admin = Self::require_admin(&conn, token)?;
+        let settings = Self::load_settings(&conn)?;
 
         let sku = req.sku.trim().to_string();
         let name = req.name.trim().to_string();
@@ -1038,6 +1048,12 @@ impl PosService {
         if !req.stock_qty.is_finite() || !req.low_stock_threshold.is_finite() {
             return Err(PosError::Validation(
                 "Stock quantity and threshold must be valid numbers".into(),
+            ));
+        }
+        let stock_qty = (req.stock_qty * 1000.0).round() / 1000.0;
+        if !settings.allow_negative_stock && stock_qty < -1e-6 {
+            return Err(PosError::Validation(
+                "Stock quantity cannot be negative (enable negative stock in Settings to override)".into(),
             ));
         }
         let category = if req.category.trim().is_empty() {
@@ -1091,14 +1107,14 @@ impl PosService {
                     req.price_paise,
                     req.cost_paise.max(0),
                     req.gst_rate_bps.clamp(0, 2800),
-                    req.stock_qty,
+                    stock_qty,
                     req.low_stock_threshold.max(0.0),
                     if req.active { 1 } else { 0 },
                     now,
                     existing_id
                 ],
             )?;
-            let delta = req.stock_qty - prev_stock;
+            let delta = ((stock_qty - prev_stock) * 1000.0).round() / 1000.0;
             if delta.abs() > 1e-6 {
                 conn.execute(
                     "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
@@ -1130,18 +1146,18 @@ impl PosService {
                     req.price_paise,
                     req.cost_paise.max(0),
                     req.gst_rate_bps.clamp(0, 2800),
-                    req.stock_qty,
+                    stock_qty,
                     req.low_stock_threshold.max(0.0),
                     if req.active { 1 } else { 0 },
                     now
                 ],
             )?;
             let new_id = conn.last_insert_rowid();
-            if req.stock_qty.abs() > 1e-6 {
+            if stock_qty.abs() > 1e-6 {
                 conn.execute(
                     "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
                      VALUES (?1, ?2, 'Opening Stock', '', ?3, ?4)",
-                    params![new_id, req.stock_qty, admin.display_name, now],
+                    params![new_id, stock_qty, admin.display_name, now],
                 )?;
             }
             new_id
@@ -1318,6 +1334,7 @@ impl PosService {
     pub fn import_products_csv(&self, token: &str, csv_text: &str) -> PosResult<CsvImportResult> {
         let conn = self.lock();
         let admin = Self::require_admin(&conn, token)?;
+        let settings = Self::load_settings(&conn)?;
         let mut rdr = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
             .flexible(true)
@@ -1378,8 +1395,8 @@ impl PosService {
                 result.errors.push(format!("Row {}: SKU or name is empty", line));
                 continue;
             }
-            let price_inr: f64 = match field(Some(price_i)).parse() {
-                Ok(v) if v >= 0.0 => v,
+            let price_inr: f64 = match field(Some(price_i)).parse::<f64>() {
+                Ok(v) if v.is_finite() && v >= 0.0 => v,
                 _ => {
                     result.skipped += 1;
                     result.errors.push(format!("Row {}: invalid price", line));
@@ -1389,14 +1406,40 @@ impl PosService {
             let price_paise = (price_inr * 100.0).round() as i64;
             let cost_paise = field(cost_i)
                 .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
                 .map(|v| (v.max(0.0) * 100.0).round() as i64)
                 .unwrap_or(0);
             let gst_bps = field(gst_i)
                 .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
                 .map(|v| (v.clamp(0.0, 28.0) * 100.0).round() as i32)
                 .unwrap_or(0);
-            let stock_qty = field(stock_i).parse::<f64>().unwrap_or(0.0);
-            let thresh = field(thresh_i).parse::<f64>().unwrap_or(5.0).max(0.0);
+            let raw_stock = if field(stock_i).is_empty() {
+                0.0
+            } else {
+                match field(stock_i).parse::<f64>() {
+                    Ok(v) if v.is_finite() => v,
+                    _ => {
+                        result.skipped += 1;
+                        result.errors.push(format!("Row {}: invalid stock quantity", line));
+                        continue;
+                    }
+                }
+            };
+            let stock_qty = (raw_stock * 1000.0).round() / 1000.0;
+            if !settings.allow_negative_stock && stock_qty < -1e-6 {
+                result.skipped += 1;
+                result.errors.push(format!("Row {}: negative stock is disabled", line));
+                continue;
+            }
+            let thresh = field(thresh_i)
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .unwrap_or(5.0)
+                .max(0.0);
             let active = match field(active_i) {
                 "0" | "false" | "FALSE" | "no" => 0,
                 _ => 1,
@@ -1416,12 +1459,14 @@ impl PosService {
                 field(unit_i)
             };
 
-            let existing_id: Option<i64> = tx
-                .query_row("SELECT id FROM products WHERE sku = ?1", params![sku], |r| {
-                    r.get(0)
-                })
+            let existing_row: Option<(i64, f64)> = tx
+                .query_row(
+                    "SELECT id, stock_qty FROM products WHERE sku = ?1",
+                    params![sku],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
                 .optional()?;
-            if let Some(pid) = existing_id {
+            if let Some((pid, prev_stock)) = existing_row {
                 tx.execute(
                     "UPDATE products SET barcode=?1, name=?2, category=?3, hsn_code=?4, unit=?5,
                                          price_paise=?6, cost_paise=?7, gst_rate_bps=?8, stock_qty=?9,
@@ -1443,11 +1488,14 @@ impl PosService {
                         pid
                     ],
                 )?;
-                tx.execute(
-                    "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
-                     VALUES (?1, 0, 'CSV Import Update', '', ?2, ?3)",
-                    params![pid, admin.display_name, now],
-                )?;
+                let delta = ((stock_qty - prev_stock) * 1000.0).round() / 1000.0;
+                if delta.abs() > 1e-6 {
+                    tx.execute(
+                        "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+                         VALUES (?1, ?2, 'CSV Import Update', '', ?3, ?4)",
+                        params![pid, delta, admin.display_name, now],
+                    )?;
+                }
                 result.updated += 1;
             } else {
                 tx.execute(
@@ -1739,6 +1787,79 @@ impl PosService {
         Ok(format!("{}{:04}", stem, last_seq + 1))
     }
 
+    fn resolve_payment_amounts(
+        payment_method: &str,
+        total: i64,
+        cash_paise: i64,
+        upi_paise: i64,
+        card_paise: i64,
+        tendered_paise: i64,
+    ) -> PosResult<(String, i64, i64, i64, i64, i64)> {
+        let method = payment_method.trim().to_ascii_lowercase();
+        let tuple = match method.as_str() {
+            "cash" => {
+                let tend = if tendered_paise > 0 {
+                    tendered_paise
+                } else {
+                    total
+                };
+                if tend < total {
+                    return Err(PosError::Validation(
+                        "Cash tendered is less than grand total".into(),
+                    ));
+                }
+                (total, 0, 0, tend, tend - total)
+            }
+            "upi" => (0, total, 0, total, 0),
+            "card" => (0, 0, total, total, 0),
+            "split" => {
+                if cash_paise < 0 || upi_paise < 0 || card_paise < 0 {
+                    return Err(PosError::Validation(
+                        "Split payment amounts cannot be negative".into(),
+                    ));
+                }
+                let sum = cash_paise + upi_paise + card_paise;
+                if sum != total {
+                    return Err(PosError::Validation(format!(
+                        "Split payments ({:.2}) must equal grand total ({:.2})",
+                        sum as f64 / 100.0,
+                        total as f64 / 100.0
+                    )));
+                }
+                (cash_paise, upi_paise, card_paise, total, 0)
+            }
+            _ => {
+                return Err(PosError::Validation(
+                    "Invalid payment method (use cash, upi, card, or split)".into(),
+                ));
+            }
+        };
+        Ok((method, tuple.0, tuple.1, tuple.2, tuple.3, tuple.4))
+    }
+
+    fn resolve_customer_snapshot(
+        conn: &Connection,
+        customer_id: Option<i64>,
+    ) -> PosResult<(String, String, String)> {
+        if let Some(cid) = customer_id {
+            conn.query_row(
+                "SELECT name, phone, gstin FROM customers WHERE id = ?1",
+                params![cid],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Selected customer not found".into()))
+        } else {
+            Ok(("Walk-in Customer".into(), String::new(), String::new()))
+        }
+    }
+
     pub fn checkout(&self, token: &str, req: CheckoutRequest) -> PosResult<SaleRecord> {
         let conn = self.lock();
         let user = Self::require_user(&conn, token)?;
@@ -1756,63 +1877,20 @@ impl PosService {
         Self::ensure_stock_available(&settings, &req.items, &products, &HashMap::new())?;
 
         let total = quote.grand_total_paise;
-        let method = req.payment_method.trim().to_ascii_lowercase();
-        let (cash_p, upi_p, card_p, tendered_p, change_p) = match method.as_str() {
-            "cash" => {
-                let tend = if req.tendered_paise > 0 {
-                    req.tendered_paise
-                } else {
-                    total
-                };
-                if tend < total {
-                    return Err(PosError::Validation(
-                        "Cash tendered is less than grand total".into(),
-                    ));
-                }
-                (total, 0, 0, tend, tend - total)
-            }
-            "upi" => (0, total, 0, total, 0),
-            "card" => (0, 0, total, total, 0),
-            "split" => {
-                let sum = req.cash_paise.max(0) + req.upi_paise.max(0) + req.card_paise.max(0);
-                if sum != total {
-                    return Err(PosError::Validation(format!(
-                        "Split payments ({:.2}) must equal grand total ({:.2})",
-                        sum as f64 / 100.0,
-                        total as f64 / 100.0
-                    )));
-                }
-                (
-                    req.cash_paise.max(0),
-                    req.upi_paise.max(0),
-                    req.card_paise.max(0),
-                    total,
-                    0,
-                )
-            }
-            _ => {
-                return Err(PosError::Validation(
-                    "Invalid payment method (use cash, upi, card, or split)".into(),
-                ));
-            }
-        };
-
-        let (cust_name, cust_phone, cust_gstin) = if let Some(cid) = req.customer_id {
-            conn.query_row(
-                "SELECT name, phone, gstin FROM customers WHERE id = ?1",
-                params![cid],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                },
-            )
-            .optional()?
-            .unwrap_or(("Walk-in Customer".into(), String::new(), String::new()))
+        let (method, cash_p, upi_p, card_p, tendered_p, change_p) = Self::resolve_payment_amounts(
+            &req.payment_method,
+            total,
+            req.cash_paise,
+            req.upi_paise,
+            req.card_paise,
+            req.tendered_paise,
+        )?;
+        let (cust_name, cust_phone, cust_gstin) =
+            Self::resolve_customer_snapshot(&conn, req.customer_id)?;
+        let stored_discount_value = if req.discount_type == DiscountType::None {
+            0.0
         } else {
-            ("Walk-in Customer".into(), String::new(), String::new())
+            req.discount_value
         };
 
         let tx = conn.unchecked_transaction()?;
@@ -1863,7 +1941,7 @@ impl PosService {
                 tendered_p,
                 change_p,
                 req.discount_type.as_str(),
-                req.discount_value,
+                stored_discount_value,
                 req.notes.trim(),
                 now
             ],
@@ -2171,41 +2249,20 @@ impl PosService {
         Self::ensure_stock_available(&settings, &req.items, &products, &credited_back)?;
 
         let total = quote.grand_total_paise;
-        let method = req.payment_method.trim().to_ascii_lowercase();
-        let (cash_p, upi_p, card_p, tendered_p, change_p) = match method.as_str() {
-            "cash" => {
-                let tend = if req.tendered_paise > 0 { req.tendered_paise } else { total };
-                if tend < total {
-                    return Err(PosError::Validation("Cash tendered is less than grand total".into()));
-                }
-                (total, 0, 0, tend, tend - total)
-            }
-            "upi" => (0, total, 0, total, 0),
-            "card" => (0, 0, total, total, 0),
-            "split" => {
-                let sum = req.cash_paise.max(0) + req.upi_paise.max(0) + req.card_paise.max(0);
-                if sum != total {
-                    return Err(PosError::Validation(format!(
-                        "Split payments ({:.2}) must equal grand total ({:.2})",
-                        sum as f64 / 100.0,
-                        total as f64 / 100.0
-                    )));
-                }
-                (req.cash_paise.max(0), req.upi_paise.max(0), req.card_paise.max(0), total, 0)
-            }
-            _ => return Err(PosError::Validation("Invalid payment method".into())),
-        };
-
-        let (cust_name, cust_phone, cust_gstin) = if let Some(cid) = req.customer_id {
-            conn.query_row(
-                "SELECT name, phone, gstin FROM customers WHERE id = ?1",
-                params![cid],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
-            )
-            .optional()?
-            .unwrap_or(("Walk-in Customer".into(), String::new(), String::new()))
+        let (method, cash_p, upi_p, card_p, tendered_p, change_p) = Self::resolve_payment_amounts(
+            &req.payment_method,
+            total,
+            req.cash_paise,
+            req.upi_paise,
+            req.card_paise,
+            req.tendered_paise,
+        )?;
+        let (cust_name, cust_phone, cust_gstin) =
+            Self::resolve_customer_snapshot(&conn, req.customer_id)?;
+        let stored_discount_value = if req.discount_type == DiscountType::None {
+            0.0
         } else {
-            ("Walk-in Customer".into(), String::new(), String::new())
+            req.discount_value
         };
 
         let now = Self::now_str();
@@ -2276,7 +2333,7 @@ impl PosService {
                 tendered_p,
                 change_p,
                 req.discount_type.as_str(),
-                req.discount_value,
+                stored_discount_value,
                 updated_notes,
                 req.id
             ],
@@ -2344,7 +2401,7 @@ impl PosService {
         let admin = Self::require_admin(&conn, token)?;
         let settings = Self::load_settings(&conn)?;
         if settings.require_refund_password {
-            let pw = admin_password.unwrap_or("").trim();
+            let pw = admin_password.unwrap_or("");
             if pw.is_empty() {
                 return Err(PosError::Forbidden(
                     "Administrator password is required to refund a bill".into(),
@@ -2465,46 +2522,14 @@ impl PosService {
         Self::ensure_stock_available(&settings, &items, &products, &HashMap::new())?;
 
         let total = quote.grand_total_paise;
-        let method = req.payment_method.trim().to_ascii_lowercase();
-        let (cash_p, upi_p, card_p, tendered_p, change_p) = match method.as_str() {
-            "cash" => {
-                let tend = if req.tendered_paise > 0 {
-                    req.tendered_paise
-                } else {
-                    total
-                };
-                if tend < total {
-                    return Err(PosError::Validation(
-                        "Cash tendered is less than grand total".into(),
-                    ));
-                }
-                (total, 0, 0, tend, tend - total)
-            }
-            "upi" => (0, total, 0, total, 0),
-            "card" => (0, 0, total, total, 0),
-            "split" => {
-                let sum = req.cash_paise.max(0) + req.upi_paise.max(0) + req.card_paise.max(0);
-                if sum != total {
-                    return Err(PosError::Validation(format!(
-                        "Split payments ({:.2}) must equal grand total ({:.2})",
-                        sum as f64 / 100.0,
-                        total as f64 / 100.0
-                    )));
-                }
-                (
-                    req.cash_paise.max(0),
-                    req.upi_paise.max(0),
-                    req.card_paise.max(0),
-                    total,
-                    0,
-                )
-            }
-            _ => {
-                return Err(PosError::Validation(
-                    "Invalid payment method (use cash, upi, card, or split)".into(),
-                ));
-            }
-        };
+        let (method, cash_p, upi_p, card_p, tendered_p, change_p) = Self::resolve_payment_amounts(
+            &req.payment_method,
+            total,
+            req.cash_paise,
+            req.upi_paise,
+            req.card_paise,
+            req.tendered_paise,
+        )?;
 
         let tx = conn.unchecked_transaction()?;
         let invoice_no = Self::next_invoice_no(&tx, &settings.invoice_prefix)?;
@@ -2677,7 +2702,7 @@ impl PosService {
         if req.items.is_empty() {
             return Err(PosError::Validation("Cannot hold an empty cart".into()));
         }
-        let (quote, _) = Self::build_quote_internal(
+        let (quote, products) = Self::build_quote_internal(
             &conn,
             &req.items,
             &req.supply_type,
@@ -2685,6 +2710,13 @@ impl PosService {
             req.discount_value,
             None,
         )?;
+        Self::ensure_price_override_allowed(&user, &req.items, &products)?;
+        let (cust_name, _, _) = Self::resolve_customer_snapshot(&conn, req.customer_id)?;
+        let stored_discount_value = if req.discount_type == DiscountType::None {
+            0.0
+        } else {
+            req.discount_value
+        };
         let last_id: i64 =
             conn.query_row("SELECT COALESCE(MAX(id), 0) FROM held_bills", [], |r| r.get(0))?;
         let hold_code = format!("HOLD-{:03}", last_id + 1);
@@ -2704,7 +2736,7 @@ impl PosService {
                 req.customer_id,
                 cart_json,
                 req.discount_type.as_str(),
-                req.discount_value,
+                stored_discount_value,
                 req.supply_type.as_str(),
                 req.notes.trim(),
                 user.id,
@@ -2714,17 +2746,6 @@ impl PosService {
         )?;
         let id = conn.last_insert_rowid();
         self.persist(&conn)?;
-        let cust_name = req
-            .customer_id
-            .and_then(|cid| {
-                conn.query_row(
-                    "SELECT name FROM customers WHERE id = ?1",
-                    params![cid],
-                    |r| r.get::<_, String>(0),
-                )
-                .ok()
-            })
-            .unwrap_or_else(|| "Walk-in Customer".into());
         Ok(HeldBill {
             id,
             hold_code,
@@ -2734,7 +2755,7 @@ impl PosService {
             item_count: req.items.len(),
             items: req.items,
             discount_type: req.discount_type,
-            discount_value: req.discount_value,
+            discount_value: stored_discount_value,
             supply_type: req.supply_type,
             notes: req.notes,
             cashier_name: user.display_name,
@@ -3072,14 +3093,19 @@ impl PosService {
         let conn = self.lock();
         let user = Self::require_user(&conn, token)?;
         let today = Self::today_str();
-        let from = from_date
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(&today)
-            .to_string();
-        let to = to_date
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(&today)
-            .to_string();
+        let from = match from_date.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            Some(s) => Self::validate_iso_date(s)?,
+            None => today.clone(),
+        };
+        let to = match to_date.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            Some(s) => Self::validate_iso_date(s)?,
+            None => today.clone(),
+        };
+        if from > to {
+            return Err(PosError::Validation(
+                "Report 'From' date cannot be after 'To' date".into(),
+            ));
+        }
 
         let (
             bill_count,
@@ -3605,12 +3631,20 @@ impl PosService {
 
         // Swap in-memory connection and persist atomically
         *conn = restored_conn;
-        // Keep the caller's session active so the restored app stays smoothly logged in
-        conn.execute(
-            "INSERT OR REPLACE INTO sessions (token, user_id, created_at) VALUES (?1, ?2, ?3)",
-            params![token.trim(), su.id, Self::now_str()],
-        )
-        .ok();
+        // Re-bind the caller's session strictly by matching superadmin username in the restored DB
+        let restored_su_id: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM users WHERE username = ?1 AND role = 'superadmin' AND active = 1",
+                params![su.username],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(uid) = restored_su_id {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO sessions (token, user_id, created_at) VALUES (?1, ?2, ?3)",
+                params![token.trim(), uid, Self::now_str()],
+            );
+        }
         self.persist(&conn)?;
         Ok(pre_path.to_string_lossy().to_string())
     }
