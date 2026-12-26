@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Tilvo Smart Bills - Offline-first GST Retail Point of Sale for Windows 7 SP1" />
+  <title>Tilvo Smart Bills - Retail Point of Sale</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- LOGIN / FIRST-RUN SETUP SCREEN -->
+  <section id="login-screen" class="login-screen">
+    <div class="login-card" id="login-card-box">
+      <div class="login-brand">
+        <div class="brand-mark">TS</div>
+        <div>
+          <h1 id="login-store-title">Tilvo Smart Bills <span id="login-demo-badge" class="badge badge-amber hidden" style="vertical-align:middle;font-size:10px;">DEMO</span></h1>
+          <p id="login-subtitle">Offline-First GST Retail Terminal</p>
+        </div>
+      </div>
+
+      <form id="login-form" class="login-form">
+        <div id="login-error" class="login-error hidden"></div>
+        <div class="field">
+          <label for="login-username">Username</label>
+          <input id="login-username" class="input" type="text" autocomplete="username" placeholder="Enter username" required />
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <input id="login-password" class="input" type="password" autocomplete="current-password" placeholder="Enter password" required />
+        </div>
+        <button id="login-submit" class="btn btn-primary btn-lg btn-block" type="submit">Sign In to Register</button>
+      </form>
+
+      <form id="setup-form" class="login-form hidden">
+        <div id="setup-error" class="login-error hidden"></div>
+        <p class="small muted" style="margin:0 0 6px;">First-time setup: create your store profile and administrator account. No sample data is pre-loaded.</p>
+        <div class="field">
+          <label for="su-store">Store Name *</label>
+          <input id="su-store" class="input" type="text" placeholder="Your Shop Name" required />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="field">
+            <label for="su-phone">Phone</label>
+            <input id="su-phone" class="input" type="text" placeholder="Optional" />
+          </div>
+          <div class="field">
+            <label for="su-prefix">Invoice Prefix</label>
+            <input id="su-prefix" class="input" type="text" value="INV" maxlength="8" />
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="field">
+            <label for="su-state-code">State Code</label>
+            <input id="su-state-code" class="input" type="text" maxlength="2" placeholder="e.g. 29" />
+          </div>
+          <div class="field">
+            <label for="su-gstin">GSTIN (optional)</label>
+            <input id="su-gstin" class="input mono" type="text" maxlength="15" placeholder="15 characters" />
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="field">
+            <label for="su-user">Admin Username *</label>
+            <input id="su-user" class="input" type="text" placeholder="min 3 chars" autocomplete="username" required />
+          </div>
+          <div class="field">
+            <label for="su-display">Owner / Display Name *</label>
+            <input id="su-display" class="input" type="text" placeholder="e.g. Store Owner" required />
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="field">
+            <label for="su-pass">Password *</label>
+            <input id="su-pass" class="input" type="password" placeholder="min 6 chars" autocomplete="new-password" required />
+          </div>
+          <div class="field">
+            <label for="su-pass2">Confirm Password *</label>
+            <input id="su-pass2" class="input" type="password" placeholder="Re-enter password" autocomplete="new-password" required />
+          </div>
+        </div>
+        <button id="setup-submit" class="btn btn-primary btn-lg btn-block" type="submit">Create Store &amp; Start Billing</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- MAIN APPLICATION SHELL -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-mark">TS</div>
+        <div class="sidebar-store">
+          <div class="sidebar-store-name"><span id="nav-store-name">Tilvo Smart Bills</span> <span id="sidebar-demo-badge" class="badge badge-amber hidden" style="font-size:9px;padding:1px 5px;vertical-align:middle;">DEMO</span></div>
+          <div id="nav-store-sub" class="sidebar-store-sub">GST Ready | Offline</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Primary navigation">
+        <button type="button" class="nav-btn active" data-view="pos">
+          <span class="nav-btn-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 10h20M6 15h4"/></svg>
+            <span>Billing</span>
+          </span>
+          <span class="nav-count">F2</span>
+        </button>
+
+        <button type="button" class="nav-btn" data-view="held">
+          <span class="nav-btn-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 4v4M14 4v4M4 10h16v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8z"/></svg>
+            <span>Held Bills</span>
+          </span>
+          <span id="badge-held" class="nav-count hidden">0</span>
+        </button>
+
+        <button type="button" class="nav-btn" data-view="invoices">
+          <span class="nav-btn-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 2h9l5 5v15l-3-2-3 2-3-2-3 2-2-2V2z"/><path d="M9 11h6M9 15h4"/></svg>
+            <span>Invoices</span>
+          </span>
+        </button>
+
+        <button type="button" class="nav-btn" data-view="inventory">
+          <span class="nav-btn-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.3 7L12 12l8.7-5M12 22V12"/></svg>
+            <span>Inventory</span>
+          </span>
+          <span id="badge-lowstock" class="nav-count warn hidden">0</span>
+        </button>
+
+        <button type="button" class="nav-btn" data-view="customers">
+          <span class="nav-btn-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>Customers</span>
+          </span>
+        </button>
+
+        <button type="button" class="nav-btn" data-view="reports">
+          <span class="nav-btn-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 16v-5M12 16V8M17 16v-3"/></svg>
+            <span>Reports</span>
+          </span>
+        </button>
+
+        <button type="button" class="nav-btn admin-only" data-view="expenses">
+          <span class="nav-btn-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg>
+            <span>Expenses</span>
+          </span>
+        </button>
+
+        <button type="button" class="nav-btn admin-only" data-view="settings">
+          <span class="nav-btn-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Settings</span>
+          </span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="user-chip">
+          <div>
+            <div id="nav-user-name" class="user-name">Store Owner</div>
+            <div id="nav-user-role" class="user-role">ADMIN</div>
+          </div>
+          <span class="badge badge-green">Live</span>
+        </div>
+        <button id="btn-logout" type="button" class="btn btn-block">Switch User / Sign Out</button>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <!-- ==================== BILLING VIEW ==================== -->
+      <section id="view-pos" class="view-panel pos-panel">
+        <div class="pos-catalog">
+          <div class="pos-topbar">
+            <div class="search-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+              <input id="pos-search" class="input" type="text" placeholder="Scan barcode or search SKU, name..." />
+              <span class="kbd-hint">F2 / Enter</span>
+            </div>
+            <div class="pos-stat-strip">
+              <div class="stat-chip tabular">Today: <strong id="pos-today-sales">Rs. 0.00</strong></div>
+              <div class="stat-chip tabular">Bills: <strong id="pos-today-bills">0</strong></div>
+            </div>
+          </div>
+
+          <div id="pos-categories" class="cat-chips"></div>
+          <div id="pos-product-grid" class="product-grid"></div>
+        </div>
+
+        <aside class="pos-cart">
+          <div class="cart-head">
+            <div id="cart-tabs" class="cart-tabs" role="tablist" aria-label="Open and held bills"></div>
+            <div class="cart-head-row">
+              <h3>Current Bill <span id="cart-item-count" class="badge badge-gray">0</span></h3>
+              <span id="cart-resumed-badge" class="badge badge-amber hidden">Held Tab</span>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select id="cart-customer" class="select" style="flex:1;min-width:0;" aria-label="Select customer">
+                <option value="">Walk-in Customer (Intra-State)</option>
+              </select>
+              <button id="btn-cart-add-cust" type="button" class="btn btn-sm" style="height:34px;flex-shrink:0;" title="Add new customer while billing">+ New</button>
+            </div>
+            <div class="cart-toggles">
+              <button type="button" id="toggle-supply-intra" class="toggle-seg active">CGST + SGST</button>
+              <button type="button" id="toggle-supply-inter" class="toggle-seg">IGST (Inter)</button>
+              <button type="button" id="toggle-tax-mode" class="toggle-seg active">Incl. GST</button>
+            </div>
+          </div>
+
+          <div id="cart-items" class="cart-items">
+            <div class="cart-empty">Click any product card or scan a barcode to add items to the bill.</div>
+          </div>
+
+          <div class="cart-summary">
+            <div class="disc-row">
+              <select id="cart-disc-type" class="select" aria-label="Bill discount type">
+                <option value="none">No Discount</option>
+                <option value="flat">Flat (Rs.)</option>
+                <option value="percent">Percent (%)</option>
+              </select>
+              <input id="cart-disc-value" class="input" type="number" min="0" step="0.5" value="0" placeholder="0" disabled />
+            </div>
+
+            <div class="sum-row"><span>Subtotal</span><span id="sum-subtotal">Rs. 0.00</span></div>
+            <div class="sum-row" id="sum-disc-row"><span>Discount</span><span id="sum-discount">-Rs. 0.00</span></div>
+            <div class="sum-row"><span>Taxable Value</span><span id="sum-taxable">Rs. 0.00</span></div>
+            <div class="sum-row" id="sum-cgst-row"><span>CGST</span><span id="sum-cgst">Rs. 0.00</span></div>
+            <div class="sum-row" id="sum-sgst-row"><span>SGST</span><span id="sum-sgst">Rs. 0.00</span></div>
+            <div class="sum-row hidden" id="sum-igst-row"><span>IGST</span><span id="sum-igst">Rs. 0.00</span></div>
+            <div class="sum-row" id="sum-round-row"><span>Round Off</span><span id="sum-round">Rs. 0.00</span></div>
+            <div class="sum-row grand"><span>Total</span><span id="sum-grand">Rs. 0.00</span></div>
+
+            <div class="cart-actions">
+              <button id="btn-cart-clear" type="button" class="btn">Clear</button>
+              <button id="btn-cart-hold" type="button" class="btn btn-amber">Hold F4</button>
+              <button id="btn-cart-pay" type="button" class="btn btn-primary btn-lg" disabled>Pay &amp; Bill (F8)</button>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- ==================== HELD BILLS VIEW ==================== -->
+      <section id="view-held" class="view-panel hidden">
+        <div class="page-header">
+          <div>
+            <h2>Held / Parked Bills</h2>
+            <p>Resume a paused customer cart right back into the checkout terminal.</p>
+          </div>
+          <button type="button" class="btn" id="btn-refresh-held">Refresh</button>
+        </div>
+        <div id="held-bills-list" class="held-grid"></div>
+      </section>
+
+      <!-- ==================== INVOICES VIEW ==================== -->
+      <section id="view-invoices" class="view-panel hidden">
+        <div class="page-header">
+          <div>
+            <h2>Sales Invoices</h2>
+            <p>View past bills, reprint 58mm / 80mm / A4 GST invoices, export CSV, or issue refunds.</p>
+          </div>
+          <div class="toolbar">
+            <input id="inv-search" class="input" style="width:200px;" placeholder="Invoice #, customer..." />
+            <input id="inv-from" class="input" type="date" style="width:140px;" />
+            <input id="inv-to" class="input" type="date" style="width:140px;" />
+            <button id="btn-inv-filter" type="button" class="btn">Filter</button>
+            <button id="btn-inv-csv" type="button" class="btn">Export CSV</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Invoice #</th>
+                <th>Date / Time</th>
+                <th>Customer</th>
+                <th>Cashier</th>
+                <th>Payment</th>
+                <th class="text-right">GST</th>
+                <th class="text-right">Total</th>
+                <th>Status</th>
+                <th class="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="invoices-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== INVENTORY VIEW ==================== -->
+      <section id="view-inventory" class="view-panel hidden">
+        <div class="page-header">
+          <div>
+            <h2>Inventory &amp; Stock</h2>
+            <p>Manage SKUs, HSN codes, GST slabs, low-stock alerts, CSV import/export, and stock history.</p>
+          </div>
+          <div class="toolbar">
+            <button id="btn-prod-export" type="button" class="btn">Export CSV</button>
+            <button id="btn-prod-import" type="button" class="btn admin-only">Import CSV</button>
+            <button id="btn-prod-add" type="button" class="btn btn-primary admin-only">+ Add Product</button>
+          </div>
+        </div>
+
+        <div class="sub-tabs">
+          <button type="button" class="sub-tab active" data-inv-tab="all">All Products</button>
+          <button type="button" class="sub-tab" data-inv-tab="low">Low Stock Alerts</button>
+          <button type="button" class="sub-tab" data-inv-tab="movements">Stock Movements</button>
+        </div>
+
+        <div id="inv-toolbar-search" class="toolbar" style="margin-bottom:12px;">
+          <input id="prod-search" class="input" style="max-width:300px;" placeholder="Search SKU, barcode, name, HSN..." />
+          <select id="prod-cat-filter" class="select" style="max-width:190px;"><option value="">All Categories</option></select>
+        </div>
+
+        <div id="inv-products-wrap" class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>Product</th>
+                <th>Category</th>
+                <th>HSN</th>
+                <th class="text-right">Price (Rs.)</th>
+                <th class="text-right">GST</th>
+                <th class="text-right">Stock</th>
+                <th>Status</th>
+                <th class="text-right admin-only">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="inventory-tbody"></tbody>
+          </table>
+        </div>
+
+        <div id="inv-movements-wrap" class="table-wrap hidden">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Date / Time</th>
+                <th>SKU</th>
+                <th>Product</th>
+                <th class="text-right">Change</th>
+                <th>Reason</th>
+                <th>Ref #</th>
+                <th>By</th>
+              </tr>
+            </thead>
+            <tbody id="movements-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== CUSTOMERS VIEW ==================== -->
+      <section id="view-customers" class="view-panel hidden">
+        <div class="page-header">
+          <div>
+            <h2>Customers</h2>
+            <p>Maintain customer phone, GSTIN, state code (auto CGST/SGST vs IGST), and loyalty points.</p>
+          </div>
+          <div class="toolbar">
+            <input id="cust-search" class="input" style="width:230px;" placeholder="Search name, phone, GSTIN..." />
+            <button id="btn-cust-add" type="button" class="btn btn-primary">+ Add Customer</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Phone</th>
+                <th>GSTIN</th>
+                <th>State</th>
+                <th class="text-right">Points</th>
+                <th class="text-right">Total Spent</th>
+                <th class="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="customers-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== REPORTS VIEW ==================== -->
+      <section id="view-reports" class="view-panel hidden">
+        <div class="page-header">
+          <div>
+            <h2>Daily Sales &amp; GST Reports</h2>
+            <p>GSTR-1 friendly slab &amp; HSN breakdown, payment split, and top-selling products.</p>
+          </div>
+          <div class="toolbar">
+            <input id="rep-from" class="input" type="date" style="width:140px;" />
+            <input id="rep-to" class="input" type="date" style="width:140px;" />
+            <button id="btn-rep-run" type="button" class="btn btn-primary">Run Report</button>
+            <button id="btn-rep-today" type="button" class="btn">Today</button>
+            <button id="btn-rep-csv" type="button" class="btn">Export CSV</button>
+          </div>
+        </div>
+
+        <div id="rep-kpis" class="kpi-grid"></div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header"><h3>Payment Split</h3></div>
+            <div id="rep-pay-bar" class="pay-bar"></div>
+            <div id="rep-pay-legend" class="pay-legend"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h3>GST Slab Summary</h3></div>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Slab</th>
+                  <th class="text-right">Taxable</th>
+                  <th class="text-right">CGST</th>
+                  <th class="text-right">SGST</th>
+                  <th class="text-right">IGST</th>
+                  <th class="text-right">Tax</th>
+                </tr>
+              </thead>
+              <tbody id="rep-slabs-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header"><h3>HSN Summary</h3></div>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>HSN</th>
+                  <th class="text-right">Rate</th>
+                  <th class="text-right">Qty</th>
+                  <th class="text-right">Taxable</th>
+                  <th class="text-right">Total Tax</th>
+                </tr>
+              </thead>
+              <tbody id="rep-hsn-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h3>Top Selling Products</h3></div>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th class="text-right">Qty</th>
+                  <th class="text-right">Revenue</th>
+                </tr>
+              </thead>
+              <tbody id="rep-top-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== EXPENSES VIEW (ADMIN ONLY) ==================== -->
+      <section id="view-expenses" class="view-panel hidden">
+        <div class="page-header">
+          <div>
+            <h2>Shop Expenses Tracker</h2>
+            <p>Record rent, utilities, staff salary, transport, packaging, and daily shop outflows.</p>
+          </div>
+          <div class="toolbar">
+            <input id="exp-search" class="input" style="width:170px;" placeholder="Description, vendor..." />
+            <select id="exp-cat-filter" class="select" style="width:155px;">
+              <option value="">All Categories</option>
+              <option value="Rent">Rent</option>
+              <option value="Electricity & Utilities">Electricity &amp; Utilities</option>
+              <option value="Staff Salary">Staff Salary</option>
+              <option value="Transport & Delivery">Transport &amp; Delivery</option>
+              <option value="Packaging & Bags">Packaging &amp; Bags</option>
+              <option value="Maintenance & Repairs">Maintenance &amp; Repairs</option>
+              <option value="Tea & Snacks">Tea &amp; Snacks</option>
+              <option value="Stock Purchase">Stock Purchase</option>
+              <option value="Miscellaneous">Miscellaneous</option>
+            </select>
+            <input id="exp-from" class="input" type="date" style="width:135px;" />
+            <input id="exp-to" class="input" type="date" style="width:135px;" />
+            <button id="btn-exp-filter" type="button" class="btn">Filter</button>
+            <button id="btn-exp-csv" type="button" class="btn">Export CSV</button>
+            <button id="btn-exp-add" type="button" class="btn btn-primary">+ Add Expense</button>
+          </div>
+        </div>
+
+        <div id="exp-kpis" class="kpi-grid"></div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Category</th>
+                <th>Description</th>
+                <th>Vendor</th>
+                <th>Method</th>
+                <th class="text-right">Amount (Rs.)</th>
+                <th>By</th>
+                <th class="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="expenses-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== SETTINGS VIEW ==================== -->
+      <section id="view-settings" class="view-panel hidden">
+        <div class="page-header">
+          <div>
+            <h2>Store Settings &amp; Users</h2>
+            <p>Configure store GST details, billing options, product categories, user accounts, and encrypted backups.</p>
+          </div>
+        </div>
+
+        <div class="sub-tabs">
+          <button type="button" class="sub-tab active" data-set-tab="store">Store &amp; GST</button>
+          <button type="button" class="sub-tab admin-only" data-set-tab="categories">Categories</button>
+          <button type="button" class="sub-tab admin-only" data-set-tab="users">Users &amp; Roles</button>
+          <button type="button" class="sub-tab admin-only" data-set-tab="backup">Backup &amp; System</button>
+        </div>
+
+        <div id="set-store-wrap" class="card" style="max-width:740px;">
+          <form id="settings-form" class="form-grid">
+            <div class="field"><label for="set-name">Store Name</label><input id="set-name" class="input" required /></div>
+            <div class="field"><label for="set-phone">Phone</label><input id="set-phone" class="input" /></div>
+            <div class="field span-2"><label for="set-address">Address</label><input id="set-address" class="input" /></div>
+            <div class="field"><label for="set-gstin">GSTIN</label><input id="set-gstin" class="input mono" /></div>
+            <div class="field"><label for="set-upi">Store UPI ID</label><input id="set-upi" class="input" /></div>
+            <div class="field"><label for="set-state-code">State Code (e.g. 29, 27, 07)</label><input id="set-state-code" class="input" maxlength="2" /></div>
+            <div class="field"><label for="set-state-name">State Name</label><input id="set-state-name" class="input" /></div>
+            <div class="field"><label for="set-prefix">Invoice Prefix</label><input id="set-prefix" class="input" /></div>
+            <div class="field"><label for="set-paper">Default Paper Size</label>
+              <select id="set-paper" class="select">
+                <option value="80mm">80mm Thermal</option>
+                <option value="58mm">58mm Thermal</option>
+                <option value="a4">A4 Tax Invoice</option>
+              </select>
+            </div>
+            <div class="field"><label for="set-currency">Currency Symbol</label><input id="set-currency" class="input" maxlength="4" /></div>
+            <div class="field" style="flex-direction:row;align-items:center;gap:18px;padding-top:18px;">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-inclusive" type="checkbox" /> Prices Include GST</label>
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-roundoff" type="checkbox" /> Round Off Rs. 1</label>
+            </div>
+            <div class="field span-2" style="flex-direction:row;flex-wrap:wrap;align-items:center;gap:22px;padding:10px 12px;background:var(--surface-alt);border:1px solid var(--border);border-radius:var(--radius-sm);">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-show-preview" type="checkbox" /> Show Bill Preview Before Payment</label>
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-refund-pw" type="checkbox" /> Require Admin Password for Refunds</label>
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-allow-neg-stock" type="checkbox" /> Allow Negative Stock Sales</label>
+            </div>
+            <div class="field span-2"><label for="set-footer">Receipt Footer Message</label><textarea id="set-footer" class="textarea"></textarea></div>
+            <div class="span-2" style="display:flex;justify-content:flex-end;">
+              <button id="btn-save-settings" type="submit" class="btn btn-primary admin-only">Save Store Settings</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="set-categories-wrap" class="hidden" style="max-width:740px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:10px;">
+            <p class="small muted" style="margin:0;">Maintain product categories. Renaming a category updates all products assigned to it. Categories in use cannot be deleted.</p>
+            <button id="btn-cat-add" type="button" class="btn btn-primary" style="flex-shrink:0;">+ Add Category</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>Category Name</th><th class="text-right">Products</th><th>Created</th><th class="text-right">Actions</th></tr>
+              </thead>
+              <tbody id="categories-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="set-users-wrap" class="hidden">
+          <div style="display:flex;justify-content:flex-end;margin-bottom:10px;">
+            <button id="btn-user-add" type="button" class="btn btn-primary">+ Add User</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>Username</th><th>Display Name</th><th>Role</th><th>Status</th><th>Created</th><th class="text-right">Actions</th></tr>
+              </thead>
+              <tbody id="users-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="set-backup-wrap" class="card hidden" style="max-width:620px;">
+          <h3 style="margin-top:0;">Encrypted Database Backup (AES-256-GCM)</h3>
+          <p class="muted small">Your database is encrypted at rest with <strong>AES-256-GCM</strong> (key protected by Windows DPAPI for your Windows user account). Backups are saved as encrypted <code>.db.enc</code> files.</p>
+          <div class="field" style="margin:10px 0;">
+            <label>Active Encrypted Database Location</label>
+            <div id="active-db-path" class="input mono small" style="background:var(--surface-alt);color:var(--ink-2);word-break:break-all;">-</div>
+          </div>
+          <div class="field" style="margin:12px 0;">
+            <label for="backup-dir">Backup Folder (leave empty for default <code>backups/</code> next to database)</label>
+            <input id="backup-dir" class="input" placeholder="e.g. D:\TilvoSmartBills_Backups" />
+          </div>
+          <button id="btn-backup-now" type="button" class="btn btn-primary">Create Backup Now</button>
+          <div id="backup-result" class="small muted" style="margin-top:10px;"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL CONTAINER -->
+  <div id="modal-root" class="modal-backdrop hidden"></div>
+
+  <!-- TOAST CONTAINER -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- DEDICATED PRINT ZONE -->
+  <div id="print-zone"></div>
+
+  <script src="api.js"></script>
+  <script src="print.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

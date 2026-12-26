@@ -1,0 +1,7 @@
+[toolchain]
+# Rust 1.77.2 is the last official Rust release with built-in Tier-1 support
+# for Windows 7 SP1 (`x86_64-pc-windows-msvc` / `i686-pc-windows-msvc`).
+# On Linux/macOS development machines you can also use newer stable toolchains
+# via `cargo +stable test`.
+channel = "1.77.2"
+profile = "minimal"

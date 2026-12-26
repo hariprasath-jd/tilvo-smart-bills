@@ -1,0 +1,303 @@
+use crate::error::{PosError, PosResult};
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Authenticated encryption file header: magic (8) + random 96-bit nonce (12).
+pub const ENC_MAGIC: &[u8; 8] = b"BPOSENC1";
+pub const NONCE_LEN: usize = 12;
+pub const KEY_LEN: usize = 32;
+
+/// Encrypt plaintext bytes into `[ENC_MAGIC (8)][nonce (12)][ciphertext + 16-byte GCM tag]`.
+pub fn encrypt_bytes(key: &[u8; KEY_LEN], plaintext: &[u8]) -> PosResult<Vec<u8>> {
+    let cipher = Aes256Gcm::new_from_slice(key)
+        .map_err(|e| PosError::Validation(format!("Invalid encryption key: {}", e)))?;
+    let mut nonce_bytes = [0u8; NONCE_LEN];
+    getrandom::getrandom(&mut nonce_bytes)
+        .map_err(|e| PosError::Validation(format!("CSPRNG failed: {}", e)))?;
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(nonce, plaintext)
+        .map_err(|e| PosError::Validation(format!("Encryption failed: {}", e)))?;
+
+    let mut out = Vec::with_capacity(ENC_MAGIC.len() + NONCE_LEN + ciphertext.len());
+    out.extend_from_slice(ENC_MAGIC);
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&ciphertext);
+    Ok(out)
+}
+
+/// Decrypt bytes created by `encrypt_bytes`. Verifies magic header and GCM auth tag.
+pub fn decrypt_bytes(key: &[u8; KEY_LEN], blob: &[u8]) -> PosResult<Vec<u8>> {
+    if blob.len() < ENC_MAGIC.len() + NONCE_LEN + 16 {
+        return Err(PosError::Validation(
+            "Encrypted database file is truncated or corrupted".into(),
+        ));
+    }
+    if &blob[..ENC_MAGIC.len()] != ENC_MAGIC {
+        return Err(PosError::Validation(
+            "Encrypted database header mismatch (invalid format)".into(),
+        ));
+    }
+    let nonce_start = ENC_MAGIC.len();
+    let ct_start = nonce_start + NONCE_LEN;
+    let nonce = Nonce::from_slice(&blob[nonce_start..ct_start]);
+    let cipher = Aes256Gcm::new_from_slice(key)
+        .map_err(|e| PosError::Validation(format!("Invalid encryption key: {}", e)))?;
+    cipher.decrypt(nonce, &blob[ct_start..]).map_err(|_| {
+        PosError::Forbidden(
+            "Failed to decrypt database: wrong key, wrong Windows user account, or file tampered"
+                .into(),
+        )
+    })
+}
+
+/// Write bytes atomically (write temp file -> sync -> rename over target).
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> PosResult<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        let _ = f.sync_all();
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Resolve the path of the key file stored beside the encrypted DB.
+pub fn key_file_path(db_path: &Path) -> PathBuf {
+    let dir = db_path.parent().unwrap_or_else(|| Path::new("."));
+    if cfg!(target_os = "windows") {
+        dir.join(".dbkey.dpapi")
+    } else {
+        dir.join(".dbkey")
+    }
+}
+
+/// Load the 256-bit database key (protected by Windows DPAPI on Windows 7 SP1+),
+/// or generate and persist a fresh random 256-bit key if none exists yet.
+/// Supports optional 64-hex-char `POS_DB_KEY` env override.
+pub fn load_or_create_key(db_path: &Path) -> PosResult<[u8; KEY_LEN]> {
+    if let Ok(hex_key) = std::env::var("POS_DB_KEY") {
+        let trimmed = hex_key.trim();
+        if !trimmed.is_empty() {
+            let decoded = hex::decode(trimmed)
+                .map_err(|_| PosError::Validation("POS_DB_KEY must be 64 hex characters".into()))?;
+            if decoded.len() != KEY_LEN {
+                return Err(PosError::Validation(
+                    "POS_DB_KEY must decode to exactly 32 bytes (64 hex chars)".into(),
+                ));
+            }
+            let mut key = [0u8; KEY_LEN];
+            key.copy_from_slice(&decoded);
+            return Ok(key);
+        }
+    }
+
+    let kp = key_file_path(db_path);
+    if kp.is_file() {
+        let stored = fs::read(&kp)?;
+        let raw = unprotect_key(&stored)?;
+        if raw.len() != KEY_LEN {
+            return Err(PosError::Validation("Stored database key has invalid length".into()));
+        }
+        let mut key = [0u8; KEY_LEN];
+        key.copy_from_slice(&raw);
+        return Ok(key);
+    }
+
+    let mut key = [0u8; KEY_LEN];
+    getrandom::getrandom(&mut key)
+        .map_err(|e| PosError::Validation(format!("CSPRNG failed: {}", e)))?;
+    let protected = protect_key(&key)?;
+    atomic_write(&kp, &protected)?;
+    restrict_file_permissions(&kp);
+    Ok(key)
+}
+
+#[cfg(target_os = "windows")]
+mod dpapi {
+    use crate::error::{PosError, PosResult};
+    use std::ffi::c_void;
+    use std::ptr;
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(
+            p_data_in: *const DataBlob,
+            sz_data_descr: *const u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *mut c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+
+        fn CryptUnprotectData(
+            p_data_in: *const DataBlob,
+            ppsz_data_descr: *mut *mut u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *mut c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    pub fn protect(data: &[u8]) -> PosResult<Vec<u8>> {
+        let mut input = DataBlob {
+            cb_data: data.len() as u32,
+            pb_data: data.as_ptr() as *mut u8,
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptProtectData(
+                &mut input,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        if ok == 0 || output.pb_data.is_null() {
+            return Err(PosError::Validation(
+                "Windows DPAPI CryptProtectData failed".into(),
+            ));
+        }
+        let slice = unsafe { std::slice::from_raw_parts(output.pb_data, output.cb_data as usize) };
+        let res = slice.to_vec();
+        unsafe { LocalFree(output.pb_data as *mut c_void) };
+        Ok(res)
+    }
+
+    pub fn unprotect(data: &[u8]) -> PosResult<Vec<u8>> {
+        let mut input = DataBlob {
+            cb_data: data.len() as u32,
+            pb_data: data.as_ptr() as *mut u8,
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &mut input,
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        if ok == 0 || output.pb_data.is_null() {
+            return Err(PosError::Forbidden(
+                "Windows DPAPI CryptUnprotectData failed (wrong Windows user account or corrupted key)"
+                    .into(),
+            ));
+        }
+        let slice = unsafe { std::slice::from_raw_parts(output.pb_data, output.cb_data as usize) };
+        let res = slice.to_vec();
+        unsafe { LocalFree(output.pb_data as *mut c_void) };
+        Ok(res)
+    }
+}
+
+fn protect_key(key: &[u8]) -> PosResult<Vec<u8>> {
+    #[cfg(target_os = "windows")]
+    {
+        return dpapi::protect(key);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(key.to_vec())
+    }
+}
+
+fn unprotect_key(stored: &[u8]) -> PosResult<Vec<u8>> {
+    #[cfg(target_os = "windows")]
+    {
+        return dpapi::unprotect(stored);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(stored.to_vec())
+    }
+}
+
+fn restrict_file_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// Overwrite a legacy plaintext file with zeros before deleting it during migration.
+pub fn shred_legacy_file(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        let len = meta.len() as usize;
+        if len > 0 && len < 64 * 1024 * 1024 {
+            let zeros = vec![0u8; len];
+            let _ = fs::write(path, zeros);
+        }
+    }
+    let _ = fs::remove_file(path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aes_256_gcm_roundtrip_and_tamper_detection() {
+        let mut key = [0u8; KEY_LEN];
+        getrandom::getrandom(&mut key).unwrap();
+        let plain = b"SQLite format 3\0secret retail data";
+        let mut enc = encrypt_bytes(&key, plain).unwrap();
+        assert_eq!(&enc[..8], ENC_MAGIC);
+        assert_ne!(&enc[..], plain);
+
+        let dec = decrypt_bytes(&key, &enc).unwrap();
+        assert_eq!(dec, plain);
+
+        // Wrong key must fail
+        let mut bad_key = key;
+        bad_key[0] ^= 0xff;
+        assert!(decrypt_bytes(&bad_key, &enc).is_err());
+
+        // Single bit flip in ciphertext must fail GCM authentication
+        let last = enc.len() - 1;
+        enc[last] ^= 0x01;
+        assert!(decrypt_bytes(&key, &enc).is_err());
+    }
+}

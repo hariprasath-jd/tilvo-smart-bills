@@ -1,0 +1,71 @@
+{
+  "$schema": "https://schema.tauri.app/config/1",
+  "build": {
+    "beforeBuildCommand": "",
+    "beforeDevCommand": "",
+    "devPath": "../frontend",
+    "distDir": "../frontend",
+    "withGlobalTauri": true
+  },
+  "package": {
+    "productName": "Tilvo Smart Bills",
+    "version": "1.0.0"
+  },
+  "tauri": {
+    "allowlist": {
+      "all": false,
+      "dialog": {
+        "save": true
+      },
+      "fs": {
+        "writeFile": true
+      },
+      "path": {
+        "all": true
+      },
+      "shell": {
+        "open": true
+      }
+    },
+    "bundle": {
+      "active": true,
+      "category": "Business",
+      "copyright": "Copyright 2026 Tilvo Smart Bills",
+      "icon": [
+        "icons/icon.png",
+        "icons/icon.ico"
+      ],
+      "identifier": "in.tilvosmartbills.retail",
+      "longDescription": "Offline-first retail Point of Sale with GST (CGST/SGST/IGST), thermal 58mm/80mm & A4 printing, inventory tracking, hold bills, and RBAC - compatible with Windows 7 SP1.",
+      "shortDescription": "Offline-first Retail POS for Windows 7 SP1",
+      "targets": ["nsis"],
+      "windows": {
+        "certificateThumbprint": null,
+        "digestAlgorithm": "sha256",
+        "timestampUrl": "",
+        "webviewInstallMode": {
+          "type": "embedBootstrapper"
+        },
+        "nsis": {
+          "installMode": "perMachine"
+        }
+      }
+    },
+    "security": {
+      "csp": "default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;"
+    },
+    "windows": [
+      {
+        "title": "Tilvo Smart Bills - Retail Point of Sale",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "resizable": true,
+        "fullscreen": false,
+        "transparent": false,
+        "decorations": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,324 @@
+use crate::error::{PosError, PosResult};
+use crate::models::{
+    DiscountType, HsnSummaryRow, Product, QuotedLine, SaleQuote, SupplyType,
+};
+use std::collections::BTreeMap;
+
+/// Input line paired with the resolved product from SQLite.
+pub struct PricingLine<'a> {
+    pub product: &'a Product,
+    pub qty: f64,
+    pub unit_price_paise: i64,
+    pub line_discount_paise: i64,
+}
+
+/// Round half-away-from-zero for f64 -> i64.
+fn round_i64(v: f64) -> i64 {
+    if v >= 0.0 {
+        (v + 0.5).floor() as i64
+    } else {
+        (v - 0.5).ceil() as i64
+    }
+}
+
+/// Split total GST paise into CGST/SGST (intra-state) or IGST (inter-state).
+fn split_tax(total_tax_paise: i64, supply_type: &SupplyType) -> (i64, i64, i64) {
+    match supply_type {
+        SupplyType::Intra => {
+            let cgst = total_tax_paise / 2;
+            let sgst = total_tax_paise - cgst;
+            (cgst, sgst, 0)
+        }
+        SupplyType::Inter => (0, 0, total_tax_paise),
+    }
+}
+
+/// Compute a full GST-compliant retail quote in exact integer paise.
+///
+/// - When `tax_inclusive` is true (common Indian MRP billing), `unit_price_paise`
+///   includes GST, so tax is extracted via `amount * rate / (10000 + rate)`.
+/// - When `tax_inclusive` is false, GST is added on top of taxable value.
+/// - Bill-level discounts (flat Rs. or %) are allocated proportionally across line
+///   net amounts so GST slab totals and HSN summaries remain exact.
+pub fn compute_quote(
+    lines: &[PricingLine<'_>],
+    supply_type: &SupplyType,
+    discount_type: &DiscountType,
+    discount_value: f64,
+    tax_inclusive: bool,
+    round_off_enabled: bool,
+) -> PosResult<SaleQuote> {
+    if lines.is_empty() {
+        return Err(PosError::Validation("Cart is empty".to_string()));
+    }
+    if !discount_value.is_finite() || discount_value < 0.0 {
+        return Err(PosError::Validation(
+            "Discount value must be a valid non-negative number".to_string(),
+        ));
+    }
+    if matches!(discount_type, DiscountType::Percent) && discount_value > 100.0 {
+        return Err(PosError::Validation(
+            "Percentage discount cannot exceed 100%".to_string(),
+        ));
+    }
+
+    let mut subtotal_paise: i64 = 0;
+    let mut line_discount_total_paise: i64 = 0;
+    let mut net_after_line: Vec<i64> = Vec::with_capacity(lines.len());
+
+    for l in lines {
+        if l.qty <= 0.0 || !l.qty.is_finite() {
+            return Err(PosError::Validation(format!(
+                "Invalid quantity for {}",
+                l.product.name
+            )));
+        }
+        if l.unit_price_paise < 0 {
+            return Err(PosError::Validation(format!(
+                "Invalid unit price for {}",
+                l.product.name
+            )));
+        }
+        let gross = round_i64(l.unit_price_paise as f64 * l.qty);
+        let ld = l.line_discount_paise.max(0).min(gross);
+        let net = gross - ld;
+        subtotal_paise += gross;
+        line_discount_total_paise += ld;
+        net_after_line.push(net);
+    }
+
+    let total_net_before_bill_disc: i64 = net_after_line.iter().sum();
+
+    let bill_discount_paise: i64 = match discount_type {
+        DiscountType::None => 0,
+        DiscountType::Flat => {
+            let requested = round_i64(discount_value * 100.0);
+            requested.max(0).min(total_net_before_bill_disc)
+        }
+        DiscountType::Percent => round_i64(total_net_before_bill_disc as f64 * discount_value / 100.0)
+            .min(total_net_before_bill_disc),
+    };
+
+    // Allocate bill discount proportionally across lines, absorbing rounding remainder on last non-zero line.
+    let mut allocated_shares = vec![0i64; lines.len()];
+    if bill_discount_paise > 0 && total_net_before_bill_disc > 0 {
+        let mut remaining = bill_discount_paise;
+        let last_nonzero_idx = net_after_line.iter().rposition(|&v| v > 0).unwrap_or(0);
+        for (i, &net) in net_after_line.iter().enumerate() {
+            if net == 0 {
+                continue;
+            }
+            if i == last_nonzero_idx {
+                allocated_shares[i] = remaining.min(net);
+            } else {
+                let share = round_i64(
+                    bill_discount_paise as f64 * (net as f64 / total_net_before_bill_disc as f64),
+                )
+                .min(net)
+                .min(remaining);
+                allocated_shares[i] = share;
+                remaining -= share;
+            }
+        }
+    }
+
+    let mut quoted_lines = Vec::with_capacity(lines.len());
+    let mut taxable_total = 0i64;
+    let mut cgst_total = 0i64;
+    let mut sgst_total = 0i64;
+    let mut igst_total = 0i64;
+    let mut before_round_total = 0i64;
+
+    let mut hsn_map: BTreeMap<(String, i32), HsnSummaryRow> = BTreeMap::new();
+
+    for (i, l) in lines.iter().enumerate() {
+        let gross = round_i64(l.unit_price_paise as f64 * l.qty);
+        let ld = l.line_discount_paise.max(0).min(gross);
+        let bd_share = allocated_shares[i];
+        let effective_amount = (net_after_line[i] - bd_share).max(0);
+        let rate_bps = l.product.gst_rate_bps.clamp(0, 2800) as i64;
+
+        let (taxable, tax) = if rate_bps == 0 || effective_amount == 0 {
+            (effective_amount, 0)
+        } else if tax_inclusive {
+            let tax = round_i64(
+                effective_amount as f64 * rate_bps as f64 / (10_000.0 + rate_bps as f64),
+            );
+            (effective_amount - tax, tax)
+        } else {
+            let tax = round_i64(effective_amount as f64 * rate_bps as f64 / 10_000.0);
+            (effective_amount, tax)
+        };
+
+        let (cgst, sgst, igst) = split_tax(tax, supply_type);
+        let line_total = taxable + cgst + sgst + igst;
+
+        taxable_total += taxable;
+        cgst_total += cgst;
+        sgst_total += sgst;
+        igst_total += igst;
+        before_round_total += line_total;
+
+        let hsn_key = (
+            if l.product.hsn_code.trim().is_empty() {
+                "N/A".to_string()
+            } else {
+                l.product.hsn_code.trim().to_string()
+            },
+            rate_bps as i32,
+        );
+        let entry = hsn_map.entry(hsn_key.clone()).or_insert(HsnSummaryRow {
+            hsn_code: hsn_key.0,
+            gst_rate_bps: hsn_key.1,
+            total_qty: 0.0,
+            taxable_paise: 0,
+            cgst_paise: 0,
+            sgst_paise: 0,
+            igst_paise: 0,
+            total_tax_paise: 0,
+        });
+        entry.total_qty = ((entry.total_qty + l.qty) * 1000.0).round() / 1000.0;
+        entry.taxable_paise += taxable;
+        entry.cgst_paise += cgst;
+        entry.sgst_paise += sgst;
+        entry.igst_paise += igst;
+        entry.total_tax_paise += tax;
+
+        quoted_lines.push(QuotedLine {
+            product_id: l.product.id,
+            sku: l.product.sku.clone(),
+            name: l.product.name.clone(),
+            hsn_code: l.product.hsn_code.clone(),
+            unit: l.product.unit.clone(),
+            qty: l.qty,
+            unit_price_paise: l.unit_price_paise,
+            gross_paise: gross,
+            line_discount_paise: ld,
+            bill_discount_share_paise: bd_share,
+            gst_rate_bps: rate_bps as i32,
+            taxable_paise: taxable,
+            cgst_paise: cgst,
+            sgst_paise: sgst,
+            igst_paise: igst,
+            total_paise: line_total,
+        });
+    }
+
+    let grand_total_paise = if round_off_enabled {
+        // Indian retail rounding to nearest Rs. 1 (100 paise)
+        let rem = before_round_total % 100;
+        if rem >= 50 {
+            before_round_total + (100 - rem)
+        } else {
+            before_round_total - rem
+        }
+    } else {
+        before_round_total
+    };
+    let round_off_paise = grand_total_paise - before_round_total;
+    let total_tax_paise = cgst_total + sgst_total + igst_total;
+
+    Ok(SaleQuote {
+        supply_type: supply_type.clone(),
+        tax_inclusive,
+        lines: quoted_lines,
+        hsn_summary: hsn_map.into_values().collect(),
+        subtotal_paise,
+        line_discount_total_paise,
+        bill_discount_paise,
+        discount_paise: line_discount_total_paise + bill_discount_paise,
+        taxable_paise: taxable_total,
+        cgst_paise: cgst_total,
+        sgst_paise: sgst_total,
+        igst_paise: igst_total,
+        total_tax_paise,
+        before_round_paise: before_round_total,
+        round_off_paise,
+        grand_total_paise,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_product(id: i64, price_paise: i64, gst_rate_bps: i32, hsn: &str) -> Product {
+        Product {
+            id,
+            sku: format!("SKU{}", id),
+            barcode: format!("890000{}", id),
+            name: format!("Item {}", id),
+            category: "General".into(),
+            hsn_code: hsn.into(),
+            unit: "pcs".into(),
+            price_paise,
+            cost_paise: price_paise / 2,
+            gst_rate_bps,
+            stock_qty: 100.0,
+            low_stock_threshold: 5.0,
+            active: true,
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn inclusive_intra_state_gst_extracts_exact_cgst_sgst() {
+        let p = sample_product(1, 11800, 1800, "3401"); // Rs. 118.00 incl. 18% GST
+        let lines = vec![PricingLine {
+            product: &p,
+            qty: 2.0,
+            unit_price_paise: 11800,
+            line_discount_paise: 0,
+        }];
+        let q = compute_quote(&lines, &SupplyType::Intra, &DiscountType::None, 0.0, true, false)
+            .unwrap();
+        assert_eq!(q.subtotal_paise, 23600);
+        assert_eq!(q.taxable_paise, 20000);
+        assert_eq!(q.cgst_paise, 1800);
+        assert_eq!(q.sgst_paise, 1800);
+        assert_eq!(q.igst_paise, 0);
+        assert_eq!(q.grand_total_paise, 23600);
+    }
+
+    #[test]
+    fn exclusive_inter_state_gst_adds_igst() {
+        let p = sample_product(1, 10000, 1200, "1905"); // Rs. 100.00 + 12% IGST
+        let lines = vec![PricingLine {
+            product: &p,
+            qty: 3.0,
+            unit_price_paise: 10000,
+            line_discount_paise: 0,
+        }];
+        let q = compute_quote(&lines, &SupplyType::Inter, &DiscountType::None, 0.0, false, true)
+            .unwrap();
+        assert_eq!(q.taxable_paise, 30000);
+        assert_eq!(q.igst_paise, 3600);
+        assert_eq!(q.cgst_paise, 0);
+        assert_eq!(q.sgst_paise, 0);
+        assert_eq!(q.grand_total_paise, 33600);
+    }
+
+    #[test]
+    fn bill_percent_discount_and_round_off() {
+        let p = sample_product(1, 10050, 500, "1006");
+        let lines = vec![PricingLine {
+            product: &p,
+            qty: 1.0,
+            unit_price_paise: 10050,
+            line_discount_paise: 0,
+        }];
+        let q = compute_quote(
+            &lines,
+            &SupplyType::Intra,
+            &DiscountType::Percent,
+            10.0,
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(q.bill_discount_paise, 1005);
+        assert_eq!(q.before_round_paise, 9045);
+        assert_eq!(q.grand_total_paise, 9000);
+        assert_eq!(q.round_off_paise, -45);
+    }
+}

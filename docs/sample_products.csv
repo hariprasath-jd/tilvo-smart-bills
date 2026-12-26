@@ -1,0 +1,5 @@
+sku,barcode,name,category,hsn_code,unit,price_inr,cost_inr,gst_percent,stock_qty,low_stock_threshold,active
+STN-001,8904123456001,Classmate Notebook 172pg,Stationery,4820,pcs,55.00,40.00,12,40,10,1
+STN-002,8904123456002,Cello Butterflow Pen Blue (Pack of 5),Stationery,9608,pkt,50.00,36.00,18,35,8,1
+GRC-010,8901234500101,Toor Dal Unpolished 1kg,Staples,0713,pkt,165.00,138.00,0,25,6,1
+BEV-010,8901058009911,Bournvita Health Drink 500g,Beverages,1901,jar,235.00,192.00,18,14,5,1

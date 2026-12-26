@@ -1,0 +1,19 @@
+[package]
+name = "tilvo-smart-bills"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.77"
+description = "Windows 7 SP1 compatible offline-first retail POS built with Rust + Tauri v1"
+
+[build-dependencies]
+tauri-build = { version = "1.5", features = [] }
+
+[dependencies]
+pos_core = { path = "../crates/pos_core" }
+serde = { version = "1.0.210", features = ["derive"] }
+serde_json = "1.0.128"
+tauri = { version = "1.6", features = ["dialog-save", "fs-write-file", "path-all", "shell-open"] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

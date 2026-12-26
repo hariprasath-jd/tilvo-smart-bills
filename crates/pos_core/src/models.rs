@@ -1,0 +1,764 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum UserRole {
+    Admin,
+    Cashier,
+}
+
+impl UserRole {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            UserRole::Admin => "admin",
+            UserRole::Cashier => "cashier",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("admin") {
+            UserRole::Admin
+        } else {
+            UserRole::Cashier
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct User {
+    pub id: i64,
+    pub username: String,
+    pub display_name: String,
+    pub role: UserRole,
+    pub active: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginResponse {
+    pub token: String,
+    pub user: User,
+    pub settings: StoreSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateUserRequest {
+    pub username: String,
+    pub display_name: String,
+    pub password: String,
+    pub role: UserRole,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateUserRequest {
+    pub id: i64,
+    pub display_name: String,
+    pub role: UserRole,
+    pub active: bool,
+    #[serde(default)]
+    pub new_password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InitialSetupRequest {
+    pub store_name: String,
+    #[serde(default)]
+    pub store_phone: String,
+    #[serde(default)]
+    pub store_address: String,
+    #[serde(default)]
+    pub gstin: String,
+    #[serde(default)]
+    pub state_code: String,
+    #[serde(default)]
+    pub state_name: String,
+    #[serde(default = "default_prefix")]
+    pub invoice_prefix: String,
+    pub admin_username: String,
+    pub admin_display_name: String,
+    pub admin_password: String,
+}
+
+fn default_prefix() -> String {
+    "INV".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoreSettings {
+    pub store_name: String,
+    pub store_address: String,
+    pub store_phone: String,
+    pub gstin: String,
+    pub state_code: String,
+    pub state_name: String,
+    pub currency_symbol: String,
+    pub invoice_prefix: String,
+    pub receipt_footer: String,
+    pub default_paper_size: String, // "58mm" | "80mm" | "a4"
+    pub tax_inclusive: bool,
+    pub round_off: bool,
+    pub show_bill_preview: bool,
+    pub require_refund_password: bool,
+    pub allow_negative_stock: bool,
+    pub upi_id: String,
+}
+
+impl StoreSettings {
+    /// Clean retail defaults with zero fake store identity, GSTIN, address, or UPI.
+    pub fn default_clean_retail() -> Self {
+        Self {
+            store_name: "My Retail Store".to_string(),
+            store_address: String::new(),
+            store_phone: String::new(),
+            gstin: String::new(),
+            state_code: String::new(),
+            state_name: String::new(),
+            currency_symbol: "Rs.".to_string(),
+            invoice_prefix: "INV".to_string(),
+            receipt_footer: "Thank you for shopping with us!".to_string(),
+            default_paper_size: "80mm".to_string(),
+            tax_inclusive: true,
+            round_off: true,
+            show_bill_preview: true,
+            require_refund_password: true,
+            allow_negative_stock: false,
+            upi_id: String::new(),
+        }
+    }
+
+    #[cfg(any(feature = "demo", test))]
+    pub fn default_indian_retail() -> Self {
+        Self {
+            store_name: "Shree Mart Retail (Demo)".to_string(),
+            store_address: "14 MG Road, Indiranagar, Bengaluru - 560038".to_string(),
+            store_phone: "+91 98765 43210".to_string(),
+            gstin: "29ABCDE1234F1Z5".to_string(),
+            state_code: "29".to_string(),
+            state_name: "Karnataka".to_string(),
+            currency_symbol: "Rs.".to_string(),
+            invoice_prefix: "INV".to_string(),
+            receipt_footer: "Thank you for shopping with us! Goods once sold can be exchanged within 7 days with original bill.".to_string(),
+            default_paper_size: "80mm".to_string(),
+            tax_inclusive: true,
+            round_off: true,
+            show_bill_preview: true,
+            require_refund_password: true,
+            allow_negative_stock: false,
+            upi_id: "shreemart@upi".to_string(),
+        }
+    }
+
+    pub fn to_map(&self) -> HashMap<String, String> {
+        let mut m = HashMap::new();
+        m.insert("store_name".into(), self.store_name.clone());
+        m.insert("store_address".into(), self.store_address.clone());
+        m.insert("store_phone".into(), self.store_phone.clone());
+        m.insert("gstin".into(), self.gstin.clone());
+        m.insert("state_code".into(), self.state_code.clone());
+        m.insert("state_name".into(), self.state_name.clone());
+        m.insert("currency_symbol".into(), self.currency_symbol.clone());
+        m.insert("invoice_prefix".into(), self.invoice_prefix.clone());
+        m.insert("receipt_footer".into(), self.receipt_footer.clone());
+        m.insert("default_paper_size".into(), self.default_paper_size.clone());
+        m.insert(
+            "tax_inclusive".into(),
+            if self.tax_inclusive { "true" } else { "false" }.into(),
+        );
+        m.insert(
+            "round_off".into(),
+            if self.round_off { "true" } else { "false" }.into(),
+        );
+        m.insert(
+            "show_bill_preview".into(),
+            if self.show_bill_preview { "true" } else { "false" }.into(),
+        );
+        m.insert(
+            "require_refund_password".into(),
+            if self.require_refund_password { "true" } else { "false" }.into(),
+        );
+        m.insert(
+            "allow_negative_stock".into(),
+            if self.allow_negative_stock { "true" } else { "false" }.into(),
+        );
+        m.insert("upi_id".into(), self.upi_id.clone());
+        m
+    }
+
+    pub fn from_map(m: &HashMap<String, String>) -> Self {
+        let d = Self::default_clean_retail();
+        let get = |k: &str, fallback: &str| {
+            m.get(k)
+                .map(|v| v.clone())
+                .unwrap_or_else(|| fallback.to_string())
+        };
+        let get_bool = |k: &str, fallback: bool| match m.get(k).map(|s| s.as_str()) {
+            Some("true") | Some("1") => true,
+            Some("false") | Some("0") => false,
+            _ => fallback,
+        };
+        Self {
+            store_name: get("store_name", &d.store_name),
+            store_address: get("store_address", &d.store_address),
+            store_phone: get("store_phone", &d.store_phone),
+            gstin: get("gstin", &d.gstin),
+            state_code: get("state_code", &d.state_code),
+            state_name: get("state_name", &d.state_name),
+            currency_symbol: get("currency_symbol", &d.currency_symbol),
+            invoice_prefix: get("invoice_prefix", &d.invoice_prefix),
+            receipt_footer: get("receipt_footer", &d.receipt_footer),
+            default_paper_size: get("default_paper_size", &d.default_paper_size),
+            tax_inclusive: get_bool("tax_inclusive", d.tax_inclusive),
+            round_off: get_bool("round_off", d.round_off),
+            show_bill_preview: get_bool("show_bill_preview", d.show_bill_preview),
+            require_refund_password: get_bool("require_refund_password", d.require_refund_password),
+            allow_negative_stock: get_bool("allow_negative_stock", d.allow_negative_stock),
+            upi_id: get("upi_id", &d.upi_id),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Product {
+    pub id: i64,
+    pub sku: String,
+    pub barcode: String,
+    pub name: String,
+    pub category: String,
+    pub hsn_code: String,
+    pub unit: String,
+    pub price_paise: i64,
+    pub cost_paise: i64,
+    /// GST rate in basis points: 0, 500 (5%), 1200 (12%), 1800 (18%), 2800 (28%)
+    pub gst_rate_bps: i32,
+    pub stock_qty: f64,
+    pub low_stock_threshold: f64,
+    pub active: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertProductRequest {
+    #[serde(default)]
+    pub id: Option<i64>,
+    pub sku: String,
+    #[serde(default)]
+    pub barcode: String,
+    pub name: String,
+    pub category: String,
+    #[serde(default)]
+    pub hsn_code: String,
+    #[serde(default = "default_unit")]
+    pub unit: String,
+    pub price_paise: i64,
+    #[serde(default)]
+    pub cost_paise: i64,
+    #[serde(default)]
+    pub gst_rate_bps: i32,
+    #[serde(default)]
+    pub stock_qty: f64,
+    #[serde(default = "default_threshold")]
+    pub low_stock_threshold: f64,
+    #[serde(default = "default_true")]
+    pub active: bool,
+}
+
+fn default_unit() -> String {
+    "pcs".to_string()
+}
+
+fn default_threshold() -> f64 {
+    5.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockAdjustmentRequest {
+    pub product_id: i64,
+    pub delta_qty: f64,
+    pub reason: String,
+    #[serde(default)]
+    pub ref_no: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockMovement {
+    pub id: i64,
+    pub product_id: i64,
+    pub product_name: String,
+    pub sku: String,
+    pub delta_qty: f64,
+    pub reason: String,
+    pub ref_no: String,
+    pub user_name: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Customer {
+    pub id: i64,
+    pub name: String,
+    pub phone: String,
+    pub email: String,
+    pub gstin: String,
+    pub state_code: String,
+    pub address: String,
+    pub loyalty_points: i64,
+    pub total_spent_paise: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertCustomerRequest {
+    #[serde(default)]
+    pub id: Option<i64>,
+    pub name: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub gstin: String,
+    #[serde(default)]
+    pub state_code: String,
+    #[serde(default)]
+    pub address: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SupplyType {
+    /// Intra-state: CGST + SGST (50/50)
+    Intra,
+    /// Inter-state: IGST (100%)
+    Inter,
+}
+
+impl SupplyType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SupplyType::Intra => "intra",
+            SupplyType::Inter => "inter",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("inter") {
+            SupplyType::Inter
+        } else {
+            SupplyType::Intra
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscountType {
+    None,
+    Flat,
+    Percent,
+}
+
+impl DiscountType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DiscountType::None => "none",
+            DiscountType::Flat => "flat",
+            DiscountType::Percent => "percent",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "flat" => DiscountType::Flat,
+            "percent" => DiscountType::Percent,
+            _ => DiscountType::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CartLineInput {
+    pub product_id: i64,
+    pub qty: f64,
+    /// Optional line-level unit price override in paise (admin only or default product price)
+    #[serde(default)]
+    pub unit_price_paise: Option<i64>,
+    /// Optional flat line discount in paise
+    #[serde(default)]
+    pub line_discount_paise: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuotedLine {
+    pub product_id: i64,
+    pub sku: String,
+    pub name: String,
+    pub hsn_code: String,
+    pub unit: String,
+    pub qty: f64,
+    pub unit_price_paise: i64,
+    pub gross_paise: i64,
+    pub line_discount_paise: i64,
+    pub bill_discount_share_paise: i64,
+    pub gst_rate_bps: i32,
+    pub taxable_paise: i64,
+    pub cgst_paise: i64,
+    pub sgst_paise: i64,
+    pub igst_paise: i64,
+    pub total_paise: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HsnSummaryRow {
+    pub hsn_code: String,
+    pub gst_rate_bps: i32,
+    pub total_qty: f64,
+    pub taxable_paise: i64,
+    pub cgst_paise: i64,
+    pub sgst_paise: i64,
+    pub igst_paise: i64,
+    pub total_tax_paise: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaleQuote {
+    pub supply_type: SupplyType,
+    pub tax_inclusive: bool,
+    pub lines: Vec<QuotedLine>,
+    pub hsn_summary: Vec<HsnSummaryRow>,
+    pub subtotal_paise: i64,
+    pub line_discount_total_paise: i64,
+    pub bill_discount_paise: i64,
+    pub discount_paise: i64,
+    pub taxable_paise: i64,
+    pub cgst_paise: i64,
+    pub sgst_paise: i64,
+    pub igst_paise: i64,
+    pub total_tax_paise: i64,
+    pub before_round_paise: i64,
+    pub round_off_paise: i64,
+    pub grand_total_paise: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuoteRequest {
+    pub items: Vec<CartLineInput>,
+    #[serde(default = "default_supply")]
+    pub supply_type: SupplyType,
+    #[serde(default = "default_discount")]
+    pub discount_type: DiscountType,
+    /// Flat discount in paise OR percent in basis points? Keep simple:
+    /// For Flat: rupees as f64 (e.g. 50.0 => Rs. 50). For Percent: percentage (e.g. 10.0 => 10%).
+    #[serde(default)]
+    pub discount_value: f64,
+    #[serde(default)]
+    pub tax_inclusive: Option<bool>,
+}
+
+fn default_supply() -> SupplyType {
+    SupplyType::Intra
+}
+
+fn default_discount() -> DiscountType {
+    DiscountType::None
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckoutRequest {
+    pub items: Vec<CartLineInput>,
+    #[serde(default)]
+    pub customer_id: Option<i64>,
+    #[serde(default = "default_supply")]
+    pub supply_type: SupplyType,
+    #[serde(default = "default_discount")]
+    pub discount_type: DiscountType,
+    #[serde(default)]
+    pub discount_value: f64,
+    #[serde(default)]
+    pub tax_inclusive: Option<bool>,
+    /// "cash" | "upi" | "card" | "split"
+    pub payment_method: String,
+    #[serde(default)]
+    pub cash_paise: i64,
+    #[serde(default)]
+    pub upi_paise: i64,
+    #[serde(default)]
+    pub card_paise: i64,
+    #[serde(default)]
+    pub tendered_paise: i64,
+    #[serde(default)]
+    pub notes: String,
+    /// If resuming a held bill, pass its ID so checkout removes it atomically
+    #[serde(default)]
+    pub held_bill_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaleItemRecord {
+    pub id: i64,
+    pub product_id: Option<i64>,
+    pub sku: String,
+    pub name: String,
+    pub hsn_code: String,
+    pub unit: String,
+    pub qty: f64,
+    pub unit_price_paise: i64,
+    pub line_discount_paise: i64,
+    pub gst_rate_bps: i32,
+    pub taxable_paise: i64,
+    pub cgst_paise: i64,
+    pub sgst_paise: i64,
+    pub igst_paise: i64,
+    pub total_paise: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaleRecord {
+    pub id: i64,
+    pub invoice_no: String,
+    pub customer_id: Option<i64>,
+    pub customer_name: String,
+    pub customer_phone: String,
+    pub customer_gstin: String,
+    pub cashier_id: Option<i64>,
+    pub cashier_name: String,
+    pub supply_type: SupplyType,
+    pub tax_inclusive: bool,
+    pub subtotal_paise: i64,
+    pub discount_paise: i64,
+    pub taxable_paise: i64,
+    pub cgst_paise: i64,
+    pub sgst_paise: i64,
+    pub igst_paise: i64,
+    pub total_tax_paise: i64,
+    pub round_off_paise: i64,
+    pub grand_total_paise: i64,
+    pub payment_method: String,
+    pub cash_paise: i64,
+    pub upi_paise: i64,
+    pub card_paise: i64,
+    pub tendered_paise: i64,
+    pub change_paise: i64,
+    pub discount_type: DiscountType,
+    pub discount_value: f64,
+    pub notes: String,
+    pub status: String,
+    pub created_at: String,
+    pub items: Vec<SaleItemRecord>,
+    pub hsn_summary: Vec<HsnSummaryRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaleSummary {
+    pub id: i64,
+    pub invoice_no: String,
+    pub customer_name: String,
+    pub cashier_name: String,
+    pub item_count: i64,
+    pub grand_total_paise: i64,
+    pub total_tax_paise: i64,
+    pub payment_method: String,
+    pub status: String,
+    pub created_at: String,
+    pub editable: bool,
+    #[serde(default)]
+    pub repurchased_invoice_no: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateSaleRequest {
+    pub id: i64,
+    pub items: Vec<CartLineInput>,
+    #[serde(default)]
+    pub customer_id: Option<i64>,
+    #[serde(default = "default_supply")]
+    pub supply_type: SupplyType,
+    #[serde(default = "default_discount")]
+    pub discount_type: DiscountType,
+    #[serde(default)]
+    pub discount_value: f64,
+    #[serde(default)]
+    pub tax_inclusive: Option<bool>,
+    pub payment_method: String,
+    #[serde(default)]
+    pub cash_paise: i64,
+    #[serde(default)]
+    pub upi_paise: i64,
+    #[serde(default)]
+    pub card_paise: i64,
+    #[serde(default)]
+    pub tendered_paise: i64,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoldBillRequest {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub customer_id: Option<i64>,
+    pub items: Vec<CartLineInput>,
+    #[serde(default = "default_discount")]
+    pub discount_type: DiscountType,
+    #[serde(default)]
+    pub discount_value: f64,
+    #[serde(default = "default_supply")]
+    pub supply_type: SupplyType,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeldBill {
+    pub id: i64,
+    pub hold_code: String,
+    pub label: String,
+    pub customer_id: Option<i64>,
+    pub customer_name: String,
+    pub items: Vec<CartLineInput>,
+    pub discount_type: DiscountType,
+    pub discount_value: f64,
+    pub supply_type: SupplyType,
+    pub notes: String,
+    pub cashier_name: String,
+    pub estimated_total_paise: i64,
+    pub item_count: usize,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GstSlabReportRow {
+    pub gst_rate_bps: i32,
+    pub taxable_paise: i64,
+    pub cgst_paise: i64,
+    pub sgst_paise: i64,
+    pub igst_paise: i64,
+    pub total_tax_paise: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TopProductRow {
+    pub sku: String,
+    pub name: String,
+    pub qty_sold: f64,
+    pub revenue_paise: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyBreakdownRow {
+    pub date: String,
+    pub bill_count: i64,
+    pub gross_sales_paise: i64,
+    pub tax_paise: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SalesReport {
+    pub from_date: String,
+    pub to_date: String,
+    pub bill_count: i64,
+    pub refund_count: i64,
+    pub gross_sales_paise: i64,
+    pub discount_paise: i64,
+    pub taxable_paise: i64,
+    pub cgst_paise: i64,
+    pub sgst_paise: i64,
+    pub igst_paise: i64,
+    pub total_tax_paise: i64,
+    pub cash_paise: i64,
+    pub upi_paise: i64,
+    pub card_paise: i64,
+    pub refund_total_paise: i64,
+    pub total_expenses_paise: i64,
+    pub net_cash_flow_paise: i64,
+    pub avg_bill_paise: i64,
+    pub gst_slabs: Vec<GstSlabReportRow>,
+    pub hsn_summary: Vec<HsnSummaryRow>,
+    pub top_products: Vec<TopProductRow>,
+    pub daily_breakdown: Vec<DailyBreakdownRow>,
+    pub low_stock_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CategoryRecord {
+    pub id: i64,
+    pub name: String,
+    pub product_count: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertCategoryRequest {
+    #[serde(default)]
+    pub id: Option<i64>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepurchaseSaleRequest {
+    pub id: i64,
+    pub payment_method: String,
+    #[serde(default)]
+    pub cash_paise: i64,
+    #[serde(default)]
+    pub upi_paise: i64,
+    #[serde(default)]
+    pub card_paise: i64,
+    #[serde(default)]
+    pub tendered_paise: i64,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExpenseRecord {
+    pub id: i64,
+    pub expense_date: String,
+    pub category: String,
+    pub description: String,
+    pub amount_paise: i64,
+    pub payment_method: String,
+    pub vendor: String,
+    pub notes: String,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertExpenseRequest {
+    #[serde(default)]
+    pub id: Option<i64>,
+    pub expense_date: String,
+    pub category: String,
+    pub description: String,
+    pub amount_paise: i64,
+    pub payment_method: String,
+    #[serde(default)]
+    pub vendor: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CsvImportResult {
+    pub inserted: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DashboardSnapshot {
+    pub today_sales_paise: i64,
+    pub today_bills: i64,
+    pub today_tax_paise: i64,
+    pub low_stock_count: i64,
+    pub held_bill_count: i64,
+    pub product_count: i64,
+    pub customer_count: i64,
+}

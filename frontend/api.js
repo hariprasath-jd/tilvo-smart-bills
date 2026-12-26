@@ -1,0 +1,326 @@
+/**
+ * Tilvo Smart Bills Dual-Transport API Adapter
+ * - Inside Tauri v1 desktop app (`window.__TAURI__.tauri.invoke`): calls native Rust commands directly.
+ * - In standalone server / browser mode (Chrome 109 / Firefox 115 ESR / preview): calls `/api/*` REST endpoints.
+ * Zero external dependencies, ES2019 compatible for Windows 7 SP1 WebView2 109.
+ */
+(function (global) {
+  'use strict';
+
+  var TOKEN_KEY = 'tilvosmartbills_session_token';
+
+  function isTauri() {
+    return Boolean(
+      global.__TAURI__ &&
+      global.__TAURI__.tauri &&
+      typeof global.__TAURI__.tauri.invoke === 'function'
+    );
+  }
+
+  function getToken() {
+    try {
+      return localStorage.getItem(TOKEN_KEY) || '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function setToken(token) {
+    try {
+      if (token) localStorage.setItem(TOKEN_KEY, token);
+      else localStorage.removeItem(TOKEN_KEY);
+    } catch (_) {}
+  }
+
+  function tauriInvoke(cmd, args) {
+    return global.__TAURI__.tauri.invoke(cmd, args || {});
+  }
+
+  function httpJson(method, path, body) {
+    var headers = {};
+    var tok = getToken();
+    if (tok) headers['X-Auth-Token'] = tok;
+    var opts = { method: method, headers: headers };
+    if (body !== undefined && body !== null) {
+      headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(path, opts).then(function (res) {
+      return res.text().then(function (txt) {
+        var data = null;
+        try {
+          data = txt ? JSON.parse(txt) : null;
+        } catch (_) {
+          data = null;
+        }
+        if (!res.ok) {
+          var msg = (data && data.error) ? data.error : ('Request failed (' + res.status + ')');
+          var err = new Error(msg);
+          err.status = res.status;
+          throw err;
+        }
+        return data;
+      });
+    });
+  }
+
+  function qs(params) {
+    var pairs = [];
+    Object.keys(params || {}).forEach(function (k) {
+      var v = params[k];
+      if (v !== undefined && v !== null && v !== '') {
+        pairs.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(v)));
+      }
+    });
+    return pairs.length ? '?' + pairs.join('&') : '';
+  }
+
+  var api = {
+    mode: function () { return isTauri() ? 'tauri' : 'server'; },
+    getToken: getToken,
+    setToken: setToken,
+
+    setupStatus: function () {
+      if (isTauri()) return tauriInvoke('api_setup_status', {});
+      return httpJson('GET', '/api/setup-status');
+    },
+
+    setup: function (payload) {
+      if (isTauri()) return tauriInvoke('api_setup', { payload: payload });
+      return httpJson('POST', '/api/setup', payload);
+    },
+
+    login: function (username, password) {
+      if (isTauri()) {
+        return tauriInvoke('api_login', { username: username, password: password });
+      }
+      return httpJson('POST', '/api/login', { username: username, password: password });
+    },
+
+    logout: function () {
+      var t = getToken();
+      if (isTauri()) {
+        return tauriInvoke('api_logout', { token: t }).finally(function () { setToken(''); });
+      }
+      return httpJson('POST', '/api/logout', {}).finally(function () { setToken(''); });
+    },
+
+    session: function () {
+      var t = getToken();
+      if (!t) return Promise.reject(new Error('No session'));
+      if (isTauri()) return tauriInvoke('api_session', { token: t });
+      return httpJson('GET', '/api/session');
+    },
+
+    dashboard: function () {
+      if (isTauri()) return tauriInvoke('api_dashboard', { token: getToken() });
+      return httpJson('GET', '/api/dashboard');
+    },
+
+    // Users
+    listUsers: function () {
+      if (isTauri()) return tauriInvoke('api_list_users', { token: getToken() });
+      return httpJson('GET', '/api/users');
+    },
+    createUser: function (payload) {
+      if (isTauri()) return tauriInvoke('api_create_user', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/users/create', payload);
+    },
+    updateUser: function (payload) {
+      if (isTauri()) return tauriInvoke('api_update_user', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/users/update', payload);
+    },
+
+    // Settings
+    getSettings: function () {
+      if (isTauri()) return tauriInvoke('api_get_settings', { token: getToken() });
+      return httpJson('GET', '/api/settings');
+    },
+    updateSettings: function (payload) {
+      if (isTauri()) return tauriInvoke('api_update_settings', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/settings', payload);
+    },
+
+    // Products
+    listProducts: function (opts) {
+      opts = opts || {};
+      if (isTauri()) {
+        return tauriInvoke('api_list_products', {
+          token: getToken(),
+          search: opts.search || null,
+          category: opts.category || null,
+          lowStock: Boolean(opts.low_stock),
+          includeInactive: Boolean(opts.include_inactive)
+        });
+      }
+      return httpJson('GET', '/api/products' + qs({
+        search: opts.search,
+        category: opts.category,
+        low_stock: opts.low_stock ? '1' : '',
+        include_inactive: opts.include_inactive ? '1' : ''
+      }));
+    },
+    listCategories: function () {
+      if (isTauri()) return tauriInvoke('api_list_categories', { token: getToken() });
+      return httpJson('GET', '/api/categories');
+    },
+    listCategoryRecords: function () {
+      if (isTauri()) return tauriInvoke('api_list_category_records', { token: getToken() });
+      return httpJson('GET', '/api/categories/manage');
+    },
+    upsertCategory: function (payload) {
+      if (isTauri()) return tauriInvoke('api_upsert_category', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/categories/upsert', payload);
+    },
+    deleteCategory: function (id) {
+      if (isTauri()) return tauriInvoke('api_delete_category', { token: getToken(), id: id });
+      return httpJson('POST', '/api/categories/delete', { id: id });
+    },
+    upsertProduct: function (payload) {
+      if (isTauri()) return tauriInvoke('api_upsert_product', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/products/upsert', payload);
+    },
+    deleteProduct: function (id) {
+      if (isTauri()) return tauriInvoke('api_delete_product', { token: getToken(), id: id });
+      return httpJson('POST', '/api/products/delete', { id: id });
+    },
+    adjustStock: function (payload) {
+      if (isTauri()) return tauriInvoke('api_adjust_stock', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/products/adjust-stock', payload);
+    },
+    listStockMovements: function (limit) {
+      if (isTauri()) return tauriInvoke('api_list_stock_movements', { token: getToken(), limit: limit || 100 });
+      return httpJson('GET', '/api/stock-movements' + qs({ limit: limit || 100 }));
+    },
+    exportProductsCsv: function () {
+      if (isTauri()) return tauriInvoke('api_export_products_csv', { token: getToken() });
+      return httpJson('GET', '/api/products/export-csv').then(function (r) { return r.csv; });
+    },
+    importProductsCsv: function (csvText) {
+      if (isTauri()) return tauriInvoke('api_import_products_csv', { token: getToken(), csvText: csvText });
+      return httpJson('POST', '/api/products/import-csv', { csv_text: csvText });
+    },
+
+    // Customers
+    listCustomers: function (search) {
+      if (isTauri()) return tauriInvoke('api_list_customers', { token: getToken(), search: search || null });
+      return httpJson('GET', '/api/customers' + qs({ search: search }));
+    },
+    upsertCustomer: function (payload) {
+      if (isTauri()) return tauriInvoke('api_upsert_customer', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/customers/upsert', payload);
+    },
+    deleteCustomer: function (id) {
+      if (isTauri()) return tauriInvoke('api_delete_customer', { token: getToken(), id: id });
+      return httpJson('POST', '/api/customers/delete', { id: id });
+    },
+
+    // Billing & Sales
+    quote: function (payload) {
+      if (isTauri()) return tauriInvoke('api_quote', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/quote', payload);
+    },
+    checkout: function (payload) {
+      if (isTauri()) return tauriInvoke('api_checkout', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/checkout', payload);
+    },
+    listSales: function (opts) {
+      opts = opts || {};
+      if (isTauri()) {
+        return tauriInvoke('api_list_sales', {
+          token: getToken(),
+          search: opts.search || null,
+          from: opts.from || null,
+          to: opts.to || null,
+          limit: opts.limit || 100
+        });
+      }
+      return httpJson('GET', '/api/sales' + qs(opts));
+    },
+    getSale: function (id) {
+      if (isTauri()) return tauriInvoke('api_get_sale', { token: getToken(), id: id });
+      return httpJson('GET', '/api/sales/detail' + qs({ id: id }));
+    },
+    updateSale: function (payload) {
+      if (isTauri()) return tauriInvoke('api_update_sale', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/sales/update', payload);
+    },
+    refundSale: function (id, reason, password) {
+      if (isTauri()) {
+        return tauriInvoke('api_refund_sale', {
+          token: getToken(),
+          id: id,
+          reason: reason || '',
+          password: password || null
+        });
+      }
+      return httpJson('POST', '/api/sales/refund', {
+        id: id,
+        reason: reason || '',
+        password: password || null
+      });
+    },
+    repurchaseSale: function (payload) {
+      if (isTauri()) return tauriInvoke('api_repurchase_sale', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/sales/repurchase', payload);
+    },
+    exportSalesCsv: function (from, to) {
+      if (isTauri()) return tauriInvoke('api_export_sales_csv', { token: getToken(), from: from || null, to: to || null });
+      return httpJson('GET', '/api/sales/export-csv' + qs({ from: from, to: to })).then(function (r) { return r.csv; });
+    },
+
+    // Shop Expenses (Admin Only)
+    listExpenses: function (opts) {
+      opts = opts || {};
+      if (isTauri()) {
+        return tauriInvoke('api_list_expenses', {
+          token: getToken(),
+          search: opts.search || null,
+          category: opts.category || null,
+          from: opts.from || null,
+          to: opts.to || null,
+          limit: opts.limit || 200
+        });
+      }
+      return httpJson('GET', '/api/expenses' + qs(opts));
+    },
+    upsertExpense: function (payload) {
+      if (isTauri()) return tauriInvoke('api_upsert_expense', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/expenses/upsert', payload);
+    },
+    deleteExpense: function (id) {
+      if (isTauri()) return tauriInvoke('api_delete_expense', { token: getToken(), id: id });
+      return httpJson('POST', '/api/expenses/delete', { id: id });
+    },
+    exportExpensesCsv: function (from, to) {
+      if (isTauri()) return tauriInvoke('api_export_expenses_csv', { token: getToken(), from: from || null, to: to || null });
+      return httpJson('GET', '/api/expenses/export-csv' + qs({ from: from, to: to })).then(function (r) { return r.csv; });
+    },
+
+    // Held bills
+    listHeldBills: function () {
+      if (isTauri()) return tauriInvoke('api_list_held_bills', { token: getToken() });
+      return httpJson('GET', '/api/held-bills');
+    },
+    holdBill: function (payload) {
+      if (isTauri()) return tauriInvoke('api_hold_bill', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/held-bills/create', payload);
+    },
+    deleteHeldBill: function (id) {
+      if (isTauri()) return tauriInvoke('api_delete_held_bill', { token: getToken(), id: id });
+      return httpJson('POST', '/api/held-bills/delete', { id: id });
+    },
+
+    // Reports & Backup
+    salesReport: function (from, to) {
+      if (isTauri()) return tauriInvoke('api_sales_report', { token: getToken(), from: from || null, to: to || null });
+      return httpJson('GET', '/api/reports/sales' + qs({ from: from, to: to }));
+    },
+    backupDb: function (destDir) {
+      if (isTauri()) return tauriInvoke('api_backup_db', { token: getToken(), destDir: destDir || '' });
+      return httpJson('POST', '/api/backup', { dest_dir: destDir || '' }).then(function (r) { return r.backup_path; });
+    }
+  };
+
+  global.PosApi = api;
+})(window);

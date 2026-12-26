@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pos_core",
+    "crates/pos_server",
+]
+default-members = [
+    "crates/pos_core",
+    "crates/pos_server",
+]
+# Note: src-tauri is intentionally kept as a separate Cargo package so that
+# `cargo test` and `cargo run -p pos_server` run on headless Linux/CI without
+# requiring GTK/WebKit2GTK dev libraries. Build the desktop app with:
+#   cargo tauri build (from project root)

@@ -1,0 +1,46 @@
+name: Build Tilvo Smart Bills (Windows 7 SP1)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-win7:
+    runs-on: windows-2022
+    strategy:
+      matrix:
+        target:
+          - x86_64-pc-windows-msvc
+          - i686-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.77.2 (Windows 7 baseline)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.77.2"
+          targets: ${{ matrix.target }}
+
+      - name: Run core POS unit tests
+        run: cargo test --workspace
+
+      - name: Build portable pos_server.exe
+        run: cargo build --release -p pos_server --target ${{ matrix.target }}
+
+      - name: Install Tauri CLI v1.6
+        run: cargo install tauri-cli --version "^1.6" --locked
+
+      - name: Build Tauri v1 desktop installer
+        working-directory: src-tauri
+        run: cargo tauri build --target ${{ matrix.target }}
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TilvoSmartBills-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/pos_server.exe
+            src-tauri/target/${{ matrix.target }}/release/tilvo-smart-bills.exe
+            src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe

@@ -1,0 +1,790 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
+use pos_core::{
+    CheckoutRequest, CreateUserRequest, HoldBillRequest, InitialSetupRequest, PosError, PosService,
+    QuoteRequest, RepurchaseSaleRequest, StockAdjustmentRequest, StoreSettings, UpdateSaleRequest,
+    UpdateUserRequest, UpsertCategoryRequest, UpsertCustomerRequest, UpsertExpenseRequest,
+    UpsertProductRequest, UserRole,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+#[derive(Deserialize)]
+struct LoginReq {
+    username: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct IdReq {
+    id: i64,
+}
+
+#[derive(Deserialize)]
+struct RefundReq {
+    id: i64,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    password: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CsvImportReq {
+    csv_text: String,
+}
+
+#[derive(Deserialize)]
+struct BackupReq {
+    #[serde(default)]
+    dest_dir: String,
+}
+
+fn json_response(status: u16, body: Value) -> Response<std::io::Cursor<Vec<u8>>> {
+    let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
+    let header = Header::from_bytes(&b"Content-Type"[..], &b"application/json; charset=utf-8"[..])
+        .unwrap();
+    let cache = Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap();
+    let xfo = Header::from_bytes(&b"X-Frame-Options"[..], &b"DENY"[..]).unwrap();
+    Response::from_data(bytes)
+        .with_status_code(StatusCode(status))
+        .with_header(header)
+        .with_header(cache)
+        .with_header(xfo)
+}
+
+fn error_response(err: PosError) -> Response<std::io::Cursor<Vec<u8>>> {
+    let status = match err {
+        PosError::Unauthorized => 401,
+        PosError::Forbidden(_) => 403,
+        PosError::NotFound(_) => 404,
+        PosError::Conflict(_) => 409,
+        PosError::Validation(_) | PosError::Csv(_) | PosError::Json(_) => 400,
+        _ => 500,
+    };
+    json_response(status, json!({ "error": err.to_string() }))
+}
+
+fn ct_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn extract_cookie(req: &Request, name: &str) -> String {
+    for h in req.headers() {
+        if h.field.equiv("Cookie") {
+            for part in h.value.as_str().split(';') {
+                let mut kv = part.trim().splitn(2, '=');
+                if let (Some(k), Some(v)) = (kv.next(), kv.next()) {
+                    if k.trim() == name {
+                        return v.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn is_allowed_origin(req: &Request, port: u16) -> bool {
+    let allowed1 = format!("http://127.0.0.1:{}", port);
+    let allowed2 = format!("http://localhost:{}", port);
+    for h in req.headers() {
+        if h.field.equiv("Sec-Fetch-Site") {
+            let v = h.value.as_str().trim().to_ascii_lowercase();
+            if v == "cross-site" {
+                return false;
+            }
+        }
+        if h.field.equiv("Origin") {
+            let v = h.value.as_str().trim();
+            if !v.is_empty() && v != "null" && v != allowed1 && v != allowed2 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn forbidden_page() -> Response<std::io::Cursor<Vec<u8>>> {
+    let html = b"<!DOCTYPE html><html><head><meta charset='utf-8'><title>Access Restricted</title></head><body style='font-family:Segoe UI,Arial,sans-serif;padding:40px;background:#f3f5f7;color:#131820;text-align:center;'><h2>Access Restricted</h2><p>Tilvo Smart Bills can only be opened from inside the Tilvo Smart Bills desktop application.</p></body></html>".to_vec();
+    let ct = Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap();
+    Response::from_data(html)
+        .with_status_code(StatusCode(403))
+        .with_header(ct)
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(req: &mut Request) -> Result<T, PosError> {
+    let mut body = String::new();
+    req.as_reader().read_to_string(&mut body)?;
+    Ok(serde_json::from_str(&body)?)
+}
+
+fn extract_token(req: &Request) -> String {
+    for h in req.headers() {
+        if h.field.equiv("X-Auth-Token") {
+            return h.value.as_str().trim().to_string();
+        }
+        if h.field.equiv("Authorization") {
+            let v = h.value.as_str().trim();
+            if let Some(tok) = v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")) {
+                return tok.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn parse_query(url: &str) -> (&str, HashMap<String, String>) {
+    let mut parts = url.splitn(2, '?');
+    let path = parts.next().unwrap_or("/");
+    let mut map = HashMap::new();
+    if let Some(qs) = parts.next() {
+        for pair in qs.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let mut kv = pair.splitn(2, '=');
+            let k = percent_decode(kv.next().unwrap_or(""));
+            let v = percent_decode(kv.next().unwrap_or(""));
+            map.insert(k, v);
+        }
+    }
+    (path, map)
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((h << 4) | l);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn mime_for(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" => "application/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "ico" => "image/x-icon",
+        "jpg" | "jpeg" => "image/jpeg",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    }
+}
+
+fn embedded_asset(rel: &str) -> Option<(&'static [u8], &'static str)> {
+    match rel {
+        "index.html" => Some((include_bytes!("../../../frontend/index.html"), "text/html; charset=utf-8")),
+        "styles.css" => Some((include_bytes!("../../../frontend/styles.css"), "text/css; charset=utf-8")),
+        "api.js" => Some((include_bytes!("../../../frontend/api.js"), "application/javascript; charset=utf-8")),
+        "print.js" => Some((include_bytes!("../../../frontend/print.js"), "application/javascript; charset=utf-8")),
+        "app.js" => Some((include_bytes!("../../../frontend/app.js"), "application/javascript; charset=utf-8")),
+        _ => None,
+    }
+}
+
+fn resolve_frontend_dir() -> Option<PathBuf> {
+    if let Ok(p) = env::var("POS_FRONTEND_DIR") {
+        let pb = PathBuf::from(p);
+        if pb.join("index.html").is_file() {
+            return Some(pb);
+        }
+    }
+    let candidates = [
+        PathBuf::from("frontend"),
+        PathBuf::from("../frontend"),
+        env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("frontend")))
+            .unwrap_or_else(|| PathBuf::from("frontend")),
+    ];
+    for c in candidates {
+        if c.join("index.html").is_file() {
+            return Some(c);
+        }
+    }
+    None
+}
+
+fn handle_api(svc: &PosService, mut req: Request, path: &str, query: HashMap<String, String>) {
+    let method = req.method().clone();
+    let token = extract_token(&req);
+
+    if method == Method::Options {
+        let _ = req.respond(json_response(403, json!({ "error": "Cross-origin access is disabled" })));
+        return;
+    }
+
+    let result: Result<Value, PosError> = match (method, path) {
+        (Method::Get, "/api/health") => Ok(json!({ "ok": true, "mode": "server", "demo_mode": svc.is_demo() })),
+        (Method::Get, "/api/setup-status") => svc
+            .needs_setup()
+            .map(|needs_setup| json!({ "needs_setup": needs_setup, "demo_mode": svc.is_demo() })),
+        (Method::Post, "/api/setup") => read_json::<InitialSetupRequest>(&mut req)
+            .and_then(|b| svc.setup_store(b))
+            .and_then(|r| {
+                let mut v = serde_json::to_value(r)?;
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("db_path".to_string(), json!(svc.db_path()));
+                    obj.insert("demo_mode".to_string(), json!(svc.is_demo()));
+                }
+                Ok(v)
+            }),
+
+        // Auth
+        (Method::Post, "/api/login") => read_json::<LoginReq>(&mut req)
+            .and_then(|b| svc.login(&b.username, &b.password))
+            .and_then(|r| {
+                let is_admin = r.user.role == UserRole::Admin;
+                let mut v = serde_json::to_value(r)?;
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("demo_mode".to_string(), json!(svc.is_demo()));
+                    if is_admin {
+                        obj.insert("db_path".to_string(), json!(svc.db_path()));
+                    }
+                }
+                Ok(v)
+            }),
+        (Method::Post, "/api/logout") => svc.logout(&token).map(|_| json!({ "ok": true })),
+        (Method::Get, "/api/session") => svc.get_session(&token).map(|(user, settings)| {
+            let is_admin = user.role == UserRole::Admin;
+            let mut v = json!({ "user": user, "settings": settings, "demo_mode": svc.is_demo() });
+            if is_admin {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("db_path".to_string(), json!(svc.db_path()));
+                }
+            }
+            v
+        }),
+
+        // Users
+        (Method::Get, "/api/users") => svc
+            .list_users(&token)
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/users/create") => read_json::<CreateUserRequest>(&mut req)
+            .and_then(|b| svc.create_user(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/users/update") => read_json::<UpdateUserRequest>(&mut req)
+            .and_then(|b| svc.update_user(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+
+        // Settings
+        (Method::Get, "/api/settings") => svc
+            .get_settings(&token)
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/settings") => read_json::<StoreSettings>(&mut req)
+            .and_then(|b| svc.update_settings(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+
+        // Dashboard
+        (Method::Get, "/api/dashboard") => svc
+            .get_dashboard_snapshot(&token)
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+
+        // Products & Stock
+        (Method::Get, "/api/products") => svc
+            .list_products(
+                &token,
+                query.get("search").map(|s| s.as_str()),
+                query.get("category").map(|s| s.as_str()),
+                query.get("low_stock").map(|s| s == "1" || s == "true").unwrap_or(false),
+                query.get("include_inactive").map(|s| s == "1" || s == "true").unwrap_or(false),
+            )
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/categories") => svc
+            .list_categories(&token)
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/categories/manage") => svc
+            .list_category_records(&token)
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/categories/upsert") => read_json::<UpsertCategoryRequest>(&mut req)
+            .and_then(|b| svc.upsert_category(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/categories/delete") => read_json::<IdReq>(&mut req)
+            .and_then(|b| svc.delete_category(&token, b.id))
+            .map(|_| json!({ "ok": true })),
+        (Method::Post, "/api/products/upsert") => read_json::<UpsertProductRequest>(&mut req)
+            .and_then(|b| svc.upsert_product(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/products/delete") => read_json::<IdReq>(&mut req)
+            .and_then(|b| svc.delete_product(&token, b.id))
+            .map(|_| json!({ "ok": true })),
+        (Method::Post, "/api/products/adjust-stock") => read_json::<StockAdjustmentRequest>(&mut req)
+            .and_then(|b| svc.adjust_stock(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/stock-movements") => svc
+            .list_stock_movements(
+                &token,
+                query.get("limit").and_then(|s| s.parse().ok()).unwrap_or(100),
+            )
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/products/export-csv") => svc
+            .export_products_csv(&token)
+            .map(|csv| json!({ "csv": csv })),
+        (Method::Post, "/api/products/import-csv") => read_json::<CsvImportReq>(&mut req)
+            .and_then(|b| svc.import_products_csv(&token, &b.csv_text))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+
+        // Customers
+        (Method::Get, "/api/customers") => svc
+            .list_customers(&token, query.get("search").map(|s| s.as_str()))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/customers/upsert") => read_json::<UpsertCustomerRequest>(&mut req)
+            .and_then(|b| svc.upsert_customer(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/customers/delete") => read_json::<IdReq>(&mut req)
+            .and_then(|b| svc.delete_customer(&token, b.id))
+            .map(|_| json!({ "ok": true })),
+
+        // Billing & Sales
+        (Method::Post, "/api/quote") => read_json::<QuoteRequest>(&mut req)
+            .and_then(|b| svc.quote_sale(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/checkout") => read_json::<CheckoutRequest>(&mut req)
+            .and_then(|b| svc.checkout(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/sales") => svc
+            .list_sales(
+                &token,
+                query.get("search").map(|s| s.as_str()),
+                query.get("from").map(|s| s.as_str()),
+                query.get("to").map(|s| s.as_str()),
+                query.get("limit").and_then(|s| s.parse().ok()).unwrap_or(100),
+            )
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/sales/detail") => {
+            let id = query.get("id").and_then(|s| s.parse().ok()).unwrap_or(0);
+            svc.get_sale(&token, id)
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Post, "/api/sales/update") => read_json::<UpdateSaleRequest>(&mut req)
+            .and_then(|b| svc.update_sale(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/sales/refund") => read_json::<RefundReq>(&mut req)
+            .and_then(|b| svc.refund_sale(&token, b.id, &b.reason, b.password.as_deref()))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/sales/repurchase") => read_json::<RepurchaseSaleRequest>(&mut req)
+            .and_then(|b| svc.repurchase_sale(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/sales/export-csv") => svc
+            .export_sales_csv(
+                &token,
+                query.get("from").map(|s| s.as_str()),
+                query.get("to").map(|s| s.as_str()),
+            )
+            .map(|csv| json!({ "csv": csv })),
+
+        // Shop Expenses (Admin Only)
+        (Method::Get, "/api/expenses") => svc
+            .list_expenses(
+                &token,
+                query.get("search").map(|s| s.as_str()),
+                query.get("category").map(|s| s.as_str()),
+                query.get("from").map(|s| s.as_str()),
+                query.get("to").map(|s| s.as_str()),
+                query.get("limit").and_then(|s| s.parse().ok()).unwrap_or(200),
+            )
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/expenses/upsert") => read_json::<UpsertExpenseRequest>(&mut req)
+            .and_then(|b| svc.upsert_expense(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/expenses/delete") => read_json::<IdReq>(&mut req)
+            .and_then(|b| svc.delete_expense(&token, b.id))
+            .map(|_| json!({ "ok": true })),
+        (Method::Get, "/api/expenses/export-csv") => svc
+            .export_expenses_csv(
+                &token,
+                query.get("from").map(|s| s.as_str()),
+                query.get("to").map(|s| s.as_str()),
+            )
+            .map(|csv| json!({ "csv": csv })),
+
+        // Hold / Park Bills
+        (Method::Get, "/api/held-bills") => svc
+            .list_held_bills(&token)
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/held-bills/create") => read_json::<HoldBillRequest>(&mut req)
+            .and_then(|b| svc.hold_bill(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/held-bills/delete") => read_json::<IdReq>(&mut req)
+            .and_then(|b| svc.delete_held_bill(&token, b.id))
+            .map(|_| json!({ "ok": true })),
+
+        // Reports & Backup
+        (Method::Get, "/api/reports/sales") => svc
+            .get_sales_report(
+                &token,
+                query.get("from").map(|s| s.as_str()),
+                query.get("to").map(|s| s.as_str()),
+            )
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/backup") => read_json::<BackupReq>(&mut req)
+            .and_then(|b| svc.backup_database(&token, &b.dest_dir))
+            .map(|path| json!({ "backup_path": path })),
+
+        _ => Err(PosError::NotFound(format!("Unknown endpoint: {}", path))),
+    };
+
+    let resp = match result {
+        Ok(val) => json_response(200, val),
+        Err(e) => error_response(e),
+    };
+    let _ = req.respond(resp);
+}
+
+fn serve_static(req: Request, frontend_dir: Option<&Path>, path: &str) {
+    let rel = if path == "/" || path.is_empty() {
+        "index.html"
+    } else {
+        path.trim_start_matches('/')
+    };
+    // Prevent directory traversal
+    if rel.contains("..") || rel.contains('\\') {
+        let _ = req.respond(Response::from_string("Forbidden").with_status_code(403));
+        return;
+    }
+    if let Some(fd) = frontend_dir {
+        let file_path = fd.join(rel);
+        let target = if file_path.is_file() {
+            file_path
+        } else {
+            fd.join("index.html")
+        };
+        if let Ok(bytes) = fs::read(&target) {
+            let ct = Header::from_bytes(&b"Content-Type"[..], mime_for(&target).as_bytes()).unwrap();
+            let _ = req.respond(Response::from_data(bytes).with_header(ct));
+            return;
+        }
+    }
+    if let Some((bytes, mime)) = embedded_asset(rel).or_else(|| embedded_asset("index.html")) {
+        let ct = Header::from_bytes(&b"Content-Type"[..], mime.as_bytes()).unwrap();
+        let _ = req.respond(Response::from_data(bytes).with_header(ct));
+    } else {
+        let _ = req.respond(Response::from_string("Frontend files not found").with_status_code(404));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn launch_app_window(url: &str) {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    let url_arg = format!("--app={}", url);
+    let chrome_paths = [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ];
+    for p in &chrome_paths {
+        if Path::new(p).is_file() {
+            if Command::new(p).arg(&url_arg).spawn().is_ok() {
+                return;
+            }
+        }
+    }
+    let _ = Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+#[cfg(not(target_os = "windows"))]
+fn launch_app_window(_url: &str) {}
+
+fn log_line(db_path: &str, msg: &str) {
+    use std::io::Write;
+    let log_path = Path::new(db_path)
+        .parent()
+        .map(|p| p.join("tilvosmartbills.log"))
+        .unwrap_or_else(|| PathBuf::from("tilvosmartbills.log"));
+    if let Some(parent) = log_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+        let _ = writeln!(f, "{}", msg);
+    }
+    #[cfg(not(target_os = "windows"))]
+    println!("{}", msg);
+}
+
+fn app_dir_name() -> &'static str {
+    if cfg!(feature = "demo") {
+        "TilvoSmartBillsDemo"
+    } else {
+        "TilvoSmartBills"
+    }
+}
+
+fn default_db_path() -> String {
+    let dir_name = app_dir_name();
+    if cfg!(target_os = "windows") {
+        for var in ["LOCALAPPDATA", "APPDATA", "USERPROFILE"] {
+            if let Ok(base) = env::var(var) {
+                let trimmed = base.trim();
+                if !trimmed.is_empty() {
+                    return PathBuf::from(trimmed)
+                        .join(dir_name)
+                        .join("retail_pos.db.enc")
+                        .to_string_lossy()
+                        .to_string();
+                }
+            }
+        }
+        if let Ok(exe) = env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                return dir.join("data").join("retail_pos.db.enc").to_string_lossy().to_string();
+            }
+        }
+    } else {
+        if let Ok(xdg) = env::var("XDG_DATA_HOME") {
+            let trimmed = xdg.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed)
+                    .join(dir_name)
+                    .join("retail_pos.db.enc")
+                    .to_string_lossy()
+                    .to_string();
+            }
+        }
+        if let Ok(home) = env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed)
+                    .join(".local")
+                    .join("share")
+                    .join(dir_name)
+                    .join("retail_pos.db.enc")
+                    .to_string_lossy()
+                    .to_string();
+            }
+        }
+    }
+    "data/retail_pos.db.enc".to_string()
+}
+
+fn instance_file_path(db_path: &str) -> PathBuf {
+    Path::new(db_path)
+        .parent()
+        .map(|p| p.join(".instance"))
+        .unwrap_or_else(|| PathBuf::from(".instance"))
+}
+
+fn try_reopen_existing(db_path: &str, no_open: bool) -> bool {
+    let inst_path = instance_file_path(db_path);
+    let Ok(txt) = fs::read_to_string(&inst_path) else {
+        return false;
+    };
+    let mut parts = txt.trim().splitn(2, '|');
+    let (Some(port_str), Some(key)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let Ok(port) = port_str.parse::<u16>() else {
+        return false;
+    };
+    let addr = format!("127.0.0.1:{}", port);
+    if std::net::TcpStream::connect_timeout(
+        &addr.parse().unwrap(),
+        std::time::Duration::from_millis(300),
+    )
+    .is_ok()
+    {
+        let auth_url = format!("http://127.0.0.1:{}/?k={}", port, key);
+        log_line(db_path, &format!("Already running on port {} - reopening app window", port));
+        if !no_open && cfg!(target_os = "windows") {
+            launch_app_window(&auth_url);
+        }
+        return true;
+    }
+    false
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let no_open = args.iter().any(|a| a == "--no-open");
+    let disable_lock = env::var("POS_DISABLE_APP_LOCK")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
+    let db_path = env::var("POS_DB_PATH").unwrap_or_else(|_| default_db_path());
+    let frontend_dir = resolve_frontend_dir();
+
+    // If a background Tilvo Smart Bills instance is already active, reopen its window cleanly.
+    if try_reopen_existing(&db_path, no_open) {
+        return;
+    }
+
+    let bind_addr = match env::var("POS_PORT") {
+        Ok(p) if !p.trim().is_empty() => format!("127.0.0.1:{}", p.trim()),
+        _ => "127.0.0.1:0".to_string(),
+    };
+
+    let server = match Server::http(&bind_addr) {
+        Ok(s) => s,
+        Err(e) => {
+            log_line(&db_path, &format!("ERROR: Failed to bind {}: {}", bind_addr, e));
+            panic!("Failed to start POS HTTP server: {}", e);
+        }
+    };
+
+    let port = server
+        .server_addr()
+        .to_ip()
+        .map(|a| a.port())
+        .unwrap_or(8088);
+    let app_key = pos_core::security::random_hex(24);
+    let base_url = format!("http://127.0.0.1:{}", port);
+    let launch_url = if disable_lock {
+        base_url.clone()
+    } else {
+        format!("{}/?k={}", base_url, app_key)
+    };
+
+    let svc = match PosService::open(&db_path) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            log_line(&db_path, &format!("ERROR: Failed to open SQLite DB {}: {}", db_path, e));
+            panic!("Failed to open POS SQLite database: {}", e);
+        }
+    };
+
+    // Persist instance port + launch key in user AppData for single-instance relaunch
+    let inst_path = instance_file_path(&db_path);
+    if let Some(parent) = inst_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&inst_path, format!("{}|{}", port, app_key));
+
+    log_line(&db_path, "====================================================");
+    log_line(&db_path, "  Tilvo Smart Bills - Retail Point of Sale (Background Mode)");
+    log_line(&db_path, &format!("  Loopback: {} (app-lock: {})", base_url, !disable_lock));
+    log_line(&db_path, &format!("  Database: {}", svc.db_path()));
+    log_line(
+        &db_path,
+        &format!(
+            "  Frontend: {}",
+            frontend_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "Embedded (standalone .exe)".to_string())
+        ),
+    );
+    log_line(&db_path, "====================================================");
+
+    if !no_open && cfg!(target_os = "windows") {
+        let open_url = launch_url.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            launch_app_window(&open_url);
+        });
+    }
+
+    let key_arc = Arc::new(app_key);
+
+    for req in server.incoming_requests() {
+        let svc_c = Arc::clone(&svc);
+        let fd_c = frontend_dir.clone();
+        let key_c = Arc::clone(&key_arc);
+        std::thread::spawn(move || {
+            let url = req.url().to_string();
+            let (path, query) = parse_query(&url);
+
+            if !disable_lock {
+                if !is_allowed_origin(&req, port) {
+                    let _ = req.respond(forbidden_page());
+                    return;
+                }
+                // One-time key handoff from desktop launcher -> HttpOnly; SameSite=Strict cookie
+                if path == "/" {
+                    if let Some(k) = query.get("k") {
+                        if ct_eq(k, &key_c) {
+                            let cookie = Header::from_bytes(
+                                &b"Set-Cookie"[..],
+                                format!(
+                                    "tilvosmartbills_app={}; HttpOnly; SameSite=Strict; Path=/",
+                                    key_c
+                                )
+                                .as_bytes(),
+                            )
+                            .unwrap();
+                            let loc = Header::from_bytes(&b"Location"[..], &b"/"[..]).unwrap();
+                            let _ = req.respond(
+                                Response::from_data(Vec::<u8>::new())
+                                    .with_status_code(StatusCode(302))
+                                    .with_header(cookie)
+                                    .with_header(loc),
+                            );
+                            return;
+                        }
+                    }
+                }
+                let supplied = extract_cookie(&req, "tilvosmartbills_app");
+                if !ct_eq(&supplied, &key_c) {
+                    if path.starts_with("/api/") {
+                        let _ = req.respond(json_response(
+                            403,
+                            json!({ "error": "Access restricted to Tilvo Smart Bills app" }),
+                        ));
+                    } else {
+                        let _ = req.respond(forbidden_page());
+                    }
+                    return;
+                }
+            }
+
+            if path.starts_with("/api/") {
+                handle_api(&svc_c, req, path, query);
+            } else {
+                serve_static(req, fd_c.as_deref(), path);
+            }
+        });
+    }
+}

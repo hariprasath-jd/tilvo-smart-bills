@@ -1,0 +1,14 @@
+target/
+src-tauri/target/
+dist/
+data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+*.db.enc
+*.dbkey*
+*.log
+.instance
+.DS_Store
+Thumbs.db

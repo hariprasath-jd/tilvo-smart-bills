@@ -1,0 +1,3651 @@
+use crate::crypto;
+use crate::db::{init_schema_and_seed, init_schema_and_seed_with_mode};
+use crate::error::{PosError, PosResult};
+use crate::gst::{compute_quote, PricingLine};
+use crate::models::*;
+use crate::security::{hash_password, random_hex, verify_password};
+use chrono::Local;
+use rusqlite::{params, Connection, DatabaseName, OptionalExtension};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
+use std::sync::Mutex;
+
+pub struct PosService {
+    conn: Mutex<Connection>,
+    db_path: String,
+    enc_key: Option<[u8; crypto::KEY_LEN]>,
+    demo_mode: bool,
+}
+
+impl PosService {
+    fn normalize_encrypted_path(path: &Path) -> (PathBuf, Option<PathBuf>) {
+        let s = path.to_string_lossy();
+        if s.ends_with(".enc") {
+            let legacy = s.strip_suffix(".enc").map(PathBuf::from);
+            (path.to_path_buf(), legacy)
+        } else {
+            (PathBuf::from(format!("{}.enc", s)), Some(path.to_path_buf()))
+        }
+    }
+
+    fn load_bytes_into_memory_conn(bytes: &[u8]) -> PosResult<Connection> {
+        let mut conn = Connection::open_in_memory()?;
+        if !bytes.is_empty() {
+            let ptr = unsafe { rusqlite::ffi::sqlite3_malloc64(bytes.len() as u64) } as *mut u8;
+            let Some(non_null) = NonNull::new(ptr) else {
+                return Err(PosError::Validation("Out of memory loading SQLite database".into()));
+            };
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+                let owned = rusqlite::serialize::OwnedData::from_raw_nonnull(non_null, bytes.len());
+                conn.deserialize(DatabaseName::Main, owned, false)?;
+            }
+        }
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        Ok(conn)
+    }
+
+    /// Open (or create) the AES-256-GCM encrypted SQLite database.
+    /// Uses clean retail mode by default; seeds demo data only when compiled with `--features demo`.
+    pub fn open<P: AsRef<Path>>(path: P) -> PosResult<Self> {
+        Self::open_with_mode(path, cfg!(feature = "demo"))
+    }
+
+    /// Open (or create) the AES-256-GCM encrypted SQLite database with explicit mode selection.
+    /// The database is decrypted strictly in RAM - zero plaintext SQLite files touch disk.
+    /// If a legacy unencrypted `.db` exists, it is migrated to `.db.enc` and shredded.
+    pub fn open_with_mode<P: AsRef<Path>>(path: P, seed_demo: bool) -> PosResult<Self> {
+        let (enc_path, legacy_path_opt) = Self::normalize_encrypted_path(path.as_ref());
+        if let Some(parent) = enc_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let key = crypto::load_or_create_key(&enc_path)?;
+
+        let mut migrated_legacy = None;
+        let conn = if enc_path.is_file() {
+            let blob = std::fs::read(&enc_path)?;
+            let plain = crypto::decrypt_bytes(&key, &blob)?;
+            let conn = Self::load_bytes_into_memory_conn(&plain)?;
+            init_schema_and_seed_with_mode(&conn, seed_demo)?;
+            conn
+        } else if let Some(ref legacy_path) = legacy_path_opt {
+            if legacy_path.is_file() {
+                let plain = std::fs::read(legacy_path)?;
+                let conn = Self::load_bytes_into_memory_conn(&plain)?;
+                init_schema_and_seed_with_mode(&conn, seed_demo)?;
+                migrated_legacy = Some(legacy_path.clone());
+                conn
+            } else {
+                let conn = Connection::open_in_memory()?;
+                init_schema_and_seed_with_mode(&conn, seed_demo)?;
+                conn
+            }
+        } else {
+            let conn = Connection::open_in_memory()?;
+            init_schema_and_seed_with_mode(&conn, seed_demo)?;
+            conn
+        };
+
+        let svc = Self {
+            conn: Mutex::new(conn),
+            db_path: enc_path.to_string_lossy().to_string(),
+            enc_key: Some(key),
+            demo_mode: seed_demo,
+        };
+        {
+            let guard = svc.lock();
+            svc.persist(&guard)?;
+        }
+        if let Some(legacy_path) = migrated_legacy {
+            let check_blob = std::fs::read(&enc_path)?;
+            let _ = crypto::decrypt_bytes(&key, &check_blob)?;
+            crypto::shred_legacy_file(&legacy_path);
+            let wal = PathBuf::from(format!("{}-wal", legacy_path.to_string_lossy()));
+            let shm = PathBuf::from(format!("{}-shm", legacy_path.to_string_lossy()));
+            if wal.is_file() {
+                crypto::shred_legacy_file(&wal);
+            }
+            if shm.is_file() {
+                crypto::shred_legacy_file(&shm);
+            }
+        }
+        Ok(svc)
+    }
+
+    /// Create an unencrypted in-memory instance using the crate's compiled mode.
+    pub fn open_in_memory() -> PosResult<Self> {
+        let conn = Connection::open_in_memory()?;
+        init_schema_and_seed(&conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            db_path: ":memory:".to_string(),
+            enc_key: None,
+            demo_mode: cfg!(feature = "demo"),
+        })
+    }
+
+    /// Create a clean retail in-memory instance with zero pre-loaded products, customers, or users.
+    pub fn open_in_memory_clean() -> PosResult<Self> {
+        let conn = Connection::open_in_memory()?;
+        init_schema_and_seed_with_mode(&conn, false)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            db_path: ":memory:".to_string(),
+            enc_key: None,
+            demo_mode: false,
+        })
+    }
+
+    /// Create a seeded demo in-memory instance (used for demo builds and tests).
+    pub fn open_in_memory_demo() -> PosResult<Self> {
+        let conn = Connection::open_in_memory()?;
+        init_schema_and_seed_with_mode(&conn, true)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            db_path: ":memory:".to_string(),
+            enc_key: None,
+            demo_mode: true,
+        })
+    }
+
+    pub fn is_demo(&self) -> bool {
+        self.demo_mode
+    }
+
+    /// Returns true on a clean retail install before the owner completes initial setup.
+    pub fn needs_setup(&self) -> PosResult<bool> {
+        let conn = self.lock();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+        Ok(count == 0)
+    }
+
+    fn validate_gstin(raw: &str) -> PosResult<String> {
+        let g = raw.trim().to_uppercase();
+        if !g.is_empty() && (g.len() != 15 || !g.chars().all(|c| c.is_ascii_alphanumeric())) {
+            return Err(PosError::Validation(
+                "GSTIN must be exactly 15 alphanumeric characters (or leave blank)".into(),
+            ));
+        }
+        Ok(g)
+    }
+
+    fn validate_state_code(raw: &str) -> PosResult<String> {
+        let s = raw.trim().to_string();
+        if !s.is_empty() && (s.len() != 2 || !s.chars().all(|c| c.is_ascii_digit())) {
+            return Err(PosError::Validation(
+                "State code must be 2 digits (e.g. 29, 27, 07) or left blank".into(),
+            ));
+        }
+        Ok(s)
+    }
+
+    fn validate_iso_date(raw: &str) -> PosResult<String> {
+        let s = raw.trim();
+        if chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_err() {
+            return Err(PosError::Validation(
+                "Date must use YYYY-MM-DD format".into(),
+            ));
+        }
+        Ok(s.to_string())
+    }
+
+    /// One-time initial setup for a clean retail install (rejected once any user exists).
+    pub fn setup_store(&self, req: InitialSetupRequest) -> PosResult<LoginResponse> {
+        let conn = self.lock();
+        let existing: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+        if existing > 0 {
+            return Err(PosError::Conflict(
+                "Store setup is already completed".into(),
+            ));
+        }
+        let store_name = req.store_name.trim().to_string();
+        if store_name.is_empty() {
+            return Err(PosError::Validation("Store name is required".into()));
+        }
+        let gstin = Self::validate_gstin(&req.gstin)?;
+        let state_code = Self::validate_state_code(&req.state_code)?;
+        let username = req.admin_username.trim().to_string();
+        let display_name = req.admin_display_name.trim().to_string();
+        if username.len() < 3 {
+            return Err(PosError::Validation(
+                "Admin username must be at least 3 characters".into(),
+            ));
+        }
+        if display_name.is_empty() {
+            return Err(PosError::Validation(
+                "Admin display name is required".into(),
+            ));
+        }
+        if req.admin_password.len() < 6 {
+            return Err(PosError::Validation(
+                "Admin password must be at least 6 characters".into(),
+            ));
+        }
+        let prefix = if req.invoice_prefix.trim().is_empty() {
+            "INV".to_string()
+        } else {
+            req.invoice_prefix.trim().to_uppercase()
+        };
+
+        let mut settings = StoreSettings::default_clean_retail();
+        settings.store_name = store_name;
+        settings.store_phone = req.store_phone.trim().to_string();
+        settings.store_address = req.store_address.trim().to_string();
+        settings.gstin = gstin;
+        settings.state_code = state_code;
+        settings.state_name = req.state_name.trim().to_string();
+        settings.invoice_prefix = prefix;
+
+        let now = Self::now_str();
+        let token = random_hex(24);
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut stmt =
+                tx.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")?;
+            for (k, v) in settings.to_map() {
+                stmt.execute(params![k, v])?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO users (username, display_name, password_hash, role, active, created_at)
+             VALUES (?1, ?2, ?3, 'admin', 1, ?4)",
+            params![username, display_name, hash_password(&req.admin_password), now],
+        )?;
+        let user_id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO sessions (token, user_id, created_at) VALUES (?1, ?2, ?3)",
+            params![token, user_id, now],
+        )?;
+        tx.commit()?;
+        self.persist(&conn)?;
+
+        Ok(LoginResponse {
+            token,
+            user: User {
+                id: user_id,
+                username,
+                display_name,
+                role: UserRole::Admin,
+                active: true,
+                created_at: now,
+            },
+            settings,
+        })
+    }
+
+    /// Serialize the in-memory SQLite database and atomically persist it encrypted with AES-256-GCM.
+    fn persist(&self, conn: &Connection) -> PosResult<()> {
+        let Some(ref key) = self.enc_key else {
+            return Ok(());
+        };
+        let data = conn.serialize(DatabaseName::Main)?;
+        let encrypted = crypto::encrypt_bytes(key, &data)?;
+        crypto::atomic_write(Path::new(&self.db_path), &encrypted)?;
+        Ok(())
+    }
+
+    pub fn db_path(&self) -> &str {
+        &self.db_path
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn now_str() -> String {
+        Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    }
+
+    fn today_str() -> String {
+        Local::now().format("%Y-%m-%d").to_string()
+    }
+
+    fn require_user(conn: &Connection, token: &str) -> PosResult<User> {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return Err(PosError::Unauthorized);
+        }
+        conn.query_row(
+            "SELECT u.id, u.username, u.display_name, u.role, u.active, u.created_at
+             FROM sessions s
+             JOIN users u ON u.id = s.user_id
+             WHERE s.token = ?1 AND u.active = 1",
+            params![trimmed],
+            |r| {
+                Ok(User {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    display_name: r.get(2)?,
+                    role: UserRole::from_db(&r.get::<_, String>(3)?),
+                    active: r.get::<_, i64>(4)? != 0,
+                    created_at: r.get(5)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or(PosError::Unauthorized)
+    }
+
+    fn require_admin(conn: &Connection, token: &str) -> PosResult<User> {
+        let user = Self::require_user(conn, token)?;
+        if user.role != UserRole::Admin {
+            return Err(PosError::Forbidden(
+                "Administrator access required".to_string(),
+            ));
+        }
+        Ok(user)
+    }
+
+    fn load_settings(conn: &Connection) -> PosResult<StoreSettings> {
+        let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (k, v) = row?;
+            map.insert(k, v);
+        }
+        Ok(StoreSettings::from_map(&map))
+    }
+
+    // -------------------------------------------------------------------------
+    // Authentication & Users
+    // -------------------------------------------------------------------------
+
+    pub fn login(&self, username: &str, password: &str) -> PosResult<LoginResponse> {
+        let conn = self.lock();
+        let row: Option<(i64, String, String, String, String, i64, String)> = conn
+            .query_row(
+                "SELECT id, username, display_name, password_hash, role, active, created_at
+                 FROM users WHERE username = ?1",
+                params![username.trim()],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let Some((id, uname, display_name, pw_hash, role, active, created_at)) = row else {
+            return Err(PosError::Validation(
+                "Invalid username or password".to_string(),
+            ));
+        };
+        if active == 0 {
+            return Err(PosError::Forbidden(
+                "This user account is disabled".to_string(),
+            ));
+        }
+        if !verify_password(password, &pw_hash) {
+            return Err(PosError::Validation(
+                "Invalid username or password".to_string(),
+            ));
+        }
+
+        let token = random_hex(24);
+        let now = Self::now_str();
+        conn.execute(
+            "INSERT INTO sessions (token, user_id, created_at) VALUES (?1, ?2, ?3)",
+            params![token, id, now],
+        )?;
+        self.persist(&conn)?;
+        let settings = Self::load_settings(&conn)?;
+        Ok(LoginResponse {
+            token,
+            user: User {
+                id,
+                username: uname,
+                display_name,
+                role: UserRole::from_db(&role),
+                active: true,
+                created_at,
+            },
+            settings,
+        })
+    }
+
+    pub fn logout(&self, token: &str) -> PosResult<()> {
+        let conn = self.lock();
+        conn.execute("DELETE FROM sessions WHERE token = ?1", params![token.trim()])?;
+        self.persist(&conn)?;
+        Ok(())
+    }
+
+    pub fn get_session(&self, token: &str) -> PosResult<(User, StoreSettings)> {
+        let conn = self.lock();
+        let user = Self::require_user(&conn, token)?;
+        let settings = Self::load_settings(&conn)?;
+        Ok((user, settings))
+    }
+
+    pub fn list_users(&self, token: &str) -> PosResult<Vec<User>> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, username, display_name, role, active, created_at FROM users ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(User {
+                id: r.get(0)?,
+                username: r.get(1)?,
+                display_name: r.get(2)?,
+                role: UserRole::from_db(&r.get::<_, String>(3)?),
+                active: r.get::<_, i64>(4)? != 0,
+                created_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn create_user(&self, token: &str, req: CreateUserRequest) -> PosResult<User> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let username = req.username.trim().to_string();
+        let display_name = req.display_name.trim().to_string();
+        if username.len() < 3 {
+            return Err(PosError::Validation(
+                "Username must be at least 3 characters".into(),
+            ));
+        }
+        if req.password.len() < 6 {
+            return Err(PosError::Validation(
+                "Password must be at least 6 characters".into(),
+            ));
+        }
+        if display_name.is_empty() {
+            return Err(PosError::Validation("Display name is required".into()));
+        }
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE username = ?1",
+            params![username],
+            |r| r.get(0),
+        )?;
+        if exists > 0 {
+            return Err(PosError::Conflict("Username already exists".into()));
+        }
+        let now = Self::now_str();
+        conn.execute(
+            "INSERT INTO users (username, display_name, password_hash, role, active, created_at)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+            params![
+                username,
+                display_name,
+                hash_password(&req.password),
+                req.role.as_str(),
+                now
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        self.persist(&conn)?;
+        Ok(User {
+            id,
+            username,
+            display_name,
+            role: req.role,
+            active: true,
+            created_at: now,
+        })
+    }
+
+    pub fn update_user(&self, token: &str, req: UpdateUserRequest) -> PosResult<User> {
+        let conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        if req.id == admin.id && !req.active {
+            return Err(PosError::Validation(
+                "You cannot disable your own active account".into(),
+            ));
+        }
+        if req.id == admin.id && req.role != UserRole::Admin {
+            return Err(PosError::Validation(
+                "You cannot remove admin role from yourself".into(),
+            ));
+        }
+        let display_name = req.display_name.trim().to_string();
+        if display_name.is_empty() {
+            return Err(PosError::Validation("Display name is required".into()));
+        }
+        let affected = conn.execute(
+            "UPDATE users SET display_name = ?1, role = ?2, active = ?3 WHERE id = ?4",
+            params![
+                display_name,
+                req.role.as_str(),
+                if req.active { 1 } else { 0 },
+                req.id
+            ],
+        )?;
+        if affected == 0 {
+            return Err(PosError::NotFound("User not found".into()));
+        }
+        if let Some(new_pw) = req.new_password {
+            let trimmed = new_pw.trim();
+            if !trimmed.is_empty() {
+                if trimmed.len() < 6 {
+                    return Err(PosError::Validation(
+                        "New password must be at least 6 characters".into(),
+                    ));
+                }
+                conn.execute(
+                    "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+                    params![hash_password(trimmed), req.id],
+                )?;
+            }
+        }
+        if !req.active {
+            conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![req.id])?;
+        }
+        self.persist(&conn)?;
+        conn.query_row(
+            "SELECT id, username, display_name, role, active, created_at FROM users WHERE id = ?1",
+            params![req.id],
+            |r| {
+                Ok(User {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    display_name: r.get(2)?,
+                    role: UserRole::from_db(&r.get::<_, String>(3)?),
+                    active: r.get::<_, i64>(4)? != 0,
+                    created_at: r.get(5)?,
+                })
+            },
+        )
+        .map_err(Into::into)
+    }
+
+    // -------------------------------------------------------------------------
+    // Settings
+    // -------------------------------------------------------------------------
+
+    pub fn get_settings(&self, token: &str) -> PosResult<StoreSettings> {
+        let conn = self.lock();
+        let _user = Self::require_user(&conn, token)?;
+        Self::load_settings(&conn)
+    }
+
+    pub fn update_settings(&self, token: &str, mut settings: StoreSettings) -> PosResult<StoreSettings> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        if settings.store_name.trim().is_empty() {
+            return Err(PosError::Validation("Store name is required".into()));
+        }
+        settings.gstin = Self::validate_gstin(&settings.gstin)?;
+        settings.state_code = Self::validate_state_code(&settings.state_code)?;
+        settings.store_name = settings.store_name.trim().to_string();
+        settings.invoice_prefix = if settings.invoice_prefix.trim().is_empty() {
+            "INV".to_string()
+        } else {
+            settings.invoice_prefix.trim().to_uppercase()
+        };
+        let mut stmt = conn.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")?;
+        for (k, v) in settings.to_map() {
+            stmt.execute(params![k, v])?;
+        }
+        drop(stmt);
+        self.persist(&conn)?;
+        Self::load_settings(&conn)
+    }
+
+    // -------------------------------------------------------------------------
+    // Products & Inventory
+    // -------------------------------------------------------------------------
+
+    fn row_to_product(r: &rusqlite::Row<'_>) -> rusqlite::Result<Product> {
+        Ok(Product {
+            id: r.get(0)?,
+            sku: r.get(1)?,
+            barcode: r.get(2)?,
+            name: r.get(3)?,
+            category: r.get(4)?,
+            hsn_code: r.get(5)?,
+            unit: r.get(6)?,
+            price_paise: r.get(7)?,
+            cost_paise: r.get(8)?,
+            gst_rate_bps: r.get(9)?,
+            stock_qty: r.get(10)?,
+            low_stock_threshold: r.get(11)?,
+            active: r.get::<_, i64>(12)? != 0,
+            updated_at: r.get(13)?,
+        })
+    }
+
+    pub fn list_products(
+        &self,
+        token: &str,
+        search: Option<&str>,
+        category: Option<&str>,
+        low_stock_only: bool,
+        include_inactive: bool,
+    ) -> PosResult<Vec<Product>> {
+        let conn = self.lock();
+        let _user = Self::require_user(&conn, token)?;
+
+        let mut sql = String::from(
+            "SELECT id, sku, barcode, name, category, hsn_code, unit, price_paise, cost_paise,
+                    gst_rate_bps, stock_qty, low_stock_threshold, active, updated_at
+             FROM products WHERE 1=1",
+        );
+        let mut args: Vec<String> = Vec::new();
+        if !include_inactive {
+            sql.push_str(" AND active = 1");
+        }
+        if low_stock_only {
+            sql.push_str(" AND stock_qty <= low_stock_threshold");
+        }
+        if let Some(cat) = category {
+            let c = cat.trim();
+            if !c.is_empty() && !c.eq_ignore_ascii_case("all") {
+                sql.push_str(" AND category = ?");
+                args.push(c.to_string());
+            }
+        }
+        if let Some(q) = search {
+            let qt = q.trim();
+            if !qt.is_empty() {
+                sql.push_str(
+                    " AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR hsn_code LIKE ? OR category LIKE ?)",
+                );
+                let pat = format!("%{}%", qt);
+                for _ in 0..5 {
+                    args.push(pat.clone());
+                }
+            }
+        }
+        sql.push_str(" ORDER BY name ASC");
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), Self::row_to_product)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_categories(&self, token: &str) -> PosResult<Vec<String>> {
+        let conn = self.lock();
+        let _user = Self::require_user(&conn, token)?;
+        let mut stmt = conn.prepare(
+            "SELECT name FROM categories
+             UNION
+             SELECT DISTINCT TRIM(category) FROM products WHERE active = 1 AND TRIM(category) != ''
+             ORDER BY 1 COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_category_records(&self, token: &str) -> PosResult<Vec<CategoryRecord>> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let mut stmt = conn.prepare(
+            "SELECT c.id, c.name,
+                    (SELECT COUNT(*) FROM products p WHERE p.category = c.name COLLATE NOCASE) AS product_count,
+                    c.created_at
+             FROM categories c
+             ORDER BY c.name COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(CategoryRecord {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                product_count: r.get(2)?,
+                created_at: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn upsert_category(
+        &self,
+        token: &str,
+        req: UpsertCategoryRequest,
+    ) -> PosResult<CategoryRecord> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            return Err(PosError::Validation("Category name is required".into()));
+        }
+        let now = Self::now_str();
+        let tx = conn.unchecked_transaction()?;
+        let id = if let Some(cid) = req.id {
+            let old_name: String = tx
+                .query_row(
+                    "SELECT name FROM categories WHERE id = ?1",
+                    params![cid],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| PosError::NotFound("Category not found".into()))?;
+            let dup: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM categories WHERE name = ?1 COLLATE NOCASE AND id != ?2",
+                params![name, cid],
+                |r| r.get(0),
+            )?;
+            if dup > 0 {
+                return Err(PosError::Conflict(format!(
+                    "Category '{}' already exists",
+                    name
+                )));
+            }
+            tx.execute(
+                "UPDATE categories SET name = ?1 WHERE id = ?2",
+                params![name, cid],
+            )?;
+            tx.execute(
+                "UPDATE products SET category = ?1, updated_at = ?2 WHERE category = ?3 COLLATE NOCASE",
+                params![name, now, old_name],
+            )?;
+            cid
+        } else {
+            let dup: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM categories WHERE name = ?1 COLLATE NOCASE",
+                params![name],
+                |r| r.get(0),
+            )?;
+            if dup > 0 {
+                return Err(PosError::Conflict(format!(
+                    "Category '{}' already exists",
+                    name
+                )));
+            }
+            tx.execute(
+                "INSERT INTO categories (name, created_at) VALUES (?1, ?2)",
+                params![name, now],
+            )?;
+            tx.last_insert_rowid()
+        };
+        tx.commit()?;
+        self.persist(&conn)?;
+        conn.query_row(
+            "SELECT c.id, c.name,
+                    (SELECT COUNT(*) FROM products p WHERE p.category = c.name COLLATE NOCASE) AS product_count,
+                    c.created_at
+             FROM categories c WHERE c.id = ?1",
+            params![id],
+            |r| {
+                Ok(CategoryRecord {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    product_count: r.get(2)?,
+                    created_at: r.get(3)?,
+                })
+            },
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn delete_category(&self, token: &str, category_id: i64) -> PosResult<()> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let (name, count): (String, i64) = conn
+            .query_row(
+                "SELECT c.name,
+                        (SELECT COUNT(*) FROM products p WHERE p.category = c.name COLLATE NOCASE)
+                 FROM categories c WHERE c.id = ?1",
+                params![category_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Category not found".into()))?;
+        if count > 0 {
+            return Err(PosError::Conflict(format!(
+                "Cannot delete '{}' because {} product(s) use it. Rename or reassign them first.",
+                name, count
+            )));
+        }
+        conn.execute("DELETE FROM categories WHERE id = ?1", params![category_id])?;
+        self.persist(&conn)?;
+        Ok(())
+    }
+
+    pub fn upsert_product(&self, token: &str, req: UpsertProductRequest) -> PosResult<Product> {
+        let conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+
+        let sku = req.sku.trim().to_string();
+        let name = req.name.trim().to_string();
+        if sku.is_empty() || name.is_empty() {
+            return Err(PosError::Validation("SKU and product name are required".into()));
+        }
+        if req.price_paise < 0 {
+            return Err(PosError::Validation("Price cannot be negative".into()));
+        }
+        if req.cost_paise < 0 {
+            return Err(PosError::Validation("Cost price cannot be negative".into()));
+        }
+        if !req.stock_qty.is_finite() || !req.low_stock_threshold.is_finite() {
+            return Err(PosError::Validation(
+                "Stock quantity and threshold must be valid numbers".into(),
+            ));
+        }
+        let category = if req.category.trim().is_empty() {
+            "General".to_string()
+        } else {
+            req.category.trim().to_string()
+        };
+        let unit = if req.unit.trim().is_empty() {
+            "pcs".to_string()
+        } else {
+            req.unit.trim().to_string()
+        };
+        let now = Self::now_str();
+
+        conn.execute(
+            "INSERT OR IGNORE INTO categories (name, created_at) VALUES (?1, ?2)",
+            params![category, now],
+        )?;
+
+        let id = if let Some(existing_id) = req.id {
+            let prev_stock: f64 = conn
+                .query_row(
+                    "SELECT stock_qty FROM products WHERE id = ?1",
+                    params![existing_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| PosError::NotFound("Product not found".into()))?;
+            let dup: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM products WHERE sku = ?1 AND id != ?2",
+                params![sku, existing_id],
+                |r| r.get(0),
+            )?;
+            if dup > 0 {
+                return Err(PosError::Conflict(format!("SKU '{}' already exists", sku)));
+            }
+
+            conn.execute(
+                "UPDATE products
+                 SET sku = ?1, barcode = ?2, name = ?3, category = ?4, hsn_code = ?5,
+                     unit = ?6, price_paise = ?7, cost_paise = ?8, gst_rate_bps = ?9,
+                     stock_qty = ?10, low_stock_threshold = ?11, active = ?12, updated_at = ?13
+                 WHERE id = ?14",
+                params![
+                    sku,
+                    req.barcode.trim(),
+                    name,
+                    category,
+                    req.hsn_code.trim(),
+                    unit,
+                    req.price_paise,
+                    req.cost_paise.max(0),
+                    req.gst_rate_bps.clamp(0, 2800),
+                    req.stock_qty,
+                    req.low_stock_threshold.max(0.0),
+                    if req.active { 1 } else { 0 },
+                    now,
+                    existing_id
+                ],
+            )?;
+            let delta = req.stock_qty - prev_stock;
+            if delta.abs() > 1e-6 {
+                conn.execute(
+                    "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+                     VALUES (?1, ?2, 'Product Edit', '', ?3, ?4)",
+                    params![existing_id, delta, admin.display_name, now],
+                )?;
+            }
+            existing_id
+        } else {
+            let dup: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM products WHERE sku = ?1",
+                params![sku],
+                |r| r.get(0),
+            )?;
+            if dup > 0 {
+                return Err(PosError::Conflict(format!("SKU '{}' already exists", sku)));
+            }
+            conn.execute(
+                "INSERT INTO products (sku, barcode, name, category, hsn_code, unit, price_paise, cost_paise,
+                                       gst_rate_bps, stock_qty, low_stock_threshold, active, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    sku,
+                    req.barcode.trim(),
+                    name,
+                    category,
+                    req.hsn_code.trim(),
+                    unit,
+                    req.price_paise,
+                    req.cost_paise.max(0),
+                    req.gst_rate_bps.clamp(0, 2800),
+                    req.stock_qty,
+                    req.low_stock_threshold.max(0.0),
+                    if req.active { 1 } else { 0 },
+                    now
+                ],
+            )?;
+            let new_id = conn.last_insert_rowid();
+            if req.stock_qty.abs() > 1e-6 {
+                conn.execute(
+                    "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+                     VALUES (?1, ?2, 'Opening Stock', '', ?3, ?4)",
+                    params![new_id, req.stock_qty, admin.display_name, now],
+                )?;
+            }
+            new_id
+        };
+
+        self.persist(&conn)?;
+        conn.query_row(
+            "SELECT id, sku, barcode, name, category, hsn_code, unit, price_paise, cost_paise,
+                    gst_rate_bps, stock_qty, low_stock_threshold, active, updated_at
+             FROM products WHERE id = ?1",
+            params![id],
+            Self::row_to_product,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn delete_product(&self, token: &str, product_id: i64) -> PosResult<()> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let affected = conn.execute(
+            "UPDATE products SET active = 0, updated_at = ?1 WHERE id = ?2",
+            params![Self::now_str(), product_id],
+        )?;
+        if affected == 0 {
+            return Err(PosError::NotFound("Product not found".into()));
+        }
+        self.persist(&conn)?;
+        Ok(())
+    }
+
+    pub fn adjust_stock(&self, token: &str, req: StockAdjustmentRequest) -> PosResult<Product> {
+        let conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        let settings = Self::load_settings(&conn)?;
+        if !req.delta_qty.is_finite() || req.delta_qty.abs() < 1e-6 {
+            return Err(PosError::Validation("Quantity adjustment cannot be zero".into()));
+        }
+        let (pname, cur_stock): (String, f64) = conn
+            .query_row(
+                "SELECT name, stock_qty FROM products WHERE id = ?1",
+                params![req.product_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Product not found".into()))?;
+        let new_stock = ((cur_stock + req.delta_qty) * 1000.0).round() / 1000.0;
+        if !settings.allow_negative_stock && new_stock < -1e-6 {
+            return Err(PosError::Validation(format!(
+                "Stock for '{}' cannot go below zero (current: {}, change: {})",
+                pname, cur_stock, req.delta_qty
+            )));
+        }
+        let reason = if req.reason.trim().is_empty() {
+            "Manual Adjustment"
+        } else {
+            req.reason.trim()
+        };
+        let now = Self::now_str();
+        let affected = conn.execute(
+            "UPDATE products SET stock_qty = ROUND(stock_qty + ?1, 3), updated_at = ?2 WHERE id = ?3",
+            params![req.delta_qty, now, req.product_id],
+        )?;
+        if affected == 0 {
+            return Err(PosError::NotFound("Product not found".into()));
+        }
+        conn.execute(
+            "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                req.product_id,
+                req.delta_qty,
+                reason,
+                req.ref_no.trim(),
+                admin.display_name,
+                now
+            ],
+        )?;
+        self.persist(&conn)?;
+        conn.query_row(
+            "SELECT id, sku, barcode, name, category, hsn_code, unit, price_paise, cost_paise,
+                    gst_rate_bps, stock_qty, low_stock_threshold, active, updated_at
+             FROM products WHERE id = ?1",
+            params![req.product_id],
+            Self::row_to_product,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn list_stock_movements(&self, token: &str, limit: i64) -> PosResult<Vec<StockMovement>> {
+        let conn = self.lock();
+        let _user = Self::require_user(&conn, token)?;
+        let mut stmt = conn.prepare(
+            "SELECT m.id, m.product_id, p.name, p.sku, m.delta_qty, m.reason, m.ref_no, m.user_name, m.created_at
+             FROM stock_movements m
+             JOIN products p ON p.id = m.product_id
+             ORDER BY m.id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.clamp(1, 500)], |r| {
+            Ok(StockMovement {
+                id: r.get(0)?,
+                product_id: r.get(1)?,
+                product_name: r.get(2)?,
+                sku: r.get(3)?,
+                delta_qty: r.get(4)?,
+                reason: r.get(5)?,
+                ref_no: r.get(6)?,
+                user_name: r.get(7)?,
+                created_at: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn export_products_csv(&self, token: &str) -> PosResult<String> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let mut stmt = conn.prepare(
+            "SELECT sku, barcode, name, category, hsn_code, unit, price_paise, cost_paise,
+                    gst_rate_bps, stock_qty, low_stock_threshold, active
+             FROM products ORDER BY sku ASC",
+        )?;
+        let mut wtr = csv::Writer::from_writer(Vec::new());
+        wtr.write_record([
+            "sku",
+            "barcode",
+            "name",
+            "category",
+            "hsn_code",
+            "unit",
+            "price_inr",
+            "cost_inr",
+            "gst_percent",
+            "stock_qty",
+            "low_stock_threshold",
+            "active",
+        ])?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i32>(8)?,
+                r.get::<_, f64>(9)?,
+                r.get::<_, f64>(10)?,
+                r.get::<_, i64>(11)?,
+            ))
+        })?;
+        for row in rows {
+            let (sku, bc, name, cat, hsn, unit, price, cost, gst, stock, thresh, active) = row?;
+            wtr.write_record([
+                sku,
+                bc,
+                name,
+                cat,
+                hsn,
+                unit,
+                format!("{:.2}", price as f64 / 100.0),
+                format!("{:.2}", cost as f64 / 100.0),
+                format!("{:.2}", gst as f64 / 100.0),
+                format!("{}", stock),
+                format!("{}", thresh),
+                if active != 0 { "1" } else { "0" }.to_string(),
+            ])?;
+        }
+        let bytes = wtr.into_inner().map_err(|e| PosError::Validation(e.to_string()))?;
+        String::from_utf8(bytes).map_err(|e| PosError::Validation(e.to_string()))
+    }
+
+    pub fn import_products_csv(&self, token: &str, csv_text: &str) -> PosResult<CsvImportResult> {
+        let conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        let mut rdr = csv::ReaderBuilder::new()
+            .trim(csv::Trim::All)
+            .flexible(true)
+            .from_reader(csv_text.as_bytes());
+        let headers = rdr
+            .headers()?
+            .iter()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        let idx = |name: &str| headers.iter().position(|h| h == name);
+
+        let Some(sku_i) = idx("sku") else {
+            return Err(PosError::Validation("CSV must contain a 'sku' column".into()));
+        };
+        let Some(name_i) = idx("name") else {
+            return Err(PosError::Validation("CSV must contain a 'name' column".into()));
+        };
+        let Some(price_i) = idx("price_inr").or_else(|| idx("price")) else {
+            return Err(PosError::Validation(
+                "CSV must contain a 'price_inr' or 'price' column".into(),
+            ));
+        };
+
+        let bc_i = idx("barcode");
+        let cat_i = idx("category");
+        let hsn_i = idx("hsn_code").or_else(|| idx("hsn"));
+        let unit_i = idx("unit");
+        let cost_i = idx("cost_inr").or_else(|| idx("cost"));
+        let gst_i = idx("gst_percent").or_else(|| idx("gst"));
+        let stock_i = idx("stock_qty").or_else(|| idx("stock"));
+        let thresh_i = idx("low_stock_threshold");
+        let active_i = idx("active");
+
+        let now = Self::now_str();
+        let mut result = CsvImportResult {
+            inserted: 0,
+            updated: 0,
+            skipped: 0,
+            errors: Vec::new(),
+        };
+
+        let tx = conn.unchecked_transaction()?;
+        for (row_num, rec_res) in rdr.records().enumerate() {
+            let line = row_num + 2;
+            let rec = match rec_res {
+                Ok(r) => r,
+                Err(e) => {
+                    result.skipped += 1;
+                    result.errors.push(format!("Row {}: {}", line, e));
+                    continue;
+                }
+            };
+            let field = |opt: Option<usize>| opt.and_then(|i| rec.get(i)).unwrap_or("").trim();
+            let sku = field(Some(sku_i));
+            let name = field(Some(name_i));
+            if sku.is_empty() || name.is_empty() {
+                result.skipped += 1;
+                result.errors.push(format!("Row {}: SKU or name is empty", line));
+                continue;
+            }
+            let price_inr: f64 = match field(Some(price_i)).parse() {
+                Ok(v) if v >= 0.0 => v,
+                _ => {
+                    result.skipped += 1;
+                    result.errors.push(format!("Row {}: invalid price", line));
+                    continue;
+                }
+            };
+            let price_paise = (price_inr * 100.0).round() as i64;
+            let cost_paise = field(cost_i)
+                .parse::<f64>()
+                .map(|v| (v.max(0.0) * 100.0).round() as i64)
+                .unwrap_or(0);
+            let gst_bps = field(gst_i)
+                .parse::<f64>()
+                .map(|v| (v.clamp(0.0, 28.0) * 100.0).round() as i32)
+                .unwrap_or(0);
+            let stock_qty = field(stock_i).parse::<f64>().unwrap_or(0.0);
+            let thresh = field(thresh_i).parse::<f64>().unwrap_or(5.0).max(0.0);
+            let active = match field(active_i) {
+                "0" | "false" | "FALSE" | "no" => 0,
+                _ => 1,
+            };
+            let category = if field(cat_i).is_empty() {
+                "General"
+            } else {
+                field(cat_i)
+            };
+            tx.execute(
+                "INSERT OR IGNORE INTO categories (name, created_at) VALUES (?1, ?2)",
+                params![category, now],
+            )?;
+            let unit = if field(unit_i).is_empty() {
+                "pcs"
+            } else {
+                field(unit_i)
+            };
+
+            let existing_id: Option<i64> = tx
+                .query_row("SELECT id FROM products WHERE sku = ?1", params![sku], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if let Some(pid) = existing_id {
+                tx.execute(
+                    "UPDATE products SET barcode=?1, name=?2, category=?3, hsn_code=?4, unit=?5,
+                                         price_paise=?6, cost_paise=?7, gst_rate_bps=?8, stock_qty=?9,
+                                         low_stock_threshold=?10, active=?11, updated_at=?12
+                     WHERE id=?13",
+                    params![
+                        field(bc_i),
+                        name,
+                        category,
+                        field(hsn_i),
+                        unit,
+                        price_paise,
+                        cost_paise,
+                        gst_bps,
+                        stock_qty,
+                        thresh,
+                        active,
+                        now,
+                        pid
+                    ],
+                )?;
+                tx.execute(
+                    "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+                     VALUES (?1, 0, 'CSV Import Update', '', ?2, ?3)",
+                    params![pid, admin.display_name, now],
+                )?;
+                result.updated += 1;
+            } else {
+                tx.execute(
+                    "INSERT INTO products (sku, barcode, name, category, hsn_code, unit, price_paise, cost_paise,
+                                           gst_rate_bps, stock_qty, low_stock_threshold, active, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        sku,
+                        field(bc_i),
+                        name,
+                        category,
+                        field(hsn_i),
+                        unit,
+                        price_paise,
+                        cost_paise,
+                        gst_bps,
+                        stock_qty,
+                        thresh,
+                        active,
+                        now
+                    ],
+                )?;
+                let pid = tx.last_insert_rowid();
+                if stock_qty.abs() > 1e-6 {
+                    tx.execute(
+                        "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+                         VALUES (?1, ?2, 'CSV Import', '', ?3, ?4)",
+                        params![pid, stock_qty, admin.display_name, now],
+                    )?;
+                }
+                result.inserted += 1;
+            }
+        }
+        tx.commit()?;
+        self.persist(&conn)?;
+        Ok(result)
+    }
+
+    // -------------------------------------------------------------------------
+    // Customers
+    // -------------------------------------------------------------------------
+
+    pub fn list_customers(&self, token: &str, search: Option<&str>) -> PosResult<Vec<Customer>> {
+        let conn = self.lock();
+        let _user = Self::require_user(&conn, token)?;
+        let (sql, args) = if let Some(q) = search.filter(|s| !s.trim().is_empty()) {
+            let pat = format!("%{}%", q.trim());
+            (
+                "SELECT id, name, phone, email, gstin, state_code, address, loyalty_points, total_spent_paise, created_at
+                 FROM customers
+                 WHERE name LIKE ?1 OR phone LIKE ?1 OR gstin LIKE ?1 OR email LIKE ?1
+                 ORDER BY name ASC",
+                vec![pat],
+            )
+        } else {
+            (
+                "SELECT id, name, phone, email, gstin, state_code, address, loyalty_points, total_spent_paise, created_at
+                 FROM customers ORDER BY name ASC",
+                vec![],
+            )
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok(Customer {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                phone: r.get(2)?,
+                email: r.get(3)?,
+                gstin: r.get(4)?,
+                state_code: r.get(5)?,
+                address: r.get(6)?,
+                loyalty_points: r.get(7)?,
+                total_spent_paise: r.get(8)?,
+                created_at: r.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn upsert_customer(&self, token: &str, req: UpsertCustomerRequest) -> PosResult<Customer> {
+        let conn = self.lock();
+        let _user = Self::require_user(&conn, token)?;
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            return Err(PosError::Validation("Customer name is required".into()));
+        }
+        let gstin = Self::validate_gstin(&req.gstin)?;
+        let state_code = Self::validate_state_code(&req.state_code)?;
+        let now = Self::now_str();
+        let id = if let Some(cid) = req.id {
+            let affected = conn.execute(
+                "UPDATE customers SET name=?1, phone=?2, email=?3, gstin=?4, state_code=?5, address=?6 WHERE id=?7",
+                params![
+                    name,
+                    req.phone.trim(),
+                    req.email.trim(),
+                    gstin,
+                    state_code,
+                    req.address.trim(),
+                    cid
+                ],
+            )?;
+            if affected == 0 {
+                return Err(PosError::NotFound("Customer not found".into()));
+            }
+            cid
+        } else {
+            conn.execute(
+                "INSERT INTO customers (name, phone, email, gstin, state_code, address, loyalty_points, total_spent_paise, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?7)",
+                params![
+                    name,
+                    req.phone.trim(),
+                    req.email.trim(),
+                    gstin,
+                    state_code,
+                    req.address.trim(),
+                    now
+                ],
+            )?;
+            conn.last_insert_rowid()
+        };
+        self.persist(&conn)?;
+        conn.query_row(
+            "SELECT id, name, phone, email, gstin, state_code, address, loyalty_points, total_spent_paise, created_at
+             FROM customers WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(Customer {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    phone: r.get(2)?,
+                    email: r.get(3)?,
+                    gstin: r.get(4)?,
+                    state_code: r.get(5)?,
+                    address: r.get(6)?,
+                    loyalty_points: r.get(7)?,
+                    total_spent_paise: r.get(8)?,
+                    created_at: r.get(9)?,
+                })
+            },
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn delete_customer(&self, token: &str, customer_id: i64) -> PosResult<()> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let affected = conn.execute("DELETE FROM customers WHERE id = ?1", params![customer_id])?;
+        if affected == 0 {
+            return Err(PosError::NotFound("Customer not found".into()));
+        }
+        self.persist(&conn)?;
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Quoting, Checkout, Sales & Refunds
+    // -------------------------------------------------------------------------
+
+    fn build_quote_internal(
+        conn: &Connection,
+        items: &[CartLineInput],
+        supply_type: &SupplyType,
+        discount_type: &DiscountType,
+        discount_value: f64,
+        tax_inclusive_override: Option<bool>,
+    ) -> PosResult<(SaleQuote, Vec<Product>)> {
+        let settings = Self::load_settings(conn)?;
+        let tax_inclusive = tax_inclusive_override.unwrap_or(settings.tax_inclusive);
+        let mut products = Vec::with_capacity(items.len());
+        for item in items {
+            let p = conn
+                .query_row(
+                    "SELECT id, sku, barcode, name, category, hsn_code, unit, price_paise, cost_paise,
+                            gst_rate_bps, stock_qty, low_stock_threshold, active, updated_at
+                     FROM products WHERE id = ?1 AND active = 1",
+                    params![item.product_id],
+                    Self::row_to_product,
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    PosError::NotFound(format!("Product ID {} not found", item.product_id))
+                })?;
+            products.push(p);
+        }
+        let pricing_lines: Vec<PricingLine<'_>> = items
+            .iter()
+            .zip(products.iter())
+            .map(|(inp, prod)| PricingLine {
+                product: prod,
+                qty: inp.qty,
+                unit_price_paise: inp.unit_price_paise.unwrap_or(prod.price_paise),
+                line_discount_paise: inp.line_discount_paise,
+            })
+            .collect();
+        let quote = compute_quote(
+            &pricing_lines,
+            supply_type,
+            discount_type,
+            discount_value,
+            tax_inclusive,
+            settings.round_off,
+        )?;
+        Ok((quote, products))
+    }
+
+    pub fn quote_sale(&self, token: &str, req: QuoteRequest) -> PosResult<SaleQuote> {
+        let conn = self.lock();
+        let _user = Self::require_user(&conn, token)?;
+        let (quote, _) = Self::build_quote_internal(
+            &conn,
+            &req.items,
+            &req.supply_type,
+            &req.discount_type,
+            req.discount_value,
+            req.tax_inclusive,
+        )?;
+        Ok(quote)
+    }
+
+    fn ensure_price_override_allowed(
+        user: &User,
+        items: &[CartLineInput],
+        products: &[Product],
+    ) -> PosResult<()> {
+        if user.role == UserRole::Admin {
+            return Ok(());
+        }
+        for (inp, prod) in items.iter().zip(products.iter()) {
+            if let Some(override_p) = inp.unit_price_paise {
+                if override_p != prod.price_paise {
+                    return Err(PosError::Forbidden(format!(
+                        "Only administrators can override the price of '{}'",
+                        prod.name
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_stock_available(
+        settings: &StoreSettings,
+        items: &[CartLineInput],
+        products: &[Product],
+        credited_back: &HashMap<i64, f64>,
+    ) -> PosResult<()> {
+        if settings.allow_negative_stock {
+            return Ok(());
+        }
+        let mut needed: HashMap<i64, f64> = HashMap::new();
+        let mut by_id: HashMap<i64, &Product> = HashMap::new();
+        for (inp, prod) in items.iter().zip(products.iter()) {
+            *needed.entry(prod.id).or_insert(0.0) += inp.qty;
+            by_id.insert(prod.id, prod);
+        }
+        for (pid, req_qty) in needed {
+            let prod = by_id[&pid];
+            let avail = prod.stock_qty + credited_back.get(&pid).copied().unwrap_or(0.0);
+            if req_qty > avail + 1e-6 {
+                return Err(PosError::Validation(format!(
+                    "Insufficient stock for '{}' (available: {}, requested: {})",
+                    prod.name,
+                    ((avail * 1000.0).round() / 1000.0),
+                    ((req_qty * 1000.0).round() / 1000.0)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn next_invoice_no(conn: &Connection, prefix: &str) -> PosResult<String> {
+        let year = Local::now().format("%Y").to_string();
+        let clean_prefix = if prefix.trim().is_empty() {
+            "INV"
+        } else {
+            prefix.trim()
+        };
+        let stem = format!("{}-{}-", clean_prefix, year);
+        let pattern = format!("{}%", stem);
+        let start_idx = stem.len() as i64 + 1;
+        let last_seq: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(CAST(SUBSTR(invoice_no, ?1) AS INTEGER)), 0)
+             FROM sales WHERE invoice_no LIKE ?2",
+            params![start_idx, pattern],
+            |r| r.get(0),
+        )?;
+        Ok(format!("{}{:04}", stem, last_seq + 1))
+    }
+
+    pub fn checkout(&self, token: &str, req: CheckoutRequest) -> PosResult<SaleRecord> {
+        let conn = self.lock();
+        let user = Self::require_user(&conn, token)?;
+        let settings = Self::load_settings(&conn)?;
+
+        let (quote, products) = Self::build_quote_internal(
+            &conn,
+            &req.items,
+            &req.supply_type,
+            &req.discount_type,
+            req.discount_value,
+            req.tax_inclusive,
+        )?;
+        Self::ensure_price_override_allowed(&user, &req.items, &products)?;
+        Self::ensure_stock_available(&settings, &req.items, &products, &HashMap::new())?;
+
+        let total = quote.grand_total_paise;
+        let method = req.payment_method.trim().to_ascii_lowercase();
+        let (cash_p, upi_p, card_p, tendered_p, change_p) = match method.as_str() {
+            "cash" => {
+                let tend = if req.tendered_paise > 0 {
+                    req.tendered_paise
+                } else {
+                    total
+                };
+                if tend < total {
+                    return Err(PosError::Validation(
+                        "Cash tendered is less than grand total".into(),
+                    ));
+                }
+                (total, 0, 0, tend, tend - total)
+            }
+            "upi" => (0, total, 0, total, 0),
+            "card" => (0, 0, total, total, 0),
+            "split" => {
+                let sum = req.cash_paise.max(0) + req.upi_paise.max(0) + req.card_paise.max(0);
+                if sum != total {
+                    return Err(PosError::Validation(format!(
+                        "Split payments ({:.2}) must equal grand total ({:.2})",
+                        sum as f64 / 100.0,
+                        total as f64 / 100.0
+                    )));
+                }
+                (
+                    req.cash_paise.max(0),
+                    req.upi_paise.max(0),
+                    req.card_paise.max(0),
+                    total,
+                    0,
+                )
+            }
+            _ => {
+                return Err(PosError::Validation(
+                    "Invalid payment method (use cash, upi, card, or split)".into(),
+                ));
+            }
+        };
+
+        let (cust_name, cust_phone, cust_gstin) = if let Some(cid) = req.customer_id {
+            conn.query_row(
+                "SELECT name, phone, gstin FROM customers WHERE id = ?1",
+                params![cid],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+            .unwrap_or(("Walk-in Customer".into(), String::new(), String::new()))
+        } else {
+            ("Walk-in Customer".into(), String::new(), String::new())
+        };
+
+        let tx = conn.unchecked_transaction()?;
+        let invoice_no = Self::next_invoice_no(&tx, &settings.invoice_prefix)?;
+        let now = Self::now_str();
+
+        tx.execute(
+            "INSERT INTO sales (
+                invoice_no, customer_id, customer_name, customer_phone, customer_gstin,
+                cashier_id, cashier_name, supply_type, tax_inclusive,
+                subtotal_paise, discount_paise, taxable_paise,
+                cgst_paise, sgst_paise, igst_paise, total_tax_paise,
+                round_off_paise, grand_total_paise,
+                payment_method, cash_paise, upi_paise, card_paise, tendered_paise, change_paise,
+                discount_type, discount_value, notes, status, created_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8, ?9,
+                ?10, ?11, ?12,
+                ?13, ?14, ?15, ?16,
+                ?17, ?18,
+                ?19, ?20, ?21, ?22, ?23, ?24,
+                ?25, ?26, ?27, 'completed', ?28
+            )",
+            params![
+                invoice_no,
+                req.customer_id,
+                cust_name,
+                cust_phone,
+                cust_gstin,
+                user.id,
+                user.display_name,
+                quote.supply_type.as_str(),
+                if quote.tax_inclusive { 1 } else { 0 },
+                quote.subtotal_paise,
+                quote.discount_paise,
+                quote.taxable_paise,
+                quote.cgst_paise,
+                quote.sgst_paise,
+                quote.igst_paise,
+                quote.total_tax_paise,
+                quote.round_off_paise,
+                quote.grand_total_paise,
+                method,
+                cash_p,
+                upi_p,
+                card_p,
+                tendered_p,
+                change_p,
+                req.discount_type.as_str(),
+                req.discount_value,
+                req.notes.trim(),
+                now
+            ],
+        )?;
+        let sale_id = tx.last_insert_rowid();
+
+        for line in &quote.lines {
+            tx.execute(
+                "INSERT INTO sale_items (
+                    sale_id, product_id, sku, name, hsn_code, unit, qty,
+                    unit_price_paise, line_discount_paise, gst_rate_bps,
+                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise
+                ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                params![
+                    sale_id,
+                    line.product_id,
+                    line.sku,
+                    line.name,
+                    line.hsn_code,
+                    line.unit,
+                    line.qty,
+                    line.unit_price_paise,
+                    line.line_discount_paise + line.bill_discount_share_paise,
+                    line.gst_rate_bps,
+                    line.taxable_paise,
+                    line.cgst_paise,
+                    line.sgst_paise,
+                    line.igst_paise,
+                    line.total_paise
+                ],
+            )?;
+            tx.execute(
+                "UPDATE products SET stock_qty = ROUND(stock_qty - ?1, 3), updated_at = ?2 WHERE id = ?3",
+                params![line.qty, now, line.product_id],
+            )?;
+            tx.execute(
+                "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+                 VALUES (?1, ?2, 'Sale', ?3, ?4, ?5)",
+                params![line.product_id, -line.qty, invoice_no, user.display_name, now],
+            )?;
+        }
+
+        if let Some(cid) = req.customer_id {
+            // 1 loyalty point per Rs. 100 spent
+            let pts = (total / 10_000).max(0);
+            tx.execute(
+                "UPDATE customers SET total_spent_paise = total_spent_paise + ?1, loyalty_points = loyalty_points + ?2 WHERE id = ?3",
+                params![total, pts, cid],
+            )?;
+        }
+
+        if let Some(hid) = req.held_bill_id {
+            tx.execute("DELETE FROM held_bills WHERE id = ?1", params![hid])?;
+        }
+
+        tx.commit()?;
+        self.persist(&conn)?;
+        Self::fetch_sale_by_id(&conn, sale_id)
+    }
+
+    fn fetch_sale_by_id(conn: &Connection, sale_id: i64) -> PosResult<SaleRecord> {
+        let mut sale = conn
+            .query_row(
+                "SELECT id, invoice_no, customer_id, customer_name, customer_phone, customer_gstin,
+                        cashier_id, cashier_name, supply_type, tax_inclusive,
+                        subtotal_paise, discount_paise, taxable_paise,
+                        cgst_paise, sgst_paise, igst_paise, total_tax_paise,
+                        round_off_paise, grand_total_paise,
+                        payment_method, cash_paise, upi_paise, card_paise, tendered_paise, change_paise,
+                        discount_type, discount_value, notes, status, created_at
+                 FROM sales WHERE id = ?1",
+                params![sale_id],
+                |r| {
+                    Ok(SaleRecord {
+                        id: r.get(0)?,
+                        invoice_no: r.get(1)?,
+                        customer_id: r.get(2)?,
+                        customer_name: r.get(3)?,
+                        customer_phone: r.get(4)?,
+                        customer_gstin: r.get(5)?,
+                        cashier_id: r.get(6)?,
+                        cashier_name: r.get(7)?,
+                        supply_type: SupplyType::from_db(&r.get::<_, String>(8)?),
+                        tax_inclusive: r.get::<_, i64>(9)? != 0,
+                        subtotal_paise: r.get(10)?,
+                        discount_paise: r.get(11)?,
+                        taxable_paise: r.get(12)?,
+                        cgst_paise: r.get(13)?,
+                        sgst_paise: r.get(14)?,
+                        igst_paise: r.get(15)?,
+                        total_tax_paise: r.get(16)?,
+                        round_off_paise: r.get(17)?,
+                        grand_total_paise: r.get(18)?,
+                        payment_method: r.get(19)?,
+                        cash_paise: r.get(20)?,
+                        upi_paise: r.get(21)?,
+                        card_paise: r.get(22)?,
+                        tendered_paise: r.get(23)?,
+                        change_paise: r.get(24)?,
+                        discount_type: DiscountType::from_db(&r.get::<_, String>(25)?),
+                        discount_value: r.get(26)?,
+                        notes: r.get(27)?,
+                        status: r.get(28)?,
+                        created_at: r.get(29)?,
+                        items: Vec::new(),
+                        hsn_summary: Vec::new(),
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Sale not found".into()))?;
+
+        let mut stmt = conn.prepare(
+            "SELECT id, product_id, sku, name, hsn_code, unit, qty, unit_price_paise,
+                    line_discount_paise, gst_rate_bps, taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise
+             FROM sale_items WHERE sale_id = ?1 ORDER BY id ASC",
+        )?;
+        let items = stmt
+            .query_map(params![sale_id], |r| {
+                Ok(SaleItemRecord {
+                    id: r.get(0)?,
+                    product_id: r.get(1)?,
+                    sku: r.get(2)?,
+                    name: r.get(3)?,
+                    hsn_code: r.get(4)?,
+                    unit: r.get(5)?,
+                    qty: r.get(6)?,
+                    unit_price_paise: r.get(7)?,
+                    line_discount_paise: r.get(8)?,
+                    gst_rate_bps: r.get(9)?,
+                    taxable_paise: r.get(10)?,
+                    cgst_paise: r.get(11)?,
+                    sgst_paise: r.get(12)?,
+                    igst_paise: r.get(13)?,
+                    total_paise: r.get(14)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut hsn_map: BTreeMap<(String, i32), HsnSummaryRow> = BTreeMap::new();
+        for it in &items {
+            let key = (
+                if it.hsn_code.trim().is_empty() {
+                    "N/A".to_string()
+                } else {
+                    it.hsn_code.trim().to_string()
+                },
+                it.gst_rate_bps,
+            );
+            let e = hsn_map.entry(key.clone()).or_insert(HsnSummaryRow {
+                hsn_code: key.0,
+                gst_rate_bps: key.1,
+                total_qty: 0.0,
+                taxable_paise: 0,
+                cgst_paise: 0,
+                sgst_paise: 0,
+                igst_paise: 0,
+                total_tax_paise: 0,
+            });
+            e.total_qty = ((e.total_qty + it.qty) * 1000.0).round() / 1000.0;
+            e.taxable_paise += it.taxable_paise;
+            e.cgst_paise += it.cgst_paise;
+            e.sgst_paise += it.sgst_paise;
+            e.igst_paise += it.igst_paise;
+            e.total_tax_paise += it.cgst_paise + it.sgst_paise + it.igst_paise;
+        }
+        sale.items = items;
+        sale.hsn_summary = hsn_map.into_values().collect();
+        Ok(sale)
+    }
+
+    fn is_within_one_hour(created_at: &str) -> bool {
+        let Ok(dt) = chrono::NaiveDateTime::parse_from_str(created_at.trim(), "%Y-%m-%d %H:%M:%S") else {
+            return false;
+        };
+        let now = Local::now().naive_local();
+        let diff = (now - dt).num_seconds();
+        diff >= 0 && diff <= 3600
+    }
+
+    fn ensure_sale_access(user: &User, sale: &SaleRecord, action: &str) -> PosResult<()> {
+        if user.role == UserRole::Admin {
+            return Ok(());
+        }
+        if sale.cashier_id != Some(user.id) {
+            return Err(PosError::Forbidden(format!(
+                "Cashiers can only {} their own bills",
+                action
+            )));
+        }
+        if !Self::is_within_one_hour(&sale.created_at) {
+            return Err(PosError::Forbidden(format!(
+                "Cashiers can only {} bills within 1 hour of creation",
+                action
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn get_sale(&self, token: &str, sale_id: i64) -> PosResult<SaleRecord> {
+        let conn = self.lock();
+        let user = Self::require_user(&conn, token)?;
+        let sale = Self::fetch_sale_by_id(&conn, sale_id)?;
+        Self::ensure_sale_access(&user, &sale, "view")?;
+        Ok(sale)
+    }
+
+    pub fn list_sales(
+        &self,
+        token: &str,
+        search: Option<&str>,
+        from_date: Option<&str>,
+        to_date: Option<&str>,
+        limit: i64,
+    ) -> PosResult<Vec<SaleSummary>> {
+        let conn = self.lock();
+        let user = Self::require_user(&conn, token)?;
+
+        let mut sql = String::from(
+            "SELECT s.id, s.invoice_no, s.customer_name, s.cashier_name,
+                    (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) AS item_count,
+                    s.grand_total_paise, s.total_tax_paise, s.payment_method, s.status, s.created_at, s.cashier_id,
+                    (SELECT r.invoice_no FROM sales r WHERE r.repurchased_from_id = s.id LIMIT 1) AS repurchased_inv
+             FROM sales s WHERE 1=1",
+        );
+        let mut args: Vec<String> = Vec::new();
+        if user.role == UserRole::Cashier {
+            let cutoff = (Local::now().naive_local() - chrono::Duration::seconds(3600))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            sql.push_str(" AND s.cashier_id = ? AND s.created_at >= ?");
+            args.push(user.id.to_string());
+            args.push(cutoff);
+        }
+        if let Some(f) = from_date.filter(|s| !s.trim().is_empty()) {
+            sql.push_str(" AND SUBSTR(s.created_at, 1, 10) >= ?");
+            args.push(f.trim().to_string());
+        }
+        if let Some(t) = to_date.filter(|s| !s.trim().is_empty()) {
+            sql.push_str(" AND SUBSTR(s.created_at, 1, 10) <= ?");
+            args.push(t.trim().to_string());
+        }
+        if let Some(q) = search.filter(|s| !s.trim().is_empty()) {
+            let pat = format!("%{}%", q.trim());
+            sql.push_str(" AND (s.invoice_no LIKE ? OR s.customer_name LIKE ? OR s.customer_phone LIKE ?)");
+            args.push(pat.clone());
+            args.push(pat.clone());
+            args.push(pat);
+        }
+        sql.push_str(&format!(" ORDER BY s.id DESC LIMIT {}", limit.clamp(1, 500)));
+
+        let is_admin = user.role == UserRole::Admin;
+        let uid = user.id;
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            let status: String = r.get(8)?;
+            let created_at: String = r.get(9)?;
+            let cashier_id: Option<i64> = r.get(10)?;
+            let repurchased_invoice_no: Option<String> = r.get(11)?;
+            let editable = status == "completed"
+                && (is_admin || (cashier_id == Some(uid) && Self::is_within_one_hour(&created_at)));
+            Ok(SaleSummary {
+                id: r.get(0)?,
+                invoice_no: r.get(1)?,
+                customer_name: r.get(2)?,
+                cashier_name: r.get(3)?,
+                item_count: r.get(4)?,
+                grand_total_paise: r.get(5)?,
+                total_tax_paise: r.get(6)?,
+                payment_method: r.get(7)?,
+                status,
+                created_at,
+                editable,
+                repurchased_invoice_no,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn update_sale(&self, token: &str, req: UpdateSaleRequest) -> PosResult<SaleRecord> {
+        let conn = self.lock();
+        let user = Self::require_user(&conn, token)?;
+        let settings = Self::load_settings(&conn)?;
+        let existing = Self::fetch_sale_by_id(&conn, req.id)?;
+        if existing.status != "completed" {
+            return Err(PosError::Conflict("Only completed bills can be edited".into()));
+        }
+        Self::ensure_sale_access(&user, &existing, "edit")?;
+
+        let (quote, products) = Self::build_quote_internal(
+            &conn,
+            &req.items,
+            &req.supply_type,
+            &req.discount_type,
+            req.discount_value,
+            req.tax_inclusive,
+        )?;
+        Self::ensure_price_override_allowed(&user, &req.items, &products)?;
+        let mut credited_back: HashMap<i64, f64> = HashMap::new();
+        for old_it in &existing.items {
+            if let Some(pid) = old_it.product_id {
+                *credited_back.entry(pid).or_insert(0.0) += old_it.qty;
+            }
+        }
+        Self::ensure_stock_available(&settings, &req.items, &products, &credited_back)?;
+
+        let total = quote.grand_total_paise;
+        let method = req.payment_method.trim().to_ascii_lowercase();
+        let (cash_p, upi_p, card_p, tendered_p, change_p) = match method.as_str() {
+            "cash" => {
+                let tend = if req.tendered_paise > 0 { req.tendered_paise } else { total };
+                if tend < total {
+                    return Err(PosError::Validation("Cash tendered is less than grand total".into()));
+                }
+                (total, 0, 0, tend, tend - total)
+            }
+            "upi" => (0, total, 0, total, 0),
+            "card" => (0, 0, total, total, 0),
+            "split" => {
+                let sum = req.cash_paise.max(0) + req.upi_paise.max(0) + req.card_paise.max(0);
+                if sum != total {
+                    return Err(PosError::Validation(format!(
+                        "Split payments ({:.2}) must equal grand total ({:.2})",
+                        sum as f64 / 100.0,
+                        total as f64 / 100.0
+                    )));
+                }
+                (req.cash_paise.max(0), req.upi_paise.max(0), req.card_paise.max(0), total, 0)
+            }
+            _ => return Err(PosError::Validation("Invalid payment method".into())),
+        };
+
+        let (cust_name, cust_phone, cust_gstin) = if let Some(cid) = req.customer_id {
+            conn.query_row(
+                "SELECT name, phone, gstin FROM customers WHERE id = ?1",
+                params![cid],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+            )
+            .optional()?
+            .unwrap_or(("Walk-in Customer".into(), String::new(), String::new()))
+        } else {
+            ("Walk-in Customer".into(), String::new(), String::new())
+        };
+
+        let now = Self::now_str();
+        let tx = conn.unchecked_transaction()?;
+
+        // Reverse old bill stock & customer points atomically
+        for old_item in &existing.items {
+            if let Some(pid) = old_item.product_id {
+                tx.execute(
+                    "UPDATE products SET stock_qty = ROUND(stock_qty + ?1, 3), updated_at = ?2 WHERE id = ?3",
+                    params![old_item.qty, now, pid],
+                )?;
+                tx.execute(
+                    "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+                     VALUES (?1, ?2, 'Bill Edit Reverse', ?3, ?4, ?5)",
+                    params![pid, old_item.qty, existing.invoice_no, user.display_name, now],
+                )?;
+            }
+        }
+        if let Some(old_cid) = existing.customer_id {
+            let old_pts = (existing.grand_total_paise / 10_000).max(0);
+            tx.execute(
+                "UPDATE customers
+                 SET total_spent_paise = MAX(0, total_spent_paise - ?1),
+                     loyalty_points = MAX(0, loyalty_points - ?2)
+                 WHERE id = ?3",
+                params![existing.grand_total_paise, old_pts, old_cid],
+            )?;
+        }
+
+        let updated_notes = if req.notes.trim().is_empty() {
+            format!("[Edited by {} at {}]", user.display_name, now)
+        } else {
+            format!("{} [Edited by {} at {}]", req.notes.trim(), user.display_name, now)
+        };
+
+        tx.execute(
+            "UPDATE sales SET
+                customer_id=?1, customer_name=?2, customer_phone=?3, customer_gstin=?4,
+                supply_type=?5, tax_inclusive=?6,
+                subtotal_paise=?7, discount_paise=?8, taxable_paise=?9,
+                cgst_paise=?10, sgst_paise=?11, igst_paise=?12, total_tax_paise=?13,
+                round_off_paise=?14, grand_total_paise=?15,
+                payment_method=?16, cash_paise=?17, upi_paise=?18, card_paise=?19,
+                tendered_paise=?20, change_paise=?21,
+                discount_type=?22, discount_value=?23, notes=?24
+             WHERE id=?25",
+            params![
+                req.customer_id,
+                cust_name,
+                cust_phone,
+                cust_gstin,
+                quote.supply_type.as_str(),
+                if quote.tax_inclusive { 1 } else { 0 },
+                quote.subtotal_paise,
+                quote.discount_paise,
+                quote.taxable_paise,
+                quote.cgst_paise,
+                quote.sgst_paise,
+                quote.igst_paise,
+                quote.total_tax_paise,
+                quote.round_off_paise,
+                quote.grand_total_paise,
+                method,
+                cash_p,
+                upi_p,
+                card_p,
+                tendered_p,
+                change_p,
+                req.discount_type.as_str(),
+                req.discount_value,
+                updated_notes,
+                req.id
+            ],
+        )?;
+
+        tx.execute("DELETE FROM sale_items WHERE sale_id = ?1", params![req.id])?;
+
+        for line in &quote.lines {
+            tx.execute(
+                "INSERT INTO sale_items (
+                    sale_id, product_id, sku, name, hsn_code, unit, qty,
+                    unit_price_paise, line_discount_paise, gst_rate_bps,
+                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise
+                ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                params![
+                    req.id,
+                    line.product_id,
+                    line.sku,
+                    line.name,
+                    line.hsn_code,
+                    line.unit,
+                    line.qty,
+                    line.unit_price_paise,
+                    line.line_discount_paise + line.bill_discount_share_paise,
+                    line.gst_rate_bps,
+                    line.taxable_paise,
+                    line.cgst_paise,
+                    line.sgst_paise,
+                    line.igst_paise,
+                    line.total_paise
+                ],
+            )?;
+            tx.execute(
+                "UPDATE products SET stock_qty = ROUND(stock_qty - ?1, 3), updated_at = ?2 WHERE id = ?3",
+                params![line.qty, now, line.product_id],
+            )?;
+            tx.execute(
+                "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+                 VALUES (?1, ?2, 'Bill Edit Apply', ?3, ?4, ?5)",
+                params![line.product_id, -line.qty, existing.invoice_no, user.display_name, now],
+            )?;
+        }
+
+        if let Some(cid) = req.customer_id {
+            let pts = (total / 10_000).max(0);
+            tx.execute(
+                "UPDATE customers SET total_spent_paise = total_spent_paise + ?1, loyalty_points = loyalty_points + ?2 WHERE id = ?3",
+                params![total, pts, cid],
+            )?;
+        }
+
+        tx.commit()?;
+        self.persist(&conn)?;
+        Self::fetch_sale_by_id(&conn, req.id)
+    }
+
+    pub fn refund_sale(
+        &self,
+        token: &str,
+        sale_id: i64,
+        reason: &str,
+        admin_password: Option<&str>,
+    ) -> PosResult<SaleRecord> {
+        let conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        let settings = Self::load_settings(&conn)?;
+        if settings.require_refund_password {
+            let pw = admin_password.unwrap_or("").trim();
+            if pw.is_empty() {
+                return Err(PosError::Forbidden(
+                    "Administrator password is required to refund a bill".into(),
+                ));
+            }
+            let pw_hash: String = conn.query_row(
+                "SELECT password_hash FROM users WHERE id = ?1",
+                params![admin.id],
+                |r| r.get(0),
+            )?;
+            if !verify_password(pw, &pw_hash) {
+                return Err(PosError::Forbidden("Invalid administrator password".into()));
+            }
+        }
+        let sale = Self::fetch_sale_by_id(&conn, sale_id)?;
+        if sale.status == "refunded" {
+            return Err(PosError::Conflict("Invoice is already refunded".into()));
+        }
+        let now = Self::now_str();
+        let tx = conn.unchecked_transaction()?;
+        let new_notes = if reason.trim().is_empty() {
+            format!("{} [Refunded by {}]", sale.notes, admin.display_name).trim().to_string()
+        } else {
+            format!("{} [Refunded by {}: {}]", sale.notes, admin.display_name, reason.trim())
+                .trim()
+                .to_string()
+        };
+        tx.execute(
+            "UPDATE sales SET status = 'refunded', notes = ?1 WHERE id = ?2",
+            params![new_notes, sale_id],
+        )?;
+        for item in &sale.items {
+            if let Some(pid) = item.product_id {
+                tx.execute(
+                    "UPDATE products SET stock_qty = ROUND(stock_qty + ?1, 3), updated_at = ?2 WHERE id = ?3",
+                    params![item.qty, now, pid],
+                )?;
+                tx.execute(
+                    "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+                     VALUES (?1, ?2, 'Refund Restore', ?3, ?4, ?5)",
+                    params![pid, item.qty, sale.invoice_no, admin.display_name, now],
+                )?;
+            }
+        }
+        if let Some(cid) = sale.customer_id {
+            let pts = (sale.grand_total_paise / 10_000).max(0);
+            tx.execute(
+                "UPDATE customers
+                 SET total_spent_paise = MAX(0, total_spent_paise - ?1),
+                     loyalty_points = MAX(0, loyalty_points - ?2)
+                 WHERE id = ?3",
+                params![sale.grand_total_paise, pts, cid],
+            )?;
+        }
+        tx.commit()?;
+        self.persist(&conn)?;
+        Self::fetch_sale_by_id(&conn, sale_id)
+    }
+
+    pub fn repurchase_sale(
+        &self,
+        token: &str,
+        req: RepurchaseSaleRequest,
+    ) -> PosResult<SaleRecord> {
+        let conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        let settings = Self::load_settings(&conn)?;
+        let existing = Self::fetch_sale_by_id(&conn, req.id)?;
+        if existing.status != "refunded" {
+            return Err(PosError::Conflict(
+                "Only refunded invoices can be repurchased".into(),
+            ));
+        }
+        let already: Option<String> = conn
+            .query_row(
+                "SELECT invoice_no FROM sales WHERE repurchased_from_id = ?1 LIMIT 1",
+                params![existing.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(prev_inv) = already {
+            return Err(PosError::Conflict(format!(
+                "Invoice '{}' was already repurchased as '{}'",
+                existing.invoice_no, prev_inv
+            )));
+        }
+        if existing.items.is_empty() {
+            return Err(PosError::Validation(
+                "Refunded invoice has no items to repurchase".into(),
+            ));
+        }
+
+        let mut items: Vec<CartLineInput> = Vec::with_capacity(existing.items.len());
+        for it in &existing.items {
+            let Some(pid) = it.product_id else {
+                return Err(PosError::Validation(format!(
+                    "Product '{}' is no longer linked in inventory and cannot be repurchased",
+                    it.name
+                )));
+            };
+            items.push(CartLineInput {
+                product_id: pid,
+                qty: it.qty,
+                unit_price_paise: Some(it.unit_price_paise),
+                // Preserve bill-level discount without double-counting allocated bill_discount_share
+                line_discount_paise: 0,
+            });
+        }
+
+        let (quote, products) = Self::build_quote_internal(
+            &conn,
+            &items,
+            &existing.supply_type,
+            &existing.discount_type,
+            existing.discount_value,
+            Some(existing.tax_inclusive),
+        )?;
+        Self::ensure_stock_available(&settings, &items, &products, &HashMap::new())?;
+
+        let total = quote.grand_total_paise;
+        let method = req.payment_method.trim().to_ascii_lowercase();
+        let (cash_p, upi_p, card_p, tendered_p, change_p) = match method.as_str() {
+            "cash" => {
+                let tend = if req.tendered_paise > 0 {
+                    req.tendered_paise
+                } else {
+                    total
+                };
+                if tend < total {
+                    return Err(PosError::Validation(
+                        "Cash tendered is less than grand total".into(),
+                    ));
+                }
+                (total, 0, 0, tend, tend - total)
+            }
+            "upi" => (0, total, 0, total, 0),
+            "card" => (0, 0, total, total, 0),
+            "split" => {
+                let sum = req.cash_paise.max(0) + req.upi_paise.max(0) + req.card_paise.max(0);
+                if sum != total {
+                    return Err(PosError::Validation(format!(
+                        "Split payments ({:.2}) must equal grand total ({:.2})",
+                        sum as f64 / 100.0,
+                        total as f64 / 100.0
+                    )));
+                }
+                (
+                    req.cash_paise.max(0),
+                    req.upi_paise.max(0),
+                    req.card_paise.max(0),
+                    total,
+                    0,
+                )
+            }
+            _ => {
+                return Err(PosError::Validation(
+                    "Invalid payment method (use cash, upi, card, or split)".into(),
+                ));
+            }
+        };
+
+        let tx = conn.unchecked_transaction()?;
+        let invoice_no = Self::next_invoice_no(&tx, &settings.invoice_prefix)?;
+        let now = Self::now_str();
+        let notes = if req.notes.trim().is_empty() {
+            format!("[Repurchase of {} by {}]", existing.invoice_no, admin.display_name)
+        } else {
+            format!(
+                "{} [Repurchase of {} by {}]",
+                req.notes.trim(),
+                existing.invoice_no,
+                admin.display_name
+            )
+        };
+
+        tx.execute(
+            "INSERT INTO sales (
+                invoice_no, customer_id, customer_name, customer_phone, customer_gstin,
+                cashier_id, cashier_name, supply_type, tax_inclusive,
+                subtotal_paise, discount_paise, taxable_paise,
+                cgst_paise, sgst_paise, igst_paise, total_tax_paise,
+                round_off_paise, grand_total_paise,
+                payment_method, cash_paise, upi_paise, card_paise, tendered_paise, change_paise,
+                discount_type, discount_value, notes, status, repurchased_from_id, created_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8, ?9,
+                ?10, ?11, ?12,
+                ?13, ?14, ?15, ?16,
+                ?17, ?18,
+                ?19, ?20, ?21, ?22, ?23, ?24,
+                ?25, ?26, ?27, 'completed', ?28, ?29
+            )",
+            params![
+                invoice_no,
+                existing.customer_id,
+                existing.customer_name,
+                existing.customer_phone,
+                existing.customer_gstin,
+                admin.id,
+                admin.display_name,
+                quote.supply_type.as_str(),
+                if quote.tax_inclusive { 1 } else { 0 },
+                quote.subtotal_paise,
+                quote.discount_paise,
+                quote.taxable_paise,
+                quote.cgst_paise,
+                quote.sgst_paise,
+                quote.igst_paise,
+                quote.total_tax_paise,
+                quote.round_off_paise,
+                quote.grand_total_paise,
+                method,
+                cash_p,
+                upi_p,
+                card_p,
+                tendered_p,
+                change_p,
+                existing.discount_type.as_str(),
+                existing.discount_value,
+                notes,
+                existing.id,
+                now
+            ],
+        )?;
+        let new_sale_id = tx.last_insert_rowid();
+
+        for line in &quote.lines {
+            tx.execute(
+                "INSERT INTO sale_items (
+                    sale_id, product_id, sku, name, hsn_code, unit, qty,
+                    unit_price_paise, line_discount_paise, gst_rate_bps,
+                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise
+                ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                params![
+                    new_sale_id,
+                    line.product_id,
+                    line.sku,
+                    line.name,
+                    line.hsn_code,
+                    line.unit,
+                    line.qty,
+                    line.unit_price_paise,
+                    line.line_discount_paise + line.bill_discount_share_paise,
+                    line.gst_rate_bps,
+                    line.taxable_paise,
+                    line.cgst_paise,
+                    line.sgst_paise,
+                    line.igst_paise,
+                    line.total_paise
+                ],
+            )?;
+            tx.execute(
+                "UPDATE products SET stock_qty = ROUND(stock_qty - ?1, 3), updated_at = ?2 WHERE id = ?3",
+                params![line.qty, now, line.product_id],
+            )?;
+            tx.execute(
+                "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+                 VALUES (?1, ?2, 'Repurchase', ?3, ?4, ?5)",
+                params![line.product_id, -line.qty, invoice_no, admin.display_name, now],
+            )?;
+        }
+
+        if let Some(cid) = existing.customer_id {
+            let pts = (total / 10_000).max(0);
+            tx.execute(
+                "UPDATE customers SET total_spent_paise = total_spent_paise + ?1, loyalty_points = loyalty_points + ?2 WHERE id = ?3",
+                params![total, pts, cid],
+            )?;
+        }
+
+        tx.commit()?;
+        self.persist(&conn)?;
+        Self::fetch_sale_by_id(&conn, new_sale_id)
+    }
+
+    pub fn export_sales_csv(
+        &self,
+        token: &str,
+        from_date: Option<&str>,
+        to_date: Option<&str>,
+    ) -> PosResult<String> {
+        let sales = self.list_sales(token, None, from_date, to_date, 500)?;
+        let conn = self.lock();
+        let mut wtr = csv::Writer::from_writer(Vec::new());
+        wtr.write_record([
+            "invoice_no",
+            "date_time",
+            "customer_name",
+            "cashier",
+            "status",
+            "payment_method",
+            "taxable_inr",
+            "cgst_inr",
+            "sgst_inr",
+            "igst_inr",
+            "total_tax_inr",
+            "discount_inr",
+            "grand_total_inr",
+        ])?;
+        for s in sales {
+            let full = Self::fetch_sale_by_id(&conn, s.id)?;
+            wtr.write_record([
+                full.invoice_no,
+                full.created_at,
+                full.customer_name,
+                full.cashier_name,
+                full.status,
+                full.payment_method,
+                format!("{:.2}", full.taxable_paise as f64 / 100.0),
+                format!("{:.2}", full.cgst_paise as f64 / 100.0),
+                format!("{:.2}", full.sgst_paise as f64 / 100.0),
+                format!("{:.2}", full.igst_paise as f64 / 100.0),
+                format!("{:.2}", full.total_tax_paise as f64 / 100.0),
+                format!("{:.2}", full.discount_paise as f64 / 100.0),
+                format!("{:.2}", full.grand_total_paise as f64 / 100.0),
+            ])?;
+        }
+        let bytes = wtr.into_inner().map_err(|e| PosError::Validation(e.to_string()))?;
+        String::from_utf8(bytes).map_err(|e| PosError::Validation(e.to_string()))
+    }
+
+    // -------------------------------------------------------------------------
+    // Hold / Park Bills
+    // -------------------------------------------------------------------------
+
+    pub fn hold_bill(&self, token: &str, req: HoldBillRequest) -> PosResult<HeldBill> {
+        let conn = self.lock();
+        let user = Self::require_user(&conn, token)?;
+        if req.items.is_empty() {
+            return Err(PosError::Validation("Cannot hold an empty cart".into()));
+        }
+        let (quote, _) = Self::build_quote_internal(
+            &conn,
+            &req.items,
+            &req.supply_type,
+            &req.discount_type,
+            req.discount_value,
+            None,
+        )?;
+        let last_id: i64 =
+            conn.query_row("SELECT COALESCE(MAX(id), 0) FROM held_bills", [], |r| r.get(0))?;
+        let hold_code = format!("HOLD-{:03}", last_id + 1);
+        let label = if req.label.trim().is_empty() {
+            format!("Parked Bill #{}", last_id + 1)
+        } else {
+            req.label.trim().to_string()
+        };
+        let cart_json = serde_json::to_string(&req.items)?;
+        let now = Self::now_str();
+        conn.execute(
+            "INSERT INTO held_bills (hold_code, label, customer_id, cart_json, discount_type, discount_value, supply_type, notes, cashier_id, cashier_name, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                hold_code,
+                label,
+                req.customer_id,
+                cart_json,
+                req.discount_type.as_str(),
+                req.discount_value,
+                req.supply_type.as_str(),
+                req.notes.trim(),
+                user.id,
+                user.display_name,
+                now
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        self.persist(&conn)?;
+        let cust_name = req
+            .customer_id
+            .and_then(|cid| {
+                conn.query_row(
+                    "SELECT name FROM customers WHERE id = ?1",
+                    params![cid],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+            })
+            .unwrap_or_else(|| "Walk-in Customer".into());
+        Ok(HeldBill {
+            id,
+            hold_code,
+            label,
+            customer_id: req.customer_id,
+            customer_name: cust_name,
+            item_count: req.items.len(),
+            items: req.items,
+            discount_type: req.discount_type,
+            discount_value: req.discount_value,
+            supply_type: req.supply_type,
+            notes: req.notes,
+            cashier_name: user.display_name,
+            estimated_total_paise: quote.grand_total_paise,
+            created_at: now,
+        })
+    }
+
+    pub fn list_held_bills(&self, token: &str) -> PosResult<Vec<HeldBill>> {
+        let conn = self.lock();
+        let _user = Self::require_user(&conn, token)?;
+        let mut stmt = conn.prepare(
+            "SELECT h.id, h.hold_code, h.label, h.customer_id, COALESCE(c.name, 'Walk-in Customer'),
+                    h.cart_json, h.discount_type, h.discount_value, h.supply_type, h.notes,
+                    h.cashier_name, h.created_at
+             FROM held_bills h
+             LEFT JOIN customers c ON c.id = h.customer_id
+             ORDER BY h.id DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, f64>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, String>(10)?,
+                    r.get::<_, String>(11)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, code, label, cid, cname, json, dt, dv, st, notes, cashier, created) in rows {
+            let items: Vec<CartLineInput> = serde_json::from_str(&json).unwrap_or_default();
+            let discount_type = DiscountType::from_db(&dt);
+            let supply_type = SupplyType::from_db(&st);
+            let est = Self::build_quote_internal(&conn, &items, &supply_type, &discount_type, dv, None)
+                .map(|(q, _)| q.grand_total_paise)
+                .unwrap_or(0);
+            out.push(HeldBill {
+                id,
+                hold_code: code,
+                label,
+                customer_id: cid,
+                customer_name: cname,
+                item_count: items.len(),
+                items,
+                discount_type,
+                discount_value: dv,
+                supply_type,
+                notes,
+                cashier_name: cashier,
+                estimated_total_paise: est,
+                created_at: created,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn delete_held_bill(&self, token: &str, hold_id: i64) -> PosResult<()> {
+        let conn = self.lock();
+        let _user = Self::require_user(&conn, token)?;
+        let affected = conn.execute("DELETE FROM held_bills WHERE id = ?1", params![hold_id])?;
+        if affected == 0 {
+            return Err(PosError::NotFound("Held bill not found".into()));
+        }
+        self.persist(&conn)?;
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Shop Expenses Tracker (Admin Only)
+    // -------------------------------------------------------------------------
+
+    pub fn list_expenses(
+        &self,
+        token: &str,
+        search: Option<&str>,
+        category: Option<&str>,
+        from_date: Option<&str>,
+        to_date: Option<&str>,
+        limit: i64,
+    ) -> PosResult<Vec<ExpenseRecord>> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+
+        let mut sql = String::from(
+            "SELECT id, expense_date, category, description, amount_paise,
+                    payment_method, vendor, notes, created_by, created_at
+             FROM expenses WHERE 1=1",
+        );
+        let mut args: Vec<String> = Vec::new();
+        if let Some(f) = from_date.filter(|s| !s.trim().is_empty()) {
+            sql.push_str(" AND expense_date >= ?");
+            args.push(f.trim().to_string());
+        }
+        if let Some(t) = to_date.filter(|s| !s.trim().is_empty()) {
+            sql.push_str(" AND expense_date <= ?");
+            args.push(t.trim().to_string());
+        }
+        if let Some(cat) = category.filter(|s| !s.trim().is_empty() && !s.trim().eq_ignore_ascii_case("all")) {
+            sql.push_str(" AND category = ? COLLATE NOCASE");
+            args.push(cat.trim().to_string());
+        }
+        if let Some(q) = search.filter(|s| !s.trim().is_empty()) {
+            let pat = format!("%{}%", q.trim());
+            sql.push_str(" AND (description LIKE ? OR vendor LIKE ? OR category LIKE ? OR notes LIKE ?)");
+            for _ in 0..4 {
+                args.push(pat.clone());
+            }
+        }
+        sql.push_str(&format!(
+            " ORDER BY expense_date DESC, id DESC LIMIT {}",
+            limit.clamp(1, 500)
+        ));
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok(ExpenseRecord {
+                id: r.get(0)?,
+                expense_date: r.get(1)?,
+                category: r.get(2)?,
+                description: r.get(3)?,
+                amount_paise: r.get(4)?,
+                payment_method: r.get(5)?,
+                vendor: r.get(6)?,
+                notes: r.get(7)?,
+                created_by: r.get(8)?,
+                created_at: r.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn upsert_expense(
+        &self,
+        token: &str,
+        req: UpsertExpenseRequest,
+    ) -> PosResult<ExpenseRecord> {
+        let conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+
+        let description = req.description.trim().to_string();
+        if description.is_empty() {
+            return Err(PosError::Validation(
+                "Expense description is required".into(),
+            ));
+        }
+        if req.amount_paise <= 0 {
+            return Err(PosError::Validation(
+                "Expense amount must be greater than zero".into(),
+            ));
+        }
+        let expense_date = if req.expense_date.trim().is_empty() {
+            Self::today_str()
+        } else {
+            Self::validate_iso_date(&req.expense_date)?
+        };
+        let category = if req.category.trim().is_empty() {
+            "General".to_string()
+        } else {
+            req.category.trim().to_string()
+        };
+        let method = req.payment_method.trim().to_ascii_lowercase();
+        if !matches!(method.as_str(), "cash" | "upi" | "card" | "bank") {
+            return Err(PosError::Validation(
+                "Invalid payment method (use cash, upi, card, or bank)".into(),
+            ));
+        }
+        let now = Self::now_str();
+
+        let id = if let Some(eid) = req.id {
+            let affected = conn.execute(
+                "UPDATE expenses
+                 SET expense_date = ?1, category = ?2, description = ?3,
+                     amount_paise = ?4, payment_method = ?5, vendor = ?6, notes = ?7
+                 WHERE id = ?8",
+                params![
+                    expense_date,
+                    category,
+                    description,
+                    req.amount_paise,
+                    method,
+                    req.vendor.trim(),
+                    req.notes.trim(),
+                    eid
+                ],
+            )?;
+            if affected == 0 {
+                return Err(PosError::NotFound("Expense record not found".into()));
+            }
+            eid
+        } else {
+            conn.execute(
+                "INSERT INTO expenses (
+                    expense_date, category, description, amount_paise,
+                    payment_method, vendor, notes, created_by, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    expense_date,
+                    category,
+                    description,
+                    req.amount_paise,
+                    method,
+                    req.vendor.trim(),
+                    req.notes.trim(),
+                    admin.display_name,
+                    now
+                ],
+            )?;
+            conn.last_insert_rowid()
+        };
+
+        self.persist(&conn)?;
+        conn.query_row(
+            "SELECT id, expense_date, category, description, amount_paise,
+                    payment_method, vendor, notes, created_by, created_at
+             FROM expenses WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(ExpenseRecord {
+                    id: r.get(0)?,
+                    expense_date: r.get(1)?,
+                    category: r.get(2)?,
+                    description: r.get(3)?,
+                    amount_paise: r.get(4)?,
+                    payment_method: r.get(5)?,
+                    vendor: r.get(6)?,
+                    notes: r.get(7)?,
+                    created_by: r.get(8)?,
+                    created_at: r.get(9)?,
+                })
+            },
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn delete_expense(&self, token: &str, expense_id: i64) -> PosResult<()> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let affected = conn.execute("DELETE FROM expenses WHERE id = ?1", params![expense_id])?;
+        if affected == 0 {
+            return Err(PosError::NotFound("Expense record not found".into()));
+        }
+        self.persist(&conn)?;
+        Ok(())
+    }
+
+    pub fn export_expenses_csv(
+        &self,
+        token: &str,
+        from_date: Option<&str>,
+        to_date: Option<&str>,
+    ) -> PosResult<String> {
+        let rows = self.list_expenses(token, None, None, from_date, to_date, 500)?;
+        let mut wtr = csv::Writer::from_writer(Vec::new());
+        wtr.write_record([
+            "date",
+            "category",
+            "description",
+            "vendor",
+            "payment_method",
+            "amount_inr",
+            "notes",
+            "created_by",
+        ])?;
+        for e in rows {
+            wtr.write_record([
+                e.expense_date,
+                e.category,
+                e.description,
+                e.vendor,
+                e.payment_method,
+                format!("{:.2}", e.amount_paise as f64 / 100.0),
+                e.notes,
+                e.created_by,
+            ])?;
+        }
+        let bytes = wtr.into_inner().map_err(|e| PosError::Validation(e.to_string()))?;
+        String::from_utf8(bytes).map_err(|e| PosError::Validation(e.to_string()))
+    }
+
+    // -------------------------------------------------------------------------
+    // Dashboard & Reports
+    // -------------------------------------------------------------------------
+
+    pub fn get_dashboard_snapshot(&self, token: &str) -> PosResult<DashboardSnapshot> {
+        let conn = self.lock();
+        let _user = Self::require_user(&conn, token)?;
+        let today = Self::today_str();
+        let (today_sales_paise, today_bills, today_tax_paise): (i64, i64, i64) = conn.query_row(
+            "SELECT COALESCE(SUM(grand_total_paise),0), COUNT(*), COALESCE(SUM(total_tax_paise),0)
+             FROM sales WHERE status = 'completed' AND SUBSTR(created_at, 1, 10) = ?1",
+            params![today],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let low_stock_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM products WHERE active = 1 AND stock_qty <= low_stock_threshold",
+            [],
+            |r| r.get(0),
+        )?;
+        let held_bill_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM held_bills", [], |r| r.get(0))?;
+        let product_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM products WHERE active = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        let customer_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM customers", [], |r| r.get(0))?;
+        Ok(DashboardSnapshot {
+            today_sales_paise,
+            today_bills,
+            today_tax_paise,
+            low_stock_count,
+            held_bill_count,
+            product_count,
+            customer_count,
+        })
+    }
+
+    pub fn get_sales_report(
+        &self,
+        token: &str,
+        from_date: Option<&str>,
+        to_date: Option<&str>,
+    ) -> PosResult<SalesReport> {
+        let conn = self.lock();
+        let user = Self::require_user(&conn, token)?;
+        let today = Self::today_str();
+        let from = from_date
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&today)
+            .to_string();
+        let to = to_date
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&today)
+            .to_string();
+
+        let (
+            bill_count,
+            gross_sales_paise,
+            discount_paise,
+            taxable_paise,
+            cgst_paise,
+            sgst_paise,
+            igst_paise,
+            total_tax_paise,
+            cash_paise,
+            upi_paise,
+            card_paise,
+        ): (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) = conn.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(grand_total_paise),0),
+                    COALESCE(SUM(discount_paise),0),
+                    COALESCE(SUM(taxable_paise),0),
+                    COALESCE(SUM(cgst_paise),0),
+                    COALESCE(SUM(sgst_paise),0),
+                    COALESCE(SUM(igst_paise),0),
+                    COALESCE(SUM(total_tax_paise),0),
+                    COALESCE(SUM(cash_paise),0),
+                    COALESCE(SUM(upi_paise),0),
+                    COALESCE(SUM(card_paise),0)
+             FROM sales
+             WHERE status = 'completed'
+               AND SUBSTR(created_at, 1, 10) BETWEEN ?1 AND ?2",
+            params![from, to],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                ))
+            },
+        )?;
+
+        let (refund_count, refund_total_paise): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(grand_total_paise),0)
+             FROM sales
+             WHERE status = 'refunded'
+               AND SUBSTR(created_at, 1, 10) BETWEEN ?1 AND ?2",
+            params![from, to],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+
+        let mut slab_stmt = conn.prepare(
+            "SELECT si.gst_rate_bps,
+                    COALESCE(SUM(si.taxable_paise),0),
+                    COALESCE(SUM(si.cgst_paise),0),
+                    COALESCE(SUM(si.sgst_paise),0),
+                    COALESCE(SUM(si.igst_paise),0)
+             FROM sale_items si
+             JOIN sales s ON s.id = si.sale_id
+             WHERE s.status = 'completed'
+               AND SUBSTR(s.created_at, 1, 10) BETWEEN ?1 AND ?2
+             GROUP BY si.gst_rate_bps
+             ORDER BY si.gst_rate_bps ASC",
+        )?;
+        let gst_slabs = slab_stmt
+            .query_map(params![from, to], |r| {
+                let cgst: i64 = r.get(2)?;
+                let sgst: i64 = r.get(3)?;
+                let igst: i64 = r.get(4)?;
+                Ok(GstSlabReportRow {
+                    gst_rate_bps: r.get(0)?,
+                    taxable_paise: r.get(1)?,
+                    cgst_paise: cgst,
+                    sgst_paise: sgst,
+                    igst_paise: igst,
+                    total_tax_paise: cgst + sgst + igst,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut hsn_stmt = conn.prepare(
+            "SELECT CASE WHEN TRIM(si.hsn_code) = '' THEN 'N/A' ELSE TRIM(si.hsn_code) END AS hsn,
+                    si.gst_rate_bps,
+                    COALESCE(SUM(si.qty),0),
+                    COALESCE(SUM(si.taxable_paise),0),
+                    COALESCE(SUM(si.cgst_paise),0),
+                    COALESCE(SUM(si.sgst_paise),0),
+                    COALESCE(SUM(si.igst_paise),0)
+             FROM sale_items si
+             JOIN sales s ON s.id = si.sale_id
+             WHERE s.status = 'completed'
+               AND SUBSTR(s.created_at, 1, 10) BETWEEN ?1 AND ?2
+             GROUP BY hsn, si.gst_rate_bps
+             ORDER BY hsn ASC, si.gst_rate_bps ASC",
+        )?;
+        let hsn_summary = hsn_stmt
+            .query_map(params![from, to], |r| {
+                let cgst: i64 = r.get(4)?;
+                let sgst: i64 = r.get(5)?;
+                let igst: i64 = r.get(6)?;
+                Ok(HsnSummaryRow {
+                    hsn_code: r.get(0)?,
+                    gst_rate_bps: r.get(1)?,
+                    total_qty: (r.get::<_, f64>(2)? * 1000.0).round() / 1000.0,
+                    taxable_paise: r.get(3)?,
+                    cgst_paise: cgst,
+                    sgst_paise: sgst,
+                    igst_paise: igst,
+                    total_tax_paise: cgst + sgst + igst,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut top_stmt = conn.prepare(
+            "SELECT si.sku, si.name, COALESCE(SUM(si.qty),0) AS q, COALESCE(SUM(si.total_paise),0) AS rev
+             FROM sale_items si
+             JOIN sales s ON s.id = si.sale_id
+             WHERE s.status = 'completed'
+               AND SUBSTR(s.created_at, 1, 10) BETWEEN ?1 AND ?2
+             GROUP BY si.sku, si.name
+             ORDER BY rev DESC LIMIT 10",
+        )?;
+        let top_products = top_stmt
+            .query_map(params![from, to], |r| {
+                Ok(TopProductRow {
+                    sku: r.get(0)?,
+                    name: r.get(1)?,
+                    qty_sold: (r.get::<_, f64>(2)? * 1000.0).round() / 1000.0,
+                    revenue_paise: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut daily_stmt = conn.prepare(
+            "SELECT SUBSTR(created_at, 1, 10) AS d, COUNT(*), COALESCE(SUM(grand_total_paise),0), COALESCE(SUM(total_tax_paise),0)
+             FROM sales
+             WHERE status = 'completed'
+               AND SUBSTR(created_at, 1, 10) BETWEEN ?1 AND ?2
+             GROUP BY d ORDER BY d ASC",
+        )?;
+        let daily_breakdown = daily_stmt
+            .query_map(params![from, to], |r| {
+                Ok(DailyBreakdownRow {
+                    date: r.get(0)?,
+                    bill_count: r.get(1)?,
+                    gross_sales_paise: r.get(2)?,
+                    tax_paise: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let low_stock_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM products WHERE active = 1 AND stock_qty <= low_stock_threshold",
+            [],
+            |r| r.get(0),
+        )?;
+
+        let avg_bill_paise = if bill_count > 0 {
+            gross_sales_paise / bill_count
+        } else {
+            0
+        };
+
+        let total_expenses_paise: i64 = if user.role == UserRole::Admin {
+            conn.query_row(
+                "SELECT COALESCE(SUM(amount_paise), 0)
+                 FROM expenses
+                 WHERE expense_date BETWEEN ?1 AND ?2",
+                params![from, to],
+                |r| r.get(0),
+            )?
+        } else {
+            0
+        };
+        let net_cash_flow_paise = gross_sales_paise - total_expenses_paise;
+
+        Ok(SalesReport {
+            from_date: from,
+            to_date: to,
+            bill_count,
+            refund_count,
+            gross_sales_paise,
+            discount_paise,
+            taxable_paise,
+            cgst_paise,
+            sgst_paise,
+            igst_paise,
+            total_tax_paise,
+            cash_paise,
+            upi_paise,
+            card_paise,
+            refund_total_paise,
+            total_expenses_paise,
+            net_cash_flow_paise,
+            avg_bill_paise,
+            gst_slabs,
+            hsn_summary,
+            top_products,
+            daily_breakdown,
+            low_stock_count,
+        })
+    }
+
+    pub fn backup_database(&self, token: &str, dest_dir: &str) -> PosResult<String> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        if self.db_path == ":memory:" {
+            return Err(PosError::Validation(
+                "Cannot back up an in-memory database".into(),
+            ));
+        }
+        let stamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
+        let target_dir = if dest_dir.trim().is_empty() {
+            Path::new(&self.db_path)
+                .parent()
+                .map(|p| p.join("backups"))
+                .unwrap_or_else(|| Path::new("backups").to_path_buf())
+        } else {
+            Path::new(dest_dir.trim()).to_path_buf()
+        };
+        std::fs::create_dir_all(&target_dir)?;
+        let Some(ref key) = self.enc_key else {
+            return Err(PosError::Validation("No encryption key active".into()));
+        };
+        let data = conn.serialize(DatabaseName::Main)?;
+        let encrypted = crypto::encrypt_bytes(key, &data)?;
+        let out_path = target_dir.join(format!("retail_pos_backup_{}.db.enc", stamp));
+        crypto::atomic_write(&out_path, &encrypted)?;
+        Ok(out_path.to_string_lossy().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn end_to_end_auth_checkout_hold_refund_csv_report() {
+        let svc = PosService::open_in_memory_demo().unwrap();
+
+        // Login as cashier and verify RBAC blocks admin actions
+        let cashier = svc.login("cashier", "cashier123").unwrap();
+        assert_eq!(cashier.user.role, UserRole::Cashier);
+        assert!(svc.list_users(&cashier.token).is_err());
+
+        // Login as admin
+        let admin = svc.login("admin", "admin123").unwrap();
+        assert_eq!(admin.user.role, UserRole::Admin);
+
+        let products = svc.list_products(&admin.token, None, None, false, false).unwrap();
+        assert!(products.len() >= 18);
+        let p0 = &products[0];
+        let initial_stock = p0.stock_qty;
+
+        // Hold bill
+        let held = svc
+            .hold_bill(
+                &cashier.token,
+                HoldBillRequest {
+                    label: "Counter 1 Hold".into(),
+                    customer_id: None,
+                    items: vec![CartLineInput {
+                        product_id: p0.id,
+                        qty: 2.0,
+                        unit_price_paise: None,
+                        line_discount_paise: 0,
+                    }],
+                    discount_type: DiscountType::None,
+                    discount_value: 0.0,
+                    supply_type: SupplyType::Intra,
+                    notes: "Waiting for wallet".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(svc.list_held_bills(&cashier.token).unwrap().len(), 1);
+
+        // Resume & checkout
+        let sale = svc
+            .checkout(
+                &cashier.token,
+                CheckoutRequest {
+                    items: held.items.clone(),
+                    customer_id: Some(1),
+                    supply_type: SupplyType::Intra,
+                    discount_type: DiscountType::Percent,
+                    discount_value: 5.0,
+                    tax_inclusive: Some(true),
+                    payment_method: "cash".into(),
+                    cash_paise: 0,
+                    upi_paise: 0,
+                    card_paise: 0,
+                    tendered_paise: 200_000,
+                    notes: "Test bill".into(),
+                    held_bill_id: Some(held.id),
+                },
+            )
+            .unwrap();
+        assert_eq!(svc.list_held_bills(&cashier.token).unwrap().len(), 0);
+        assert_eq!(sale.status, "completed");
+        assert!(sale.change_paise > 0);
+
+        let after_sale = svc.list_products(&admin.token, Some(&p0.sku), None, false, false).unwrap();
+        assert!((after_sale[0].stock_qty - (initial_stock - 2.0)).abs() < 1e-6);
+
+        // Daily report reflects sale
+        let rep = svc.get_sales_report(&admin.token, None, None).unwrap();
+        assert_eq!(rep.bill_count, 1);
+        assert_eq!(rep.gross_sales_paise, sale.grand_total_paise);
+
+        // Cashier cannot refund; admin requires valid password when enabled
+        assert!(svc.refund_sale(&cashier.token, sale.id, "oops", Some("cashier123")).is_err());
+        assert!(svc.refund_sale(&admin.token, sale.id, "Returned", None).is_err());
+        assert!(svc.refund_sale(&admin.token, sale.id, "Returned", Some("wrongpw")).is_err());
+        let refunded = svc
+            .refund_sale(&admin.token, sale.id, "Returned", Some("admin123"))
+            .unwrap();
+        assert_eq!(refunded.status, "refunded");
+        let after_refund = svc.list_products(&admin.token, Some(&p0.sku), None, false, false).unwrap();
+        assert!((after_refund[0].stock_qty - initial_stock).abs() < 1e-6);
+
+        // CSV export & import roundtrip
+        let csv_data = svc.export_products_csv(&admin.token).unwrap();
+        assert!(csv_data.contains("GRC-001"));
+        let import_res = svc
+            .import_products_csv(
+                &admin.token,
+                "sku,barcode,name,category,hsn_code,unit,price_inr,cost_inr,gst_percent,stock_qty,low_stock_threshold,active\nNEW-99,8999999999999,Test Tea Box,Beverages,0902,box,150.00,110.00,5,12,3,1\n",
+            )
+            .unwrap();
+        assert_eq!(import_res.inserted, 1);
+    }
+
+    #[test]
+    fn cashier_one_hour_edit_and_stock_guard() {
+        let svc = PosService::open_in_memory_demo().unwrap();
+        let cashier = svc.login("cashier", "cashier123").unwrap();
+        let admin = svc.login("admin", "admin123").unwrap();
+        let prod = svc.list_products(&cashier.token, None, None, false, false).unwrap()[0].clone();
+        let start_stock = prod.stock_qty;
+
+        // Cashier cannot update stock directly
+        assert!(svc
+            .adjust_stock(
+                &cashier.token,
+                StockAdjustmentRequest {
+                    product_id: prod.id,
+                    delta_qty: 10.0,
+                    reason: "hack".into(),
+                    ref_no: String::new(),
+                },
+            )
+            .is_err());
+
+        // Cashier places a bill for qty 2
+        let sale = svc
+            .checkout(
+                &cashier.token,
+                CheckoutRequest {
+                    items: vec![CartLineInput {
+                        product_id: prod.id,
+                        qty: 2.0,
+                        unit_price_paise: None,
+                        line_discount_paise: 0,
+                    }],
+                    customer_id: None,
+                    supply_type: SupplyType::Intra,
+                    discount_type: DiscountType::None,
+                    discount_value: 0.0,
+                    tax_inclusive: Some(true),
+                    payment_method: "cash".into(),
+                    cash_paise: 0,
+                    upi_paise: 0,
+                    card_paise: 0,
+                    tendered_paise: 500_000,
+                    notes: String::new(),
+                    held_bill_id: None,
+                },
+            )
+            .unwrap();
+
+        // Cashier CAN view & edit own bill within 1 hour (qty 2 -> 3)
+        let edited = svc
+            .update_sale(
+                &cashier.token,
+                UpdateSaleRequest {
+                    id: sale.id,
+                    items: vec![CartLineInput {
+                        product_id: prod.id,
+                        qty: 3.0,
+                        unit_price_paise: None,
+                        line_discount_paise: 0,
+                    }],
+                    customer_id: None,
+                    supply_type: SupplyType::Intra,
+                    discount_type: DiscountType::None,
+                    discount_value: 0.0,
+                    tax_inclusive: Some(true),
+                    payment_method: "cash".into(),
+                    cash_paise: 0,
+                    upi_paise: 0,
+                    card_paise: 0,
+                    tendered_paise: 500_000,
+                    notes: "Qty corrected".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(edited.items[0].qty, 3.0);
+        let after_edit = svc.list_products(&admin.token, Some(&prod.sku), None, false, false).unwrap();
+        assert!((after_edit[0].stock_qty - (start_stock - 3.0)).abs() < 1e-6);
+
+        // Age the bill by 2 hours -> cashier can NO LONGER view or edit it, admin still can
+        {
+            let conn = svc.lock();
+            let old_ts = (Local::now().naive_local() - chrono::Duration::hours(2))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            conn.execute("UPDATE sales SET created_at = ?1 WHERE id = ?2", params![old_ts, sale.id])
+                .unwrap();
+        }
+        assert!(svc.get_sale(&cashier.token, sale.id).is_err());
+        assert!(svc.list_sales(&cashier.token, None, None, None, 50).unwrap().is_empty());
+        assert!(svc
+            .update_sale(
+                &cashier.token,
+                UpdateSaleRequest {
+                    id: sale.id,
+                    items: vec![CartLineInput {
+                        product_id: prod.id,
+                        qty: 1.0,
+                        unit_price_paise: None,
+                        line_discount_paise: 0,
+                    }],
+                    customer_id: None,
+                    supply_type: SupplyType::Intra,
+                    discount_type: DiscountType::None,
+                    discount_value: 0.0,
+                    tax_inclusive: Some(true),
+                    payment_method: "cash".into(),
+                    cash_paise: 0,
+                    upi_paise: 0,
+                    card_paise: 0,
+                    tendered_paise: 500_000,
+                    notes: String::new(),
+                },
+            )
+            .is_err());
+        assert!(svc.get_sale(&admin.token, sale.id).is_ok());
+    }
+
+    #[test]
+    fn encrypted_db_persistence_tamper_and_backup() {
+        let dir = std::env::temp_dir().join(format!("tilvosmartbills_enc_test_{}", random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_file = dir.join("retail_pos.db.enc");
+
+        // Create encrypted DB & persist a sale
+        let inv_no = {
+            let svc = PosService::open_with_mode(&db_file, true).unwrap();
+            let admin = svc.login("admin", "admin123").unwrap();
+            let prod = svc.list_products(&admin.token, None, None, false, false).unwrap()[0].clone();
+            let sale = svc
+                .checkout(
+                    &admin.token,
+                    CheckoutRequest {
+                        items: vec![CartLineInput {
+                            product_id: prod.id,
+                            qty: 1.0,
+                            unit_price_paise: None,
+                            line_discount_paise: 0,
+                        }],
+                        customer_id: None,
+                        supply_type: SupplyType::Intra,
+                        discount_type: DiscountType::None,
+                        discount_value: 0.0,
+                        tax_inclusive: Some(true),
+                        payment_method: "cash".into(),
+                        cash_paise: 0,
+                        upi_paise: 0,
+                        card_paise: 0,
+                        tendered_paise: 500_000,
+                        notes: "Encrypted sale".into(),
+                        held_bill_id: None,
+                    },
+                )
+                .unwrap();
+
+            // Verify on-disk file is encrypted (starts with BPOSENC1, NOT SQLite format 3)
+            let raw = std::fs::read(&db_file).unwrap();
+            assert_eq!(&raw[..8], crypto::ENC_MAGIC);
+            assert!(!raw.starts_with(b"SQLite format 3"));
+
+            // Verify backup is also encrypted
+            let bk_path = svc.backup_database(&admin.token, "").unwrap();
+            assert!(bk_path.ends_with(".db.enc"));
+            let bk_raw = std::fs::read(&bk_path).unwrap();
+            assert_eq!(&bk_raw[..8], crypto::ENC_MAGIC);
+            sale.invoice_no
+        };
+
+        // Reopen encrypted DB and verify data survived
+        {
+            let svc = PosService::open_with_mode(&db_file, true).unwrap();
+            let admin = svc.login("admin", "admin123").unwrap();
+            let sales = svc.list_sales(&admin.token, None, None, None, 20).unwrap();
+            assert_eq!(sales.len(), 1);
+            assert_eq!(sales[0].invoice_no, inv_no);
+        }
+
+        // Flip 1 byte -> must fail decryption
+        let mut tampered = std::fs::read(&db_file).unwrap();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x01;
+        std::fs::write(&db_file, tampered).unwrap();
+        assert!(PosService::open(&db_file).is_err());
+
+        // Clean up temp test directory
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn categories_auto_insert_rename_and_delete_guard() {
+        let svc = PosService::open_in_memory_demo().unwrap();
+        let cashier = svc.login("cashier", "cashier123").unwrap();
+        let admin = svc.login("admin", "admin123").unwrap();
+
+        // Cashier blocked from category management
+        assert!(svc.list_category_records(&cashier.token).is_err());
+        assert!(svc
+            .upsert_category(
+                &cashier.token,
+                UpsertCategoryRequest {
+                    id: None,
+                    name: "Blocked".into(),
+                },
+            )
+            .is_err());
+
+        // Adding a product with a brand-new category auto-inserts it into categories table
+        let prod = svc
+            .upsert_product(
+                &admin.token,
+                UpsertProductRequest {
+                    id: None,
+                    sku: "CAT-001".into(),
+                    barcode: String::new(),
+                    name: "Organic Honey".into(),
+                    category: "Wellness".into(),
+                    hsn_code: "0409".into(),
+                    unit: "jar".into(),
+                    price_paise: 32000,
+                    cost_paise: 24000,
+                    gst_rate_bps: 500,
+                    stock_qty: 10.0,
+                    low_stock_threshold: 2.0,
+                    active: true,
+                },
+            )
+            .unwrap();
+        let cats = svc.list_category_records(&admin.token).unwrap();
+        let wellness = cats.iter().find(|c| c.name == "Wellness").unwrap().clone();
+        assert_eq!(wellness.product_count, 1);
+
+        // Delete blocked while product uses it
+        assert!(svc.delete_category(&admin.token, wellness.id).is_err());
+
+        // Rename propagates to product
+        let renamed = svc
+            .upsert_category(
+                &admin.token,
+                UpsertCategoryRequest {
+                    id: Some(wellness.id),
+                    name: "Health & Wellness".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(renamed.name, "Health & Wellness");
+        assert_eq!(renamed.product_count, 1);
+        let fetched = svc
+            .list_products(&admin.token, Some(&prod.sku), None, false, false)
+            .unwrap();
+        assert_eq!(fetched[0].category, "Health & Wellness");
+
+        // Unused category can be created and deleted
+        let temp_cat = svc
+            .upsert_category(
+                &admin.token,
+                UpsertCategoryRequest {
+                    id: None,
+                    name: "Temp Unused".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(temp_cat.product_count, 0);
+        assert!(svc.delete_category(&cashier.token, temp_cat.id).is_err());
+        svc.delete_category(&admin.token, temp_cat.id).unwrap();
+    }
+
+    #[test]
+    fn refund_password_toggle_repurchase_and_expenses_tracker() {
+        let svc = PosService::open_in_memory_demo().unwrap();
+        let cashier = svc.login("cashier", "cashier123").unwrap();
+        let admin = svc.login("admin", "admin123").unwrap();
+        let prod = svc.list_products(&admin.token, None, None, false, false).unwrap()[0].clone();
+        let start_stock = prod.stock_qty;
+
+        // Place a bill and refund with default require_refund_password=true
+        let sale = svc
+            .checkout(
+                &admin.token,
+                CheckoutRequest {
+                    items: vec![CartLineInput {
+                        product_id: prod.id,
+                        qty: 2.0,
+                        unit_price_paise: None,
+                        line_discount_paise: 0,
+                    }],
+                    customer_id: Some(1),
+                    supply_type: SupplyType::Intra,
+                    discount_type: DiscountType::Percent,
+                    discount_value: 10.0,
+                    tax_inclusive: Some(true),
+                    payment_method: "upi".into(),
+                    cash_paise: 0,
+                    upi_paise: 0,
+                    card_paise: 0,
+                    tendered_paise: 0,
+                    notes: "Original sale".into(),
+                    held_bill_id: None,
+                },
+            )
+            .unwrap();
+
+        assert!(svc.refund_sale(&admin.token, sale.id, "No pw", None).is_err());
+        let refunded = svc
+            .refund_sale(&admin.token, sale.id, "Customer return", Some("admin123"))
+            .unwrap();
+        assert_eq!(refunded.status, "refunded");
+
+        // Cashier cannot repurchase
+        assert!(svc
+            .repurchase_sale(
+                &cashier.token,
+                RepurchaseSaleRequest {
+                    id: sale.id,
+                    payment_method: "cash".into(),
+                    cash_paise: 0,
+                    upi_paise: 0,
+                    card_paise: 0,
+                    tendered_paise: sale.grand_total_paise,
+                    notes: String::new(),
+                },
+            )
+            .is_err());
+
+        // Admin repurchases refunded invoice -> new sequential invoice, stock deducted, old stays refunded
+        let rep = svc
+            .repurchase_sale(
+                &admin.token,
+                RepurchaseSaleRequest {
+                    id: sale.id,
+                    payment_method: "cash".into(),
+                    cash_paise: 0,
+                    upi_paise: 0,
+                    card_paise: 0,
+                    tendered_paise: sale.grand_total_paise + 5000,
+                    notes: "Customer changed mind".into(),
+                },
+            )
+            .unwrap();
+        assert_ne!(rep.id, sale.id);
+        assert_ne!(rep.invoice_no, sale.invoice_no);
+        assert_eq!(rep.status, "completed");
+        assert_eq!(rep.grand_total_paise, sale.grand_total_paise);
+        assert!(rep.notes.contains(&sale.invoice_no));
+        assert_eq!(svc.get_sale(&admin.token, sale.id).unwrap().status, "refunded");
+
+        let after_rep = svc.list_products(&admin.token, Some(&prod.sku), None, false, false).unwrap();
+        assert!((after_rep[0].stock_qty - (start_stock - 2.0)).abs() < 1e-6);
+
+        // Toggle require_refund_password = false and show_bill_preview = false
+        let mut settings = svc.get_settings(&admin.token).unwrap();
+        settings.require_refund_password = false;
+        settings.show_bill_preview = false;
+        let saved = svc.update_settings(&admin.token, settings).unwrap();
+        assert!(!saved.require_refund_password);
+        assert!(!saved.show_bill_preview);
+
+        // Refund repurchased bill WITHOUT password succeeds when toggle is off
+        let rep_refunded = svc.refund_sale(&admin.token, rep.id, "No pw needed", None).unwrap();
+        assert_eq!(rep_refunded.status, "refunded");
+
+        // Shop Expenses Tracker (admin-only CRUD + CSV + SalesReport integration)
+        assert!(svc.list_expenses(&cashier.token, None, None, None, None, 50).is_err());
+        let exp = svc
+            .upsert_expense(
+                &admin.token,
+                UpsertExpenseRequest {
+                    id: None,
+                    expense_date: String::new(),
+                    category: "Rent".into(),
+                    description: "Shop Monthly Electricity".into(),
+                    amount_paise: 150000,
+                    payment_method: "upi".into(),
+                    vendor: "BESCOM".into(),
+                    notes: "Counter meter".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(exp.amount_paise, 150000);
+        let csv_out = svc.export_expenses_csv(&admin.token, None, None).unwrap();
+        assert!(csv_out.contains("Shop Monthly Electricity"));
+
+        // Make one live sale so report net cash flow is non-zero
+        let live_sale = svc
+            .checkout(
+                &admin.token,
+                CheckoutRequest {
+                    items: vec![CartLineInput {
+                        product_id: prod.id,
+                        qty: 1.0,
+                        unit_price_paise: None,
+                        line_discount_paise: 0,
+                    }],
+                    customer_id: None,
+                    supply_type: SupplyType::Intra,
+                    discount_type: DiscountType::None,
+                    discount_value: 0.0,
+                    tax_inclusive: Some(true),
+                    payment_method: "cash".into(),
+                    cash_paise: 0,
+                    upi_paise: 0,
+                    card_paise: 0,
+                    tendered_paise: 500_000,
+                    notes: String::new(),
+                    held_bill_id: None,
+                },
+            )
+            .unwrap();
+
+        let admin_report = svc.get_sales_report(&admin.token, None, None).unwrap();
+        assert_eq!(admin_report.total_expenses_paise, 150000);
+        assert_eq!(
+            admin_report.net_cash_flow_paise,
+            live_sale.grand_total_paise - 150000
+        );
+
+        let cashier_report = svc.get_sales_report(&cashier.token, None, None).unwrap();
+        assert_eq!(cashier_report.total_expenses_paise, 0);
+
+        assert!(svc.delete_expense(&cashier.token, exp.id).is_err());
+        svc.delete_expense(&admin.token, exp.id).unwrap();
+        assert!(svc.list_expenses(&admin.token, None, None, None, None, 50).unwrap().is_empty());
+    }
+
+    #[test]
+    fn invoice_sequence_rolls_past_9999() {
+        let svc = PosService::open_in_memory_demo().unwrap();
+        let conn = svc.lock();
+        let year = Local::now().format("%Y").to_string();
+        let inv9999 = format!("INV-{}-9999", year);
+        conn.execute(
+            "INSERT INTO sales (
+                invoice_no, subtotal_paise, taxable_paise, grand_total_paise, payment_method, status, created_at
+             ) VALUES (?1, 100, 100, 100, 'cash', 'completed', '2026-01-01 00:00:00')",
+            params![inv9999],
+        )
+        .unwrap();
+        let next1 = PosService::next_invoice_no(&conn, "INV").unwrap();
+        assert_eq!(next1, format!("INV-{}-10000", year));
+        conn.execute(
+            "INSERT INTO sales (
+                invoice_no, subtotal_paise, taxable_paise, grand_total_paise, payment_method, status, created_at
+             ) VALUES (?1, 100, 100, 100, 'cash', 'completed', '2026-01-01 00:00:01')",
+            params![next1],
+        )
+        .unwrap();
+        let next2 = PosService::next_invoice_no(&conn, "INV").unwrap();
+        assert_eq!(next2, format!("INV-{}-10001", year));
+    }
+}

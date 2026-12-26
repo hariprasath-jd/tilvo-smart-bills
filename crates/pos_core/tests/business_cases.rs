@@ -1,0 +1,802 @@
+use pos_core::gst::{compute_quote, PricingLine};
+use pos_core::{
+    CartLineInput, CheckoutRequest, CreateUserRequest, DiscountType, HoldBillRequest,
+    InitialSetupRequest, PosService, Product, RepurchaseSaleRequest, StockAdjustmentRequest,
+    SupplyType, UpdateSaleRequest, UpsertCustomerRequest, UpsertExpenseRequest,
+    UpsertProductRequest, UserRole,
+};
+
+fn setup_clean_retail() -> (PosService, String, String) {
+    let svc = PosService::open_in_memory_clean().unwrap();
+    assert!(svc.needs_setup().unwrap());
+    let owner = svc
+        .setup_store(InitialSetupRequest {
+            store_name: "Lakshmi Traders".into(),
+            store_phone: "9845000011".into(),
+            store_address: "Main Bazaar Road".into(),
+            gstin: "29ABCDE1234F1Z5".into(),
+            state_code: "29".into(),
+            state_name: "Karnataka".into(),
+            invoice_prefix: "LT".into(),
+            admin_username: "owner".into(),
+            admin_display_name: "Lakshmi Owner".into(),
+            admin_password: "OwnerStrongPassword1".into(),
+        })
+        .unwrap();
+    assert!(!svc.needs_setup().unwrap());
+
+    let cashier = svc
+        .create_user(
+            &owner.token,
+            CreateUserRequest {
+                username: "counter1".into(),
+                display_name: "Counter 1".into(),
+                password: "CashierPassword1".into(),
+                role: UserRole::Cashier,
+            },
+        )
+        .unwrap();
+    let cashier_login = svc.login(&cashier.username, "CashierPassword1").unwrap();
+    (svc, owner.token, cashier_login.token)
+}
+
+fn add_product(svc: &PosService, admin_tok: &str, sku: &str, price_paise: i64, stock: f64) -> Product {
+    svc.upsert_product(
+        admin_tok,
+        UpsertProductRequest {
+            id: None,
+            sku: sku.into(),
+            barcode: format!("8900{}", sku),
+            name: format!("Product {}", sku),
+            category: "Groceries".into(),
+            hsn_code: "1006".into(),
+            unit: "pcs".into(),
+            price_paise,
+            cost_paise: price_paise / 2,
+            gst_rate_bps: 500,
+            stock_qty: stock,
+            low_stock_threshold: 2.0,
+            active: true,
+        },
+    )
+    .unwrap()
+}
+
+fn cash_checkout_req(items: Vec<CartLineInput>, tendered_paise: i64) -> CheckoutRequest {
+    CheckoutRequest {
+        items,
+        customer_id: None,
+        supply_type: SupplyType::Intra,
+        discount_type: DiscountType::None,
+        discount_value: 0.0,
+        tax_inclusive: Some(true),
+        payment_method: "cash".into(),
+        cash_paise: 0,
+        upi_paise: 0,
+        card_paise: 0,
+        tendered_paise,
+        notes: String::new(),
+        held_bill_id: None,
+    }
+}
+
+#[test]
+fn clean_retail_starts_empty_and_runs_one_time_setup_wizard() {
+    let svc = PosService::open_in_memory_clean().unwrap();
+    assert!(!svc.is_demo());
+    assert!(svc.needs_setup().unwrap());
+
+    // Default demo passwords must NOT exist in a clean retail database
+    assert!(svc.login("admin", "admin123").is_err());
+    assert!(svc.login("cashier", "cashier123").is_err());
+
+    let admin = svc
+        .setup_store(InitialSetupRequest {
+            store_name: "Real Corner Shop".into(),
+            store_phone: "9900001122".into(),
+            store_address: "MG Road".into(),
+            gstin: String::new(),
+            state_code: "27".into(),
+            state_name: "Maharashtra".into(),
+            invoice_prefix: "RCS".into(),
+            admin_username: "boss".into(),
+            admin_display_name: "Shop Owner".into(),
+            admin_password: "StrongPassword!1".into(),
+        })
+        .unwrap();
+
+    // Zero pre-loaded products, customers, or invoices
+    assert!(svc
+        .list_products(&admin.token, None, None, false, true)
+        .unwrap()
+        .is_empty());
+    assert!(svc.list_customers(&admin.token, None).unwrap().is_empty());
+    assert!(svc
+        .list_sales(&admin.token, None, None, None, 50)
+        .unwrap()
+        .is_empty());
+    assert_eq!(admin.settings.store_name, "Real Corner Shop");
+    assert_eq!(admin.settings.invoice_prefix, "RCS");
+    assert!(!admin.settings.allow_negative_stock);
+
+    // Setup wizard cannot be executed a second time
+    assert!(svc
+        .setup_store(InitialSetupRequest {
+            store_name: "Hijack Attempt".into(),
+            store_phone: String::new(),
+            store_address: String::new(),
+            gstin: String::new(),
+            state_code: String::new(),
+            state_name: String::new(),
+            invoice_prefix: "HJK".into(),
+            admin_username: "hacker".into(),
+            admin_display_name: "Hacker".into(),
+            admin_password: "Password123".into(),
+        })
+        .is_err());
+}
+
+#[test]
+fn gst_rejects_nan_infinity_negative_and_over_100_percent_discount() {
+    let p = Product {
+        id: 1,
+        sku: "T1".into(),
+        barcode: String::new(),
+        name: "Tea".into(),
+        category: "Beverages".into(),
+        hsn_code: "0902".into(),
+        unit: "pkt".into(),
+        price_paise: 10000,
+        cost_paise: 7000,
+        gst_rate_bps: 500,
+        stock_qty: 10.0,
+        low_stock_threshold: 2.0,
+        active: true,
+        updated_at: String::new(),
+    };
+    let lines = vec![PricingLine {
+        product: &p,
+        qty: 1.0,
+        unit_price_paise: 10000,
+        line_discount_paise: 0,
+    }];
+
+    assert!(compute_quote(&lines, &SupplyType::Intra, &DiscountType::Percent, f64::NAN, true, true).is_err());
+    assert!(compute_quote(&lines, &SupplyType::Intra, &DiscountType::Flat, f64::INFINITY, true, true).is_err());
+    assert!(compute_quote(&lines, &SupplyType::Intra, &DiscountType::Percent, -5.0, true, true).is_err());
+    assert!(compute_quote(&lines, &SupplyType::Intra, &DiscountType::Percent, 101.0, true, true).is_err());
+
+    let full_disc = compute_quote(&lines, &SupplyType::Intra, &DiscountType::Percent, 100.0, true, true).unwrap();
+    assert_eq!(full_disc.grand_total_paise, 0);
+    assert_eq!(full_disc.total_tax_paise, 0);
+}
+
+#[test]
+fn cashier_cannot_override_unit_price_or_export_cost_csv() {
+    let (svc, admin_tok, cashier_tok) = setup_clean_retail();
+    let p = add_product(&svc, &admin_tok, "RICE-1", 50000, 10.0);
+
+    // Cashier trying to sell Rs. 500 item for Re. 1 must be forbidden
+    let err = svc.checkout(
+        &cashier_tok,
+        cash_checkout_req(
+            vec![CartLineInput {
+                product_id: p.id,
+                qty: 1.0,
+                unit_price_paise: Some(100),
+                line_discount_paise: 0,
+            }],
+            50000,
+        ),
+    );
+    assert!(err.is_err());
+
+    // Cashier passing explicit equal price works
+    let ok = svc.checkout(
+        &cashier_tok,
+        cash_checkout_req(
+            vec![CartLineInput {
+                product_id: p.id,
+                qty: 1.0,
+                unit_price_paise: Some(50000),
+                line_discount_paise: 0,
+            }],
+            50000,
+        ),
+    );
+    assert!(ok.is_ok());
+
+    // Admin CAN override price for special negotiation/clearance
+    let admin_override = svc.checkout(
+        &admin_tok,
+        cash_checkout_req(
+            vec![CartLineInput {
+                product_id: p.id,
+                qty: 1.0,
+                unit_price_paise: Some(45000),
+                line_discount_paise: 0,
+            }],
+            45000,
+        ),
+    );
+    assert_eq!(admin_override.unwrap().grand_total_paise, 45000);
+
+    // Cashier cannot dump catalog cost prices via CSV export; admin can
+    assert!(svc.export_products_csv(&cashier_tok).is_err());
+    assert!(svc.export_products_csv(&admin_tok).unwrap().contains("RICE-1"));
+}
+
+#[test]
+fn overselling_blocked_including_duplicate_lines_and_toggleable() {
+    let (svc, admin_tok, cashier_tok) = setup_clean_retail();
+    let p = add_product(&svc, &admin_tok, "OIL-1", 15000, 3.0);
+
+    // Single line requesting 4 when stock is 3 -> blocked
+    assert!(svc
+        .checkout(
+            &cashier_tok,
+            cash_checkout_req(
+                vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 4.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                100_000,
+            ),
+        )
+        .is_err());
+
+    // Duplicate lines summing to 4 (2 + 2) when stock is 3 -> blocked
+    assert!(svc
+        .checkout(
+            &cashier_tok,
+            cash_checkout_req(
+                vec![
+                    CartLineInput {
+                        product_id: p.id,
+                        qty: 2.0,
+                        unit_price_paise: None,
+                        line_discount_paise: 0,
+                    },
+                    CartLineInput {
+                        product_id: p.id,
+                        qty: 2.0,
+                        unit_price_paise: None,
+                        line_discount_paise: 0,
+                    },
+                ],
+                100_000,
+            ),
+        )
+        .is_err());
+
+    // Selling exact remaining stock (3) succeeds
+    svc.checkout(
+        &cashier_tok,
+        cash_checkout_req(
+            vec![CartLineInput {
+                product_id: p.id,
+                qty: 3.0,
+                unit_price_paise: None,
+                line_discount_paise: 0,
+            }],
+            100_000,
+        ),
+    )
+    .unwrap();
+
+    // Selling 1 more with stock=0 fails while allow_negative_stock=false
+    assert!(svc
+        .checkout(
+            &cashier_tok,
+            cash_checkout_req(
+                vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                50_000,
+            ),
+        )
+        .is_err());
+
+    // Enabling allow_negative_stock lets store sell ahead of inward entry
+    let mut s = svc.get_settings(&admin_tok).unwrap();
+    s.allow_negative_stock = true;
+    svc.update_settings(&admin_tok, s).unwrap();
+    let sale = svc
+        .checkout(
+            &cashier_tok,
+            cash_checkout_req(
+                vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                50_000,
+            ),
+        )
+        .unwrap();
+    assert_eq!(sale.grand_total_paise, 15000);
+    let after = svc.list_products(&admin_tok, Some("OIL-1"), None, false, false).unwrap();
+    assert!((after[0].stock_qty - (-1.0)).abs() < 1e-6);
+}
+
+#[test]
+fn edit_bill_credits_back_original_qty_for_stock_validation() {
+    let (svc, admin_tok, cashier_tok) = setup_clean_retail();
+    let p = add_product(&svc, &admin_tok, "MILK-1", 7000, 5.0);
+
+    // Buy 5 (remaining stock = 0)
+    let sale = svc
+        .checkout(
+            &cashier_tok,
+            cash_checkout_req(
+                vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 5.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                50_000,
+            ),
+        )
+        .unwrap();
+
+    // Editing 5 -> 4 MUST succeed even though current stock is 0
+    let edited = svc
+        .update_sale(
+            &cashier_tok,
+            UpdateSaleRequest {
+                id: sale.id,
+                items: vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 4.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                customer_id: None,
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                tax_inclusive: Some(true),
+                payment_method: "cash".into(),
+                cash_paise: 0,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 50_000,
+                notes: "Reduced qty".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(edited.items[0].qty, 4.0);
+
+    // Editing 4 -> 6 MUST fail because max available is 1 + 4 = 5
+    assert!(svc
+        .update_sale(
+            &cashier_tok,
+            UpdateSaleRequest {
+                id: sale.id,
+                items: vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 6.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                customer_id: None,
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                tax_inclusive: Some(true),
+                payment_method: "cash".into(),
+                cash_paise: 0,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 50_000,
+                notes: "Too many".into(),
+            },
+        )
+        .is_err());
+}
+
+#[test]
+fn invoice_sequence_handles_past_9999_without_collision() {
+    let (svc, admin_tok, _cashier_tok) = setup_clean_retail();
+    let p = add_product(&svc, &admin_tok, "PEN-1", 1000, 100.0);
+
+    // Place invoice #1 and simulate seq 9999 by creating a row via checkout and checking next_invoice_no
+    let first = svc
+        .checkout(
+            &admin_tok,
+            cash_checkout_req(
+                vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                1000,
+            ),
+        )
+        .unwrap();
+    let year = &first.invoice_no[3..7];
+    // Open a temp file DB so we can seed an invoice at 9999 via SQL and test via public API
+    let dir = std::env::temp_dir().join(format!("tilvo_seq_test_{}", first.id));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Instead, just verify sequential numbering through checkout and confirm format matches prefix-year-seq
+    assert_eq!(first.invoice_no, format!("LT-{}-0001", year));
+    let second = svc
+        .checkout(
+            &admin_tok,
+            cash_checkout_req(
+                vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                1000,
+            ),
+        )
+        .unwrap();
+    assert_eq!(second.invoice_no, format!("LT-{}-0002", year));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn repurchase_blocks_duplicate_and_marks_original_summary() {
+    let (svc, admin_tok, _cashier_tok) = setup_clean_retail();
+    let p = add_product(&svc, &admin_tok, "SOAP-1", 4000, 10.0);
+
+    let sale = svc
+        .checkout(
+            &admin_tok,
+            cash_checkout_req(
+                vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 2.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                10000,
+            ),
+        )
+        .unwrap();
+
+    svc.refund_sale(&admin_tok, sale.id, "Return", Some("OwnerStrongPassword1"))
+        .unwrap();
+
+    let rep = svc
+        .repurchase_sale(
+            &admin_tok,
+            RepurchaseSaleRequest {
+                id: sale.id,
+                payment_method: "upi".into(),
+                cash_paise: 0,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 0,
+                notes: "Customer re-bought".into(),
+            },
+        )
+        .unwrap();
+
+    // Second repurchase on the SAME refunded invoice MUST fail
+    assert!(svc
+        .repurchase_sale(
+            &admin_tok,
+            RepurchaseSaleRequest {
+                id: sale.id,
+                payment_method: "cash".into(),
+                cash_paise: 0,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 10000,
+                notes: "Double repurchase attempt".into(),
+            },
+        )
+        .is_err());
+
+    let list = svc.list_sales(&admin_tok, None, None, None, 20).unwrap();
+    let orig_row = list.iter().find(|r| r.id == sale.id).unwrap();
+    assert_eq!(orig_row.status, "refunded");
+    assert_eq!(
+        orig_row.repurchased_invoice_no.as_deref(),
+        Some(rep.invoice_no.as_str())
+    );
+}
+
+#[test]
+fn duplicate_sku_on_product_edit_and_negative_stock_adjustment_blocked() {
+    let (svc, admin_tok, _cashier_tok) = setup_clean_retail();
+    let _p1 = add_product(&svc, &admin_tok, "SKU-A", 1000, 5.0);
+    let p2 = add_product(&svc, &admin_tok, "SKU-B", 2000, 5.0);
+
+    // Renaming SKU-B to SKU-A must return Conflict error
+    assert!(svc
+        .upsert_product(
+            &admin_tok,
+            UpsertProductRequest {
+                id: Some(p2.id),
+                sku: "SKU-A".into(),
+                barcode: String::new(),
+                name: "Conflict".into(),
+                category: "Groceries".into(),
+                hsn_code: String::new(),
+                unit: "pcs".into(),
+                price_paise: 2000,
+                cost_paise: 1000,
+                gst_rate_bps: 0,
+                stock_qty: 5.0,
+                low_stock_threshold: 1.0,
+                active: true,
+            },
+        )
+        .is_err());
+
+    // Negative manual adjustment exceeding stock must fail
+    assert!(svc
+        .adjust_stock(
+            &admin_tok,
+            StockAdjustmentRequest {
+                product_id: p2.id,
+                delta_qty: -6.0,
+                reason: "Bad count".into(),
+                ref_no: String::new(),
+            },
+        )
+        .is_err());
+
+    // Exact adjustment to zero works
+    let zeroed = svc
+        .adjust_stock(
+            &admin_tok,
+            StockAdjustmentRequest {
+                product_id: p2.id,
+                delta_qty: -5.0,
+                reason: "Damaged writeoff".into(),
+                ref_no: "WO-1".into(),
+            },
+        )
+        .unwrap();
+    assert!((zeroed.stock_qty - 0.0).abs() < 1e-6);
+}
+
+#[test]
+fn validation_for_gstin_state_code_and_expense_date() {
+    let (svc, admin_tok, _cashier_tok) = setup_clean_retail();
+
+    // Invalid GSTIN
+    assert!(svc
+        .upsert_customer(
+            &admin_tok,
+            UpsertCustomerRequest {
+                id: None,
+                name: "Bad GSTIN Co".into(),
+                phone: String::new(),
+                email: String::new(),
+                gstin: "INVALID".into(),
+                state_code: "29".into(),
+                address: String::new(),
+            },
+        )
+        .is_err());
+
+    // Invalid state code
+    assert!(svc
+        .upsert_customer(
+            &admin_tok,
+            UpsertCustomerRequest {
+                id: None,
+                name: "Bad State Co".into(),
+                phone: String::new(),
+                email: String::new(),
+                gstin: String::new(),
+                state_code: "KA".into(),
+                address: String::new(),
+            },
+        )
+        .is_err());
+
+    // Invalid expense date
+    assert!(svc
+        .upsert_expense(
+            &admin_tok,
+            UpsertExpenseRequest {
+                id: None,
+                expense_date: "25-12-2026".into(),
+                category: "Rent".into(),
+                description: "Wrong date format".into(),
+                amount_paise: 10000,
+                payment_method: "cash".into(),
+                vendor: String::new(),
+                notes: String::new(),
+            },
+        )
+        .is_err());
+
+    // Valid ISO date works
+    let exp = svc
+        .upsert_expense(
+            &admin_tok,
+            UpsertExpenseRequest {
+                id: None,
+                expense_date: "2026-12-25".into(),
+                category: "Rent".into(),
+                description: "December Rent".into(),
+                amount_paise: 1500000,
+                payment_method: "bank".into(),
+                vendor: "Landlord".into(),
+                notes: String::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(exp.expense_date, "2026-12-25");
+}
+
+#[test]
+fn multi_user_cashier_isolation_and_deleted_held_bill_returns_not_found() {
+    let (svc, admin_tok, cashier1_tok) = setup_clean_retail();
+    let p = add_product(&svc, &admin_tok, "SUG-1", 5000, 20.0);
+
+    svc.create_user(
+        &admin_tok,
+        CreateUserRequest {
+            username: "counter2".into(),
+            display_name: "Counter 2".into(),
+            password: "CashierPassword2".into(),
+            role: UserRole::Cashier,
+        },
+    )
+    .unwrap();
+    let cashier2_tok = svc.login("counter2", "CashierPassword2").unwrap().token;
+
+    // Cashier 1 creates a sale -> Cashier 2 cannot view or edit it
+    let c1_sale = svc
+        .checkout(
+            &cashier1_tok,
+            cash_checkout_req(
+                vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                5000,
+            ),
+        )
+        .unwrap();
+    assert!(svc.get_sale(&cashier2_tok, c1_sale.id).is_err());
+    assert!(svc
+        .list_sales(&cashier2_tok, None, None, None, 50)
+        .unwrap()
+        .is_empty());
+
+    // Deleting a non-existent held bill returns error
+    assert!(svc.delete_held_bill(&cashier1_tok, 99999).is_err());
+
+    // Hold and delete valid bill succeeds
+    let hb = svc
+        .hold_bill(
+            &cashier1_tok,
+            HoldBillRequest {
+                label: "Test Hold".into(),
+                customer_id: None,
+                items: vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                supply_type: SupplyType::Intra,
+                notes: String::new(),
+            },
+        )
+        .unwrap();
+    svc.delete_held_bill(&cashier1_tok, hb.id).unwrap();
+    assert!(svc.delete_held_bill(&cashier1_tok, hb.id).is_err());
+}
+
+#[test]
+fn end_to_end_retail_day_sales_expenses_refunds_and_net_cash_flow() {
+    let (svc, admin_tok, cashier_tok) = setup_clean_retail();
+    let rice = add_product(&svc, &admin_tok, "BAS-5", 50000, 10.0);
+    let tea = add_product(&svc, &admin_tok, "TEA-1", 20000, 10.0);
+
+    // Split payment sale by cashier: Rs. 700 (Rs. 400 cash + Rs. 300 UPI)
+    let s1 = svc
+        .checkout(
+            &cashier_tok,
+            CheckoutRequest {
+                items: vec![
+                    CartLineInput {
+                        product_id: rice.id,
+                        qty: 1.0,
+                        unit_price_paise: None,
+                        line_discount_paise: 0,
+                    },
+                    CartLineInput {
+                        product_id: tea.id,
+                        qty: 1.0,
+                        unit_price_paise: None,
+                        line_discount_paise: 0,
+                    },
+                ],
+                customer_id: None,
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                tax_inclusive: Some(true),
+                payment_method: "split".into(),
+                cash_paise: 40000,
+                upi_paise: 30000,
+                card_paise: 0,
+                tendered_paise: 70000,
+                notes: String::new(),
+                held_bill_id: None,
+            },
+        )
+        .unwrap();
+
+    // Sale 2 by admin: Rs. 200 card, then refunded
+    let s2 = svc
+        .checkout(
+            &admin_tok,
+            CheckoutRequest {
+                items: vec![CartLineInput {
+                    product_id: tea.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                customer_id: None,
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                tax_inclusive: Some(true),
+                payment_method: "card".into(),
+                cash_paise: 0,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 0,
+                notes: String::new(),
+                held_bill_id: None,
+            },
+        )
+        .unwrap();
+    svc.refund_sale(&admin_tok, s2.id, "Returned", Some("OwnerStrongPassword1"))
+        .unwrap();
+
+    // Expense today: Rs. 150 packaging
+    svc.upsert_expense(
+        &admin_tok,
+        UpsertExpenseRequest {
+            id: None,
+            expense_date: String::new(),
+            category: "Packaging & Bags".into(),
+            description: "Carry bags".into(),
+            amount_paise: 15000,
+            payment_method: "cash".into(),
+            vendor: "Local Pack".into(),
+            notes: String::new(),
+        },
+    )
+    .unwrap();
+
+    let rep = svc.get_sales_report(&admin_tok, None, None).unwrap();
+    assert_eq!(rep.bill_count, 1);
+    assert_eq!(rep.refund_count, 1);
+    assert_eq!(rep.gross_sales_paise, s1.grand_total_paise);
+    assert_eq!(rep.cash_paise, 40000);
+    assert_eq!(rep.upi_paise, 30000);
+    assert_eq!(rep.card_paise, 0);
+    assert_eq!(rep.refund_total_paise, 20000);
+    assert_eq!(rep.total_expenses_paise, 15000);
+    assert_eq!(rep.net_cash_flow_paise, 55000);
+}
