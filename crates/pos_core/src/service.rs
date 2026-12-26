@@ -158,7 +158,11 @@ impl PosService {
     /// Returns true on a clean retail install before the owner completes initial setup.
     pub fn needs_setup(&self) -> PosResult<bool> {
         let conn = self.lock();
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE role != 'superadmin'",
+            [],
+            |r| r.get(0),
+        )?;
         Ok(count == 0)
     }
 
@@ -192,10 +196,14 @@ impl PosService {
         Ok(s.to_string())
     }
 
-    /// One-time initial setup for a clean retail install (rejected once any user exists).
+    /// One-time initial setup for a clean retail install (rejected once any non-superadmin user exists).
     pub fn setup_store(&self, req: InitialSetupRequest) -> PosResult<LoginResponse> {
         let conn = self.lock();
-        let existing: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+        let existing: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE role != 'superadmin'",
+            [],
+            |r| r.get(0),
+        )?;
         if existing > 0 {
             return Err(PosError::Conflict(
                 "Store setup is already completed".into(),
@@ -212,6 +220,16 @@ impl PosService {
         if username.len() < 3 {
             return Err(PosError::Validation(
                 "Admin username must be at least 3 characters".into(),
+            ));
+        }
+        let dup_uname: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE username = ?1",
+            params![username],
+            |r| r.get(0),
+        )?;
+        if dup_uname > 0 {
+            return Err(PosError::Conflict(
+                "That username is reserved; please choose another".into(),
             ));
         }
         if display_name.is_empty() {
@@ -250,8 +268,8 @@ impl PosService {
             }
         }
         tx.execute(
-            "INSERT INTO users (username, display_name, password_hash, role, active, created_at)
-             VALUES (?1, ?2, ?3, 'admin', 1, ?4)",
+            "INSERT INTO users (username, display_name, password_hash, role, active, font_size, created_at)
+             VALUES (?1, ?2, ?3, 'admin', 1, 'normal', ?4)",
             params![username, display_name, hash_password(&req.admin_password), now],
         )?;
         let user_id = tx.last_insert_rowid();
@@ -270,6 +288,7 @@ impl PosService {
                 display_name,
                 role: UserRole::Admin,
                 active: true,
+                font_size: "normal".to_string(),
                 created_at: now,
             },
             settings,
@@ -309,7 +328,7 @@ impl PosService {
             return Err(PosError::Unauthorized);
         }
         conn.query_row(
-            "SELECT u.id, u.username, u.display_name, u.role, u.active, u.created_at
+            "SELECT u.id, u.username, u.display_name, u.role, u.active, COALESCE(u.font_size, 'normal'), u.created_at
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              WHERE s.token = ?1 AND u.active = 1",
@@ -321,7 +340,8 @@ impl PosService {
                     display_name: r.get(2)?,
                     role: UserRole::from_db(&r.get::<_, String>(3)?),
                     active: r.get::<_, i64>(4)? != 0,
-                    created_at: r.get(5)?,
+                    font_size: normalize_font_size(&r.get::<_, String>(5)?),
+                    created_at: r.get(6)?,
                 })
             },
         )
@@ -331,12 +351,27 @@ impl PosService {
 
     fn require_admin(conn: &Connection, token: &str) -> PosResult<User> {
         let user = Self::require_user(conn, token)?;
-        if user.role != UserRole::Admin {
+        if !user.role.is_admin_or_above() {
             return Err(PosError::Forbidden(
                 "Administrator access required".to_string(),
             ));
         }
         Ok(user)
+    }
+
+    fn require_super_admin(conn: &Connection, token: &str) -> PosResult<User> {
+        let user = Self::require_user(conn, token)?;
+        if !user.role.is_super_admin() {
+            return Err(PosError::Forbidden(
+                "Super Admin access required".to_string(),
+            ));
+        }
+        Ok(user)
+    }
+
+    pub fn require_super_admin_token(&self, token: &str) -> PosResult<User> {
+        let conn = self.lock();
+        Self::require_super_admin(&conn, token)
     }
 
     fn load_settings(conn: &Connection) -> PosResult<StoreSettings> {
@@ -358,9 +393,9 @@ impl PosService {
 
     pub fn login(&self, username: &str, password: &str) -> PosResult<LoginResponse> {
         let conn = self.lock();
-        let row: Option<(i64, String, String, String, String, i64, String)> = conn
+        let row: Option<(i64, String, String, String, String, i64, String, String)> = conn
             .query_row(
-                "SELECT id, username, display_name, password_hash, role, active, created_at
+                "SELECT id, username, display_name, password_hash, role, active, COALESCE(font_size, 'normal'), created_at
                  FROM users WHERE username = ?1",
                 params![username.trim()],
                 |r| {
@@ -372,12 +407,14 @@ impl PosService {
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get(7)?,
                     ))
                 },
             )
             .optional()?;
 
-        let Some((id, uname, display_name, pw_hash, role, active, created_at)) = row else {
+        let Some((id, uname, display_name, pw_hash, role, active, font_size, created_at)) = row
+        else {
             return Err(PosError::Validation(
                 "Invalid username or password".to_string(),
             ));
@@ -409,6 +446,7 @@ impl PosService {
                 display_name,
                 role: UserRole::from_db(&role),
                 active: true,
+                font_size: normalize_font_size(&font_size),
                 created_at,
             },
             settings,
@@ -429,11 +467,24 @@ impl PosService {
         Ok((user, settings))
     }
 
+    pub fn set_my_font_size(&self, token: &str, font_size: &str) -> PosResult<User> {
+        let conn = self.lock();
+        let mut user = Self::require_user(&conn, token)?;
+        let normalized = normalize_font_size(font_size);
+        conn.execute(
+            "UPDATE users SET font_size = ?1 WHERE id = ?2",
+            params![normalized, user.id],
+        )?;
+        self.persist(&conn)?;
+        user.font_size = normalized;
+        Ok(user)
+    }
+
     pub fn list_users(&self, token: &str) -> PosResult<Vec<User>> {
         let conn = self.lock();
-        let _admin = Self::require_admin(&conn, token)?;
+        let _su = Self::require_super_admin(&conn, token)?;
         let mut stmt = conn.prepare(
-            "SELECT id, username, display_name, role, active, created_at FROM users ORDER BY id ASC",
+            "SELECT id, username, display_name, role, active, COALESCE(font_size, 'normal'), created_at FROM users ORDER BY id ASC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(User {
@@ -442,7 +493,8 @@ impl PosService {
                 display_name: r.get(2)?,
                 role: UserRole::from_db(&r.get::<_, String>(3)?),
                 active: r.get::<_, i64>(4)? != 0,
-                created_at: r.get(5)?,
+                font_size: normalize_font_size(&r.get::<_, String>(5)?),
+                created_at: r.get(6)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -450,7 +502,7 @@ impl PosService {
 
     pub fn create_user(&self, token: &str, req: CreateUserRequest) -> PosResult<User> {
         let conn = self.lock();
-        let _admin = Self::require_admin(&conn, token)?;
+        let _su = Self::require_super_admin(&conn, token)?;
         let username = req.username.trim().to_string();
         let display_name = req.display_name.trim().to_string();
         if username.len() < 3 {
@@ -474,15 +526,17 @@ impl PosService {
         if exists > 0 {
             return Err(PosError::Conflict("Username already exists".into()));
         }
+        let font_size = normalize_font_size(req.font_size.as_deref().unwrap_or("normal"));
         let now = Self::now_str();
         conn.execute(
-            "INSERT INTO users (username, display_name, password_hash, role, active, created_at)
-             VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+            "INSERT INTO users (username, display_name, password_hash, role, active, font_size, created_at)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6)",
             params![
                 username,
                 display_name,
                 hash_password(&req.password),
                 req.role.as_str(),
+                font_size,
                 now
             ],
         )?;
@@ -494,26 +548,51 @@ impl PosService {
             display_name,
             role: req.role,
             active: true,
+            font_size,
             created_at: now,
         })
     }
 
     pub fn update_user(&self, token: &str, req: UpdateUserRequest) -> PosResult<User> {
         let conn = self.lock();
-        let admin = Self::require_admin(&conn, token)?;
-        if req.id == admin.id && !req.active {
+        let su = Self::require_super_admin(&conn, token)?;
+        if req.id == su.id && !req.active {
             return Err(PosError::Validation(
-                "You cannot disable your own active account".into(),
+                "You cannot disable your own active Super Admin account".into(),
             ));
         }
-        if req.id == admin.id && req.role != UserRole::Admin {
+        if req.id == su.id && req.role != UserRole::SuperAdmin {
             return Err(PosError::Validation(
-                "You cannot remove admin role from yourself".into(),
+                "You cannot remove Super Admin role from yourself".into(),
             ));
         }
         let display_name = req.display_name.trim().to_string();
         if display_name.is_empty() {
             return Err(PosError::Validation("Display name is required".into()));
+        }
+        // Prevent losing the last active superadmin
+        if !req.active || req.role != UserRole::SuperAdmin {
+            let cur_role: Option<(String, i64)> = conn
+                .query_row(
+                    "SELECT role, active FROM users WHERE id = ?1",
+                    params![req.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((r, a)) = cur_role {
+                if UserRole::from_db(&r).is_super_admin() && a != 0 {
+                    let other_su: i64 = conn.query_row(
+                        "SELECT COUNT(*) FROM users WHERE role = 'superadmin' AND active = 1 AND id != ?1",
+                        params![req.id],
+                        |r| r.get(0),
+                    )?;
+                    if other_su == 0 {
+                        return Err(PosError::Validation(
+                            "At least one active Super Admin account must remain".into(),
+                        ));
+                    }
+                }
+            }
         }
         let affected = conn.execute(
             "UPDATE users SET display_name = ?1, role = ?2, active = ?3 WHERE id = ?4",
@@ -526,6 +605,13 @@ impl PosService {
         )?;
         if affected == 0 {
             return Err(PosError::NotFound("User not found".into()));
+        }
+        if let Some(fs) = req.font_size {
+            let normalized = normalize_font_size(&fs);
+            conn.execute(
+                "UPDATE users SET font_size = ?1 WHERE id = ?2",
+                params![normalized, req.id],
+            )?;
         }
         if let Some(new_pw) = req.new_password {
             let trimmed = new_pw.trim();
@@ -546,7 +632,7 @@ impl PosService {
         }
         self.persist(&conn)?;
         conn.query_row(
-            "SELECT id, username, display_name, role, active, created_at FROM users WHERE id = ?1",
+            "SELECT id, username, display_name, role, active, COALESCE(font_size, 'normal'), created_at FROM users WHERE id = ?1",
             params![req.id],
             |r| {
                 Ok(User {
@@ -555,7 +641,8 @@ impl PosService {
                     display_name: r.get(2)?,
                     role: UserRole::from_db(&r.get::<_, String>(3)?),
                     active: r.get::<_, i64>(4)? != 0,
-                    created_at: r.get(5)?,
+                    font_size: normalize_font_size(&r.get::<_, String>(5)?),
+                    created_at: r.get(6)?,
                 })
             },
         )
@@ -1587,7 +1674,7 @@ impl PosService {
         items: &[CartLineInput],
         products: &[Product],
     ) -> PosResult<()> {
-        if user.role == UserRole::Admin {
+        if user.role.is_admin_or_above() {
             return Ok(());
         }
         for (inp, prod) in items.iter().zip(products.iter()) {
@@ -1958,7 +2045,7 @@ impl PosService {
     }
 
     fn ensure_sale_access(user: &User, sale: &SaleRecord, action: &str) -> PosResult<()> {
-        if user.role == UserRole::Admin {
+        if user.role.is_admin_or_above() {
             return Ok(());
         }
         if sale.cashier_id != Some(user.id) {
@@ -2028,7 +2115,7 @@ impl PosService {
         }
         sql.push_str(&format!(" ORDER BY s.id DESC LIMIT {}", limit.clamp(1, 500)));
 
-        let is_admin = user.role == UserRole::Admin;
+        let is_admin = user.role.is_admin_or_above();
         let uid = user.id;
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
@@ -3160,7 +3247,7 @@ impl PosService {
             0
         };
 
-        let total_expenses_paise: i64 = if user.role == UserRole::Admin {
+        let total_expenses_paise: i64 = if user.role.is_admin_or_above() {
             conn.query_row(
                 "SELECT COALESCE(SUM(amount_paise), 0)
                  FROM expenses
@@ -3200,32 +3287,465 @@ impl PosService {
         })
     }
 
-    pub fn backup_database(&self, token: &str, dest_dir: &str) -> PosResult<String> {
-        let conn = self.lock();
-        let _admin = Self::require_admin(&conn, token)?;
+    fn effective_backup_dir(&self, override_dir: &str, conn: &Connection) -> PathBuf {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+        let configured: String = conn
+            .query_row("SELECT value FROM settings WHERE key = 'backup_dir'", [], |r| r.get(0))
+            .unwrap_or_default();
+        if !configured.trim().is_empty() {
+            return PathBuf::from(configured.trim());
+        }
+        Path::new(&self.db_path)
+            .parent()
+            .map(|p| p.join("backups"))
+            .unwrap_or_else(|| PathBuf::from("backups"))
+    }
+
+    fn read_backup_config(&self, conn: &Connection) -> BackupConfig {
+        let get_k = |k: &str| -> String {
+            conn.query_row("SELECT value FROM settings WHERE key = ?", [k], |r| r.get(0))
+                .unwrap_or_default()
+        };
+        let auto_raw = get_k("backup_auto_enabled");
+        let auto_enabled = !matches!(auto_raw.trim(), "false" | "0");
+        let backup_dir = get_k("backup_dir").trim().to_string();
+        let retention_days = get_k("backup_retention_days")
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(30)
+            .clamp(1, 365);
+        let last_date = get_k("backup_last_date").trim().to_string();
+        let last_status = get_k("backup_last_status").trim().to_string();
+        let effective_dir = self
+            .effective_backup_dir("", conn)
+            .to_string_lossy()
+            .to_string();
+        BackupConfig {
+            auto_enabled,
+            backup_dir,
+            effective_dir,
+            retention_days,
+            last_date,
+            last_status,
+        }
+    }
+
+    fn classify_backup_kind(filename: &str) -> &'static str {
+        let lower = filename.to_ascii_lowercase();
+        if lower.starts_with("tilvo_backup_daily_") {
+            "daily"
+        } else if lower.starts_with("tilvo_backup_pre_restore_") {
+            "pre-restore"
+        } else if lower.starts_with("retail_pos_backup_") || lower.starts_with("tilvo_backup_manual_") {
+            "manual"
+        } else {
+            "backup"
+        }
+    }
+
+    fn validate_backup_filename(raw: &str) -> PosResult<String> {
+        let name = raw.trim();
+        if name.is_empty()
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains("..")
+            || !name.to_ascii_lowercase().ends_with(".db.enc")
+        {
+            return Err(PosError::Validation("Invalid backup filename".into()));
+        }
+        Ok(name.to_string())
+    }
+
+    fn write_encrypted_backup_file(
+        &self,
+        conn: &Connection,
+        target_dir: &Path,
+        filename: &str,
+    ) -> PosResult<PathBuf> {
         if self.db_path == ":memory:" {
             return Err(PosError::Validation(
                 "Cannot back up an in-memory database".into(),
             ));
         }
-        let stamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
-        let target_dir = if dest_dir.trim().is_empty() {
-            Path::new(&self.db_path)
-                .parent()
-                .map(|p| p.join("backups"))
-                .unwrap_or_else(|| Path::new("backups").to_path_buf())
-        } else {
-            Path::new(dest_dir.trim()).to_path_buf()
-        };
-        std::fs::create_dir_all(&target_dir)?;
+        std::fs::create_dir_all(target_dir)?;
         let Some(ref key) = self.enc_key else {
             return Err(PosError::Validation("No encryption key active".into()));
         };
         let data = conn.serialize(DatabaseName::Main)?;
         let encrypted = crypto::encrypt_bytes(key, &data)?;
-        let out_path = target_dir.join(format!("retail_pos_backup_{}.db.enc", stamp));
+        let out_path = target_dir.join(filename);
         crypto::atomic_write(&out_path, &encrypted)?;
+        Ok(out_path)
+    }
+
+    fn prune_daily_backups(dir: &Path, retention_days: i64) {
+        let cutoff_secs = (retention_days.max(1) as u64).saturating_mul(86400);
+        let now = std::time::SystemTime::now();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with("tilvo_backup_daily_") || !name.ends_with(".db.enc") {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(age) = now.duration_since(modified) {
+                        if age.as_secs() > cutoff_secs {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn get_backup_config(&self, token: &str) -> PosResult<BackupConfig> {
+        let conn = self.lock();
+        let _su = Self::require_super_admin(&conn, token)?;
+        Ok(self.read_backup_config(&conn))
+    }
+
+    pub fn save_backup_config(
+        &self,
+        token: &str,
+        req: SaveBackupConfigRequest,
+    ) -> PosResult<BackupConfig> {
+        let conn = self.lock();
+        let _su = Self::require_super_admin(&conn, token)?;
+        let retention = req.retention_days.clamp(1, 365);
+        let dir = req.backup_dir.trim();
+        if !dir.is_empty() && self.db_path != ":memory:" {
+            std::fs::create_dir_all(Path::new(dir))?;
+        }
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('backup_auto_enabled', ?)",
+            [if req.auto_enabled { "true" } else { "false" }],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('backup_dir', ?)",
+            [dir],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('backup_retention_days', ?)",
+            [retention.to_string()],
+        )?;
+        self.persist(&conn)?;
+        Ok(self.read_backup_config(&conn))
+    }
+
+    /// Creates today's scheduled encrypted daily backup if enabled and not yet created today.
+    pub fn run_scheduled_backup_if_due(&self) -> PosResult<Option<String>> {
+        if self.db_path == ":memory:" {
+            return Ok(None);
+        }
+        let conn = self.lock();
+        let cfg = self.read_backup_config(&conn);
+        if !cfg.auto_enabled {
+            return Ok(None);
+        }
+        let today = Self::today_str();
+        let target_dir = self.effective_backup_dir("", &conn);
+        let filename = format!("tilvo_backup_daily_{}.db.enc", today);
+        let out_path = target_dir.join(&filename);
+        if cfg.last_date == today && out_path.is_file() {
+            return Ok(None);
+        }
+        if out_path.is_file() {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('backup_last_date', ?)",
+                [&today],
+            )?;
+            let status = format!("Daily backup present ({})", filename);
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('backup_last_status', ?)",
+                [&status],
+            )?;
+            self.persist(&conn)?;
+            Self::prune_daily_backups(&target_dir, cfg.retention_days);
+            return Ok(None);
+        }
+        let created = self.write_encrypted_backup_file(&conn, &target_dir, &filename)?;
+        let status = format!("Created at {}", Self::now_str());
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('backup_last_date', ?)",
+            [&today],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('backup_last_status', ?)",
+            [&status],
+        )?;
+        self.persist(&conn)?;
+        Self::prune_daily_backups(&target_dir, cfg.retention_days);
+        Ok(Some(created.to_string_lossy().to_string()))
+    }
+
+    pub fn backup_database(&self, token: &str, dest_dir: &str) -> PosResult<String> {
+        let conn = self.lock();
+        let _su = Self::require_super_admin(&conn, token)?;
+        let stamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
+        let target_dir = self.effective_backup_dir(dest_dir, &conn);
+        let filename = format!("tilvo_backup_manual_{}.db.enc", stamp);
+        let out_path = self.write_encrypted_backup_file(&conn, &target_dir, &filename)?;
         Ok(out_path.to_string_lossy().to_string())
+    }
+
+    pub fn list_backups(&self, token: &str) -> PosResult<Vec<BackupEntry>> {
+        let conn = self.lock();
+        let _su = Self::require_super_admin(&conn, token)?;
+        let dir = self.effective_backup_dir("", &conn);
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut items: Vec<(u64, BackupEntry)> = Vec::new();
+        for entry in std::fs::read_dir(&dir)?.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let filename = entry.file_name().to_string_lossy().to_string();
+            if !filename.to_ascii_lowercase().ends_with(".db.enc") {
+                continue;
+            }
+            let meta = entry.metadata()?;
+            let modified_sys = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            let sort_key = modified_sys
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let dt: chrono::DateTime<Local> = modified_sys.into();
+            let modified_at = dt.format("%Y-%m-%d %H:%M:%S").to_string();
+            items.push((
+                sort_key,
+                BackupEntry {
+                    kind: Self::classify_backup_kind(&filename).to_string(),
+                    full_path: path.to_string_lossy().to_string(),
+                    size_bytes: meta.len(),
+                    modified_at,
+                    filename,
+                },
+            ));
+        }
+        items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.filename.cmp(&a.1.filename)));
+        Ok(items.into_iter().map(|(_, e)| e).collect())
+    }
+
+    pub fn delete_backup(&self, token: &str, filename: &str) -> PosResult<()> {
+        let conn = self.lock();
+        let _su = Self::require_super_admin(&conn, token)?;
+        let safe_name = Self::validate_backup_filename(filename)?;
+        let dir = self.effective_backup_dir("", &conn);
+        let path = dir.join(&safe_name);
+        if !path.is_file() {
+            return Err(PosError::NotFound("Backup file not found".into()));
+        }
+        std::fs::remove_file(&path)?;
+        Ok(())
+    }
+
+    /// Password-protected restore strictly restricted to Super Admin.
+    /// Decrypts and integrity-checks the backup BEFORE touching the live DB,
+    /// creates a pre-restore safety backup, then replaces the active database atomically.
+    pub fn restore_database(&self, token: &str, filename: &str, password: &str) -> PosResult<String> {
+        let mut conn = self.lock();
+        let su = Self::require_super_admin(&conn, token)?;
+        if password.is_empty() {
+            return Err(PosError::Forbidden(
+                "Super Admin password is required to restore a database backup".into(),
+            ));
+        }
+        let pw_hash: String = conn.query_row(
+            "SELECT password_hash FROM users WHERE id = ?1",
+            params![su.id],
+            |r| r.get(0),
+        )?;
+        if !verify_password(password, &pw_hash) {
+            return Err(PosError::Forbidden("Incorrect Super Admin password".into()));
+        }
+        if self.db_path == ":memory:" {
+            return Err(PosError::Validation(
+                "Cannot restore an in-memory database".into(),
+            ));
+        }
+        let safe_name = Self::validate_backup_filename(filename)?;
+        let dir = self.effective_backup_dir("", &conn);
+        let backup_path = dir.join(&safe_name);
+        if !backup_path.is_file() {
+            return Err(PosError::NotFound("Selected backup file not found".into()));
+        }
+        let Some(ref key) = self.enc_key else {
+            return Err(PosError::Validation("No encryption key active".into()));
+        };
+
+        // Decrypt and verify SQLite integrity before modifying the live DB
+        let blob = std::fs::read(&backup_path)?;
+        let plain = crypto::decrypt_bytes(key, &blob)?;
+        let restored_conn = Self::load_bytes_into_memory_conn(&plain)?;
+        let integrity: String = restored_conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap_or_else(|_| "failed".to_string());
+        if !integrity.eq_ignore_ascii_case("ok") {
+            return Err(PosError::Validation(format!(
+                "Backup failed integrity check: {}",
+                integrity
+            )));
+        }
+
+        // Preserve active backup config & safety backup before swap
+        let stamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
+        let pre_name = format!("tilvo_backup_pre_restore_{}.db.enc", stamp);
+        let pre_path = self.write_encrypted_backup_file(&conn, &dir, &pre_name)?;
+
+        // Ensure schema migrations & build-time su-admin remain present after restore
+        init_schema_and_seed_with_mode(&restored_conn, self.demo_mode)?;
+
+        // Swap in-memory connection and persist atomically
+        *conn = restored_conn;
+        // Keep the caller's session active so the restored app stays smoothly logged in
+        conn.execute(
+            "INSERT OR REPLACE INTO sessions (token, user_id, created_at) VALUES (?1, ?2, ?3)",
+            params![token.trim(), su.id, Self::now_str()],
+        )
+        .ok();
+        self.persist(&conn)?;
+        Ok(pre_path.to_string_lossy().to_string())
+    }
+
+    // -------------------------------------------------------------------------
+    // Bug Reports & Feedback (all users submit & see own; su-admin sees all)
+    // -------------------------------------------------------------------------
+
+    pub fn submit_feedback(&self, token: &str, req: SubmitFeedbackRequest) -> PosResult<FeedbackEntry> {
+        let conn = self.lock();
+        let user = Self::require_user(&conn, token)?;
+        let title = req.title.trim().to_string();
+        let description = req.description.trim().to_string();
+        if title.is_empty() {
+            return Err(PosError::Validation("Title is required".into()));
+        }
+        if description.is_empty() {
+            return Err(PosError::Validation("Description is required".into()));
+        }
+        let kind = match req.kind.trim().to_ascii_lowercase().as_str() {
+            "feedback" => "feedback",
+            "feature" => "feature",
+            _ => "bug",
+        }
+        .to_string();
+        let page_context: String = req.page_context.trim().chars().take(120).collect();
+        let app_version: String = req.app_version.trim().chars().take(40).collect();
+        let title: String = title.chars().take(160).collect();
+        let description: String = description.chars().take(4000).collect();
+        let now = Self::now_str();
+        conn.execute(
+            "INSERT INTO feedback (kind, title, description, page_context, app_version, user_id, username, user_role, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'open', ?9)",
+            params![
+                kind,
+                title,
+                description,
+                page_context,
+                app_version,
+                user.id,
+                user.username,
+                user.role.as_str(),
+                now
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        self.persist(&conn)?;
+        Ok(FeedbackEntry {
+            id,
+            kind,
+            title,
+            description,
+            page_context,
+            app_version,
+            user_id: Some(user.id),
+            username: user.username,
+            user_role: user.role.as_str().to_string(),
+            status: "open".to_string(),
+            created_at: now,
+        })
+    }
+
+    pub fn list_feedback(&self, token: &str) -> PosResult<Vec<FeedbackEntry>> {
+        let conn = self.lock();
+        let user = Self::require_user(&conn, token)?;
+        let (sql, is_su) = if user.role.is_super_admin() {
+            (
+                "SELECT id, kind, title, description, page_context, app_version, user_id, username, user_role, status, created_at
+                 FROM feedback ORDER BY id DESC LIMIT 300",
+                true,
+            )
+        } else {
+            (
+                "SELECT id, kind, title, description, page_context, app_version, user_id, username, user_role, status, created_at
+                 FROM feedback WHERE user_id = ?1 ORDER BY id DESC LIMIT 100",
+                false,
+            )
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| {
+            Ok(FeedbackEntry {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                title: r.get(2)?,
+                description: r.get(3)?,
+                page_context: r.get(4)?,
+                app_version: r.get(5)?,
+                user_id: r.get(6)?,
+                username: r.get(7)?,
+                user_role: r.get(8)?,
+                status: r.get(9)?,
+                created_at: r.get(10)?,
+            })
+        };
+        let rows = if is_su {
+            stmt.query_map([], map_row)?.collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map(params![user.id], map_row)?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
+    }
+
+    pub fn update_feedback_status(
+        &self,
+        token: &str,
+        req: UpdateFeedbackStatusRequest,
+    ) -> PosResult<()> {
+        let conn = self.lock();
+        let _su = Self::require_super_admin(&conn, token)?;
+        let status = if req.status.eq_ignore_ascii_case("resolved") {
+            "resolved"
+        } else {
+            "open"
+        };
+        let affected = conn.execute(
+            "UPDATE feedback SET status = ?1 WHERE id = ?2",
+            params![status, req.id],
+        )?;
+        if affected == 0 {
+            return Err(PosError::NotFound("Report not found".into()));
+        }
+        self.persist(&conn)?;
+        Ok(())
+    }
+
+    pub fn delete_feedback(&self, token: &str, id: i64) -> PosResult<()> {
+        let conn = self.lock();
+        let _su = Self::require_super_admin(&conn, token)?;
+        let affected = conn.execute("DELETE FROM feedback WHERE id = ?1", params![id])?;
+        if affected == 0 {
+            return Err(PosError::NotFound("Report not found".into()));
+        }
+        self.persist(&conn)?;
+        Ok(())
     }
 }
 
@@ -3488,11 +4008,18 @@ mod tests {
             assert_eq!(&raw[..8], crypto::ENC_MAGIC);
             assert!(!raw.starts_with(b"SQLite format 3"));
 
-            // Verify backup is also encrypted
-            let bk_path = svc.backup_database(&admin.token, "").unwrap();
+            // Admin cannot manage backups or users; only su-admin can
+            assert!(svc.backup_database(&admin.token, "").is_err());
+            assert!(svc.list_users(&admin.token).is_err());
+            assert!(svc.list_backups(&admin.token).is_err());
+
+            let su = svc.login("suadmin", "suadmin123").unwrap();
+            let bk_path = svc.backup_database(&su.token, "").unwrap();
             assert!(bk_path.ends_with(".db.enc"));
             let bk_raw = std::fs::read(&bk_path).unwrap();
             assert_eq!(&bk_raw[..8], crypto::ENC_MAGIC);
+            let list = svc.list_backups(&su.token).unwrap();
+            assert!(!list.is_empty());
             sale.invoice_no
         };
 

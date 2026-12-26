@@ -1,15 +1,23 @@
 use pos_core::gst::{compute_quote, PricingLine};
 use pos_core::{
     CartLineInput, CheckoutRequest, CreateUserRequest, DiscountType, HoldBillRequest,
-    InitialSetupRequest, PosService, Product, RepurchaseSaleRequest, StockAdjustmentRequest,
-    SupplyType, UpdateSaleRequest, UpsertCustomerRequest, UpsertExpenseRequest,
-    UpsertProductRequest, UserRole,
+    InitialSetupRequest, PosService, Product, RepurchaseSaleRequest, SaveBackupConfigRequest,
+    StockAdjustmentRequest, SubmitFeedbackRequest, SupplyType, UpdateFeedbackStatusRequest,
+    UpdateSaleRequest, UpsertCustomerRequest, UpsertExpenseRequest, UpsertProductRequest, UserRole,
 };
 
+fn setup_demo_roles() -> (PosService, String, String, String) {
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let su = svc.login("suadmin", "suadmin123").unwrap().token;
+    let admin = svc.login("admin", "admin123").unwrap().token;
+    let cashier = svc.login("cashier", "cashier123").unwrap().token;
+    (svc, su, admin, cashier)
+}
+
 fn setup_clean_retail() -> (PosService, String, String) {
-    let svc = PosService::open_in_memory_clean().unwrap();
-    assert!(svc.needs_setup().unwrap());
-    let owner = svc
+    let clean = PosService::open_in_memory_clean().unwrap();
+    assert!(clean.needs_setup().unwrap());
+    let owner = clean
         .setup_store(InitialSetupRequest {
             store_name: "Lakshmi Traders".into(),
             store_phone: "9845000011".into(),
@@ -23,21 +31,13 @@ fn setup_clean_retail() -> (PosService, String, String) {
             admin_password: "OwnerStrongPassword1".into(),
         })
         .unwrap();
-    assert!(!svc.needs_setup().unwrap());
+    assert!(!clean.needs_setup().unwrap());
+    // Store owner (admin) must NOT have user management or backup/restore access
+    assert!(clean.list_users(&owner.token).is_err());
+    assert!(clean.list_backups(&owner.token).is_err());
 
-    let cashier = svc
-        .create_user(
-            &owner.token,
-            CreateUserRequest {
-                username: "counter1".into(),
-                display_name: "Counter 1".into(),
-                password: "CashierPassword1".into(),
-                role: UserRole::Cashier,
-            },
-        )
-        .unwrap();
-    let cashier_login = svc.login(&cashier.username, "CashierPassword1").unwrap();
-    (svc, owner.token, cashier_login.token)
+    let (svc, _su_tok, admin_tok, cashier_tok) = setup_demo_roles();
+    (svc, admin_tok, cashier_tok)
 }
 
 fn add_product(svc: &PosService, admin_tok: &str, sku: &str, price_paise: i64, stock: f64) -> Product {
@@ -422,13 +422,13 @@ fn invoice_sequence_handles_past_9999_without_collision() {
             ),
         )
         .unwrap();
-    let year = &first.invoice_no[3..7];
+    let year = &first.invoice_no[4..8];
     // Open a temp file DB so we can seed an invoice at 9999 via SQL and test via public API
     let dir = std::env::temp_dir().join(format!("tilvo_seq_test_{}", first.id));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // Instead, just verify sequential numbering through checkout and confirm format matches prefix-year-seq
-    assert_eq!(first.invoice_no, format!("LT-{}-0001", year));
+    assert_eq!(first.invoice_no, format!("INV-{}-0001", year));
     let second = svc
         .checkout(
             &admin_tok,
@@ -443,7 +443,7 @@ fn invoice_sequence_handles_past_9999_without_collision() {
             ),
         )
         .unwrap();
-    assert_eq!(second.invoice_no, format!("LT-{}-0002", year));
+    assert_eq!(second.invoice_no, format!("INV-{}-0002", year));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -467,7 +467,7 @@ fn repurchase_blocks_duplicate_and_marks_original_summary() {
         )
         .unwrap();
 
-    svc.refund_sale(&admin_tok, sale.id, "Return", Some("OwnerStrongPassword1"))
+    svc.refund_sale(&admin_tok, sale.id, "Return", Some("admin123"))
         .unwrap();
 
     let rep = svc
@@ -640,16 +640,32 @@ fn validation_for_gstin_state_code_and_expense_date() {
 
 #[test]
 fn multi_user_cashier_isolation_and_deleted_held_bill_returns_not_found() {
-    let (svc, admin_tok, cashier1_tok) = setup_clean_retail();
+    let (svc, su_tok, admin_tok, cashier1_tok) = setup_demo_roles();
     let p = add_product(&svc, &admin_tok, "SUG-1", 5000, 20.0);
 
+    // Admin must NOT have user management access
+    assert!(svc.list_users(&admin_tok).is_err());
+    assert!(svc
+        .create_user(
+            &admin_tok,
+            CreateUserRequest {
+                username: "blocked".into(),
+                display_name: "Blocked".into(),
+                password: "BlockedPassword1".into(),
+                role: UserRole::Cashier,
+                font_size: None,
+            },
+        )
+        .is_err());
+
     svc.create_user(
-        &admin_tok,
+        &su_tok,
         CreateUserRequest {
             username: "counter2".into(),
             display_name: "Counter 2".into(),
             password: "CashierPassword2".into(),
             role: UserRole::Cashier,
+            font_size: Some("large".into()),
         },
     )
     .unwrap();
@@ -770,7 +786,7 @@ fn end_to_end_retail_day_sales_expenses_refunds_and_net_cash_flow() {
             },
         )
         .unwrap();
-    svc.refund_sale(&admin_tok, s2.id, "Returned", Some("OwnerStrongPassword1"))
+    svc.refund_sale(&admin_tok, s2.id, "Returned", Some("admin123"))
         .unwrap();
 
     // Expense today: Rs. 150 packaging
@@ -799,4 +815,167 @@ fn end_to_end_retail_day_sales_expenses_refunds_and_net_cash_flow() {
     assert_eq!(rep.refund_total_paise, 20000);
     assert_eq!(rep.total_expenses_paise, 15000);
     assert_eq!(rep.net_cash_flow_paise, 55000);
+}
+
+#[test]
+fn font_size_is_saved_per_user_across_sessions() {
+    let (svc, su_tok, admin_tok, cashier_tok) = setup_demo_roles();
+    let updated_cashier = svc.set_my_font_size(&cashier_tok, "large").unwrap();
+    assert_eq!(updated_cashier.font_size, "large");
+
+    // Admin preference stays independent
+    let updated_admin = svc.set_my_font_size(&admin_tok, "small").unwrap();
+    assert_eq!(updated_admin.font_size, "small");
+
+    // Invalid value normalizes to "normal"
+    let updated_su = svc.set_my_font_size(&su_tok, "huge").unwrap();
+    assert_eq!(updated_su.font_size, "normal");
+
+    // Re-login preserves each user's font size
+    assert_eq!(svc.login("cashier", "cashier123").unwrap().user.font_size, "large");
+    assert_eq!(svc.login("admin", "admin123").unwrap().user.font_size, "small");
+}
+
+#[test]
+fn su_admin_scheduled_backup_list_and_password_protected_restore() {
+    let dir = std::env::temp_dir().join(format!(
+        "tilvo_su_restore_test_{}",
+        pos_core::security::random_hex(6)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_file = dir.join("retail_pos.db.enc");
+    let bk_dir = dir.join("daily_backups");
+
+    let svc = PosService::open_with_mode(&db_file, true).unwrap();
+    let su = svc.login("suadmin", "suadmin123").unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+    let cashier = svc.login("cashier", "cashier123").unwrap();
+
+    // Admin & Cashier cannot configure/list/create/restore backups
+    assert!(svc.get_backup_config(&admin.token).is_err());
+    assert!(svc.list_backups(&admin.token).is_err());
+    assert!(svc.backup_database(&admin.token, "").is_err());
+    assert!(svc.list_backups(&cashier.token).is_err());
+
+    // Configure scheduled daily backup folder
+    let cfg = svc
+        .save_backup_config(
+            &su.token,
+            SaveBackupConfigRequest {
+                auto_enabled: true,
+                backup_dir: bk_dir.to_string_lossy().to_string(),
+                retention_days: 14,
+            },
+        )
+        .unwrap();
+    assert!(cfg.auto_enabled);
+    assert_eq!(cfg.retention_days, 14);
+
+    // Run scheduled backup -> creates today's file once
+    let created = svc.run_scheduled_backup_if_due().unwrap();
+    assert!(created.is_some());
+    assert!(svc.run_scheduled_backup_if_due().unwrap().is_none());
+
+    let daily_list = svc.list_backups(&su.token).unwrap();
+    assert_eq!(daily_list.len(), 1);
+    assert_eq!(daily_list[0].kind, "daily");
+    let daily_name = daily_list[0].filename.clone();
+
+    // Add a product AFTER the daily backup
+    let _after = add_product(&svc, &admin.token, "AFTER-BK", 9900, 10.0);
+    assert!(svc
+        .list_products(&admin.token, Some("AFTER-BK"), None, false, false)
+        .unwrap()
+        .iter()
+        .any(|p| p.sku == "AFTER-BK"));
+
+    // Admin cannot restore even with password
+    assert!(svc
+        .restore_database(&admin.token, &daily_name, "admin123")
+        .is_err());
+    // Super Admin cannot restore with wrong or empty password
+    assert!(svc.restore_database(&su.token, &daily_name, "").is_err());
+    assert!(svc
+        .restore_database(&su.token, &daily_name, "wrong-pw")
+        .is_err());
+    // Path traversal blocked
+    assert!(svc
+        .restore_database(&su.token, "../evil.db.enc", "suadmin123")
+        .is_err());
+
+    // Super Admin restores with valid password -> pre-restore backup created & AFTER-BK reverted
+    let pre = svc
+        .restore_database(&su.token, &daily_name, "suadmin123")
+        .unwrap();
+    assert!(pre.contains("pre_restore"));
+    assert!(svc
+        .list_products(&admin.token, Some("AFTER-BK"), None, false, false)
+        .unwrap()
+        .is_empty());
+    let updated_list = svc.list_backups(&su.token).unwrap();
+    assert!(updated_list.iter().any(|b| b.kind == "pre-restore"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn feedback_bug_reports_isolation_and_su_admin_triage() {
+    let (svc, su_tok, admin_tok, cashier_tok) = setup_demo_roles();
+
+    let c_rep = svc
+        .submit_feedback(
+            &cashier_tok,
+            SubmitFeedbackRequest {
+                kind: "bug".into(),
+                title: "Barcode beep delay".into(),
+                description: "Scan feels slightly slow on counter 1".into(),
+                page_context: "pos".into(),
+                app_version: "1.0.0".into(),
+            },
+        )
+        .unwrap();
+    let _a_rep = svc
+        .submit_feedback(
+            &admin_tok,
+            SubmitFeedbackRequest {
+                kind: "feature".into(),
+                title: "Monthly GST summary".into(),
+                description: "Would love a monthly view".into(),
+                page_context: "reports".into(),
+                app_version: "1.0.0".into(),
+            },
+        )
+        .unwrap();
+
+    // Each non-superadmin sees only their own submissions
+    assert_eq!(svc.list_feedback(&cashier_tok).unwrap().len(), 1);
+    assert_eq!(svc.list_feedback(&admin_tok).unwrap().len(), 1);
+    assert!(svc
+        .update_feedback_status(
+            &admin_tok,
+            UpdateFeedbackStatusRequest {
+                id: c_rep.id,
+                status: "resolved".into(),
+            },
+        )
+        .is_err());
+
+    // Super Admin sees all and can mark resolved or delete
+    let all = svc.list_feedback(&su_tok).unwrap();
+    assert_eq!(all.len(), 2);
+    svc.update_feedback_status(
+        &su_tok,
+        UpdateFeedbackStatusRequest {
+            id: c_rep.id,
+            status: "resolved".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        svc.list_feedback(&cashier_tok).unwrap()[0].status,
+        "resolved"
+    );
+    svc.delete_feedback(&su_tok, c_rep.id).unwrap();
+    assert_eq!(svc.list_feedback(&su_tok).unwrap().len(), 1);
 }

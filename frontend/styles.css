@@ -47,12 +47,31 @@ html, body {
   padding: 0;
   height: 100%;
   font-family: var(--font);
-  font-size: 14px;
+  font-size: var(--app-font-size, 14px);
   line-height: 1.45;
   color: var(--ink);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
 }
+html[data-font-size="small"] { --app-font-size: 12.5px; }
+html[data-font-size="normal"] { --app-font-size: 14px; }
+html[data-font-size="large"] { --app-font-size: 15.5px; }
+html[data-font-size="xlarge"] { --app-font-size: 17px; }
+html[data-font-size="small"] .btn,
+html[data-font-size="small"] .input,
+html[data-font-size="small"] .select,
+html[data-font-size="small"] .textarea,
+html[data-font-size="small"] .nav-btn { font-size: 12px; }
+html[data-font-size="large"] .btn,
+html[data-font-size="large"] .input,
+html[data-font-size="large"] .select,
+html[data-font-size="large"] .textarea,
+html[data-font-size="large"] .nav-btn { font-size: 14.5px; }
+html[data-font-size="xlarge"] .btn,
+html[data-font-size="xlarge"] .input,
+html[data-font-size="xlarge"] .select,
+html[data-font-size="xlarge"] .textarea,
+html[data-font-size="xlarge"] .nav-btn { font-size: 16px; }
 
 .hidden { display: none !important; }
 .tabular { font-variant-numeric: tabular-nums; }
@@ -1435,4 +1454,108 @@ table.data-table th.text-right, table.data-table td.text-right { text-align: rig
   .cart-actions .btn { padding: 7px 9px; font-size: 12px; }
   .upd-info-grid { grid-template-columns: 1fr; }
   .view-panel { padding: 14px 16px; }
+}
+
+/* ---- Top App Bar (sidebar icon next to page title) ---- */
+.app-topbar {
+  flex-shrink: 0;
+  height: 44px;
+  padding: 0 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.app-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.topbar-sidebar-btn {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+}
+.topbar-sidebar-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+.app-page-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.app-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* ---- Sidebar Font Size Row ---- */
+.sidebar-font-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sidebar-font-label {
+  font-size: 11px;
+  color: #94a3b8;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.sidebar-font-select {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  font-family: inherit;
+  font-size: 12px;
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 5px;
+  outline: none;
+  cursor: pointer;
+}
+.sidebar-font-select option {
+  background: #141a22;
+  color: #e2e8f0;
+}
+.sidebar.collapsed .sidebar-font-row {
+  display: none;
+}
+
+/* ---- Super Admin Log Viewer ---- */
+.logs-viewer {
+  margin: 0;
+  padding: 12px;
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: var(--radius-sm);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  min-height: 300px;
+  max-height: 58vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }

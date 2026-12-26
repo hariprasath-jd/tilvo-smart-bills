@@ -320,6 +320,60 @@
       if (isTauri()) return tauriInvoke('api_backup_db', { token: getToken(), destDir: destDir || '' });
       return httpJson('POST', '/api/backup', { dest_dir: destDir || '' }).then(function (r) { return r.backup_path; });
     },
+    listBackups: function () {
+      if (isTauri()) return Promise.resolve([]);
+      return httpJson('GET', '/api/backups');
+    },
+    getBackupConfig: function () {
+      if (isTauri()) return Promise.resolve({ auto_enabled: true, backup_dir: '', effective_dir: '', retention_days: 30, last_date: '', last_status: '' });
+      return httpJson('GET', '/api/backups/config');
+    },
+    saveBackupConfig: function (payload) {
+      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      return httpJson('POST', '/api/backups/config', payload);
+    },
+    restoreBackup: function (filename, password) {
+      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      return httpJson('POST', '/api/backups/restore', { filename: filename, password: password });
+    },
+    deleteBackup: function (filename) {
+      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      return httpJson('POST', '/api/backups/delete', { filename: filename });
+    },
+
+    // User Font Size Preference
+    setFontSize: function (fontSize) {
+      if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
+      return httpJson('POST', '/api/profile/font-size', { font_size: fontSize });
+    },
+
+    // Bug Reports & Feedback
+    listFeedback: function () {
+      if (isTauri()) return Promise.resolve([]);
+      return httpJson('GET', '/api/feedback');
+    },
+    submitFeedback: function (payload) {
+      if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
+      return httpJson('POST', '/api/feedback/submit', payload);
+    },
+    updateFeedbackStatus: function (id, status) {
+      if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
+      return httpJson('POST', '/api/feedback/status', { id: id, status: status });
+    },
+    deleteFeedback: function (id) {
+      if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
+      return httpJson('POST', '/api/feedback/delete', { id: id });
+    },
+
+    // Application Logs (Super Admin only)
+    getLogs: function (lines) {
+      if (isTauri()) return Promise.resolve({ path: '', total_lines: 0, showing_lines: 0, content: '' });
+      return httpJson('GET', '/api/logs' + qs({ lines: lines || 300 }));
+    },
+    clearLogs: function () {
+      if (isTauri()) return Promise.resolve({ ok: true });
+      return httpJson('POST', '/api/logs/clear', {});
+    },
 
     // Software Updates
     updateStatus: function () {

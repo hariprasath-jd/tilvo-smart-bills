@@ -28,8 +28,9 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
             username TEXT NOT NULL UNIQUE COLLATE NOCASE,
             display_name TEXT NOT NULL,
             password_hash TEXT NOT NULL,
-            role TEXT NOT NULL CHECK (role IN ('admin', 'cashier')),
+            role TEXT NOT NULL CHECK (role IN ('superadmin', 'admin', 'cashier')),
             active INTEGER NOT NULL DEFAULT 1,
+            font_size TEXT NOT NULL DEFAULT 'normal',
             created_at TEXT NOT NULL
         );
 
@@ -38,6 +39,21 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
             user_id INTEGER NOT NULL,
             created_at TEXT NOT NULL,
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL DEFAULT 'bug',
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            page_context TEXT NOT NULL DEFAULT '',
+            app_version TEXT NOT NULL DEFAULT '',
+            user_id INTEGER,
+            username TEXT NOT NULL DEFAULT '',
+            user_role TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
         );
 
         CREATE TABLE IF NOT EXISTS products (
@@ -199,6 +215,56 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         [],
     )?;
 
+    // Safe migration for older databases created before superadmin role or font_size existed
+    let users_sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    let has_font_col: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(users)")?;
+        let cols = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        cols.iter().any(|c| c == "font_size")
+    };
+    if !users_sql.contains("superadmin") {
+        let font_expr = if has_font_col {
+            "COALESCE(font_size, 'normal')"
+        } else {
+            "'normal'"
+        };
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+        let migrate_sql = format!(
+            "BEGIN;
+             CREATE TABLE users_new (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                 display_name TEXT NOT NULL,
+                 password_hash TEXT NOT NULL,
+                 role TEXT NOT NULL CHECK (role IN ('superadmin', 'admin', 'cashier')),
+                 active INTEGER NOT NULL DEFAULT 1,
+                 font_size TEXT NOT NULL DEFAULT 'normal',
+                 created_at TEXT NOT NULL
+             );
+             INSERT INTO users_new (id, username, display_name, password_hash, role, active, font_size, created_at)
+             SELECT id, username, display_name, password_hash, role, active, {}, created_at FROM users;
+             DROP TABLE users;
+             ALTER TABLE users_new RENAME TO users;
+             COMMIT;",
+            font_expr
+        );
+        conn.execute_batch(&migrate_sql)?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    } else if !has_font_col {
+        conn.execute(
+            "ALTER TABLE users ADD COLUMN font_size TEXT NOT NULL DEFAULT 'normal'",
+            [],
+        )?;
+    }
+
     conn.execute("UPDATE settings SET value = 'Rs.' WHERE key = 'currency_symbol' AND value = '\u{20b9}'", [])?;
     let settings_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))?;
@@ -220,8 +286,13 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('require_refund_password', 'true')", [])?;
         conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('allow_negative_stock', 'false')", [])?;
     }
+    conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('backup_auto_enabled', 'true')", [])?;
+    conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('backup_retention_days', '30')", [])?;
 
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+    // Provision build-time owner superadmin profile when compiled with TILVO_SU_ADMIN_PASSWORD[_HASH]
+    ensure_build_su_admin(conn, &now)?;
 
     if seed_demo {
         #[cfg(any(feature = "demo", test))]
@@ -246,13 +317,63 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
     Ok(())
 }
 
+fn ensure_build_su_admin(conn: &Connection, now: &str) -> PosResult<()> {
+    let su_hash = option_env!("TILVO_BUILD_SU_HASH");
+    let Some(pw_hash) = su_hash.filter(|s| !s.trim().is_empty()) else {
+        return Ok(());
+    };
+    let su_user = option_env!("TILVO_BUILD_SU_USER").unwrap_or("suadmin");
+    let su_display = option_env!("TILVO_BUILD_SU_DISPLAY").unwrap_or("Super Admin");
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM users WHERE username = ?1",
+        params![su_user],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        conn.execute(
+            "INSERT INTO users (username, display_name, password_hash, role, active, font_size, created_at)
+             VALUES (?1, ?2, ?3, 'superadmin', 1, 'normal', ?4)",
+            params![su_user, su_display, pw_hash, now],
+        )?;
+    } else {
+        // Ensure owner account retains superadmin role and stays active with build hash
+        conn.execute(
+            "UPDATE users SET role = 'superadmin', active = 1, password_hash = ?1, display_name = ?2 WHERE username = ?3",
+            params![pw_hash, su_display, su_user],
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(any(feature = "demo", test))]
 fn seed_demo_data(conn: &Connection, now: &str) -> PosResult<()> {
-    let user_count: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+    let has_su: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM users WHERE role = 'superadmin'",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_su == 0 {
+        conn.execute(
+            "INSERT OR IGNORE INTO users (username, display_name, password_hash, role, active, font_size, created_at)
+             VALUES (?1, ?2, ?3, ?4, 1, 'normal', ?5)",
+            params![
+                "suadmin",
+                "Super Admin (Demo)",
+                hash_password("suadmin123"),
+                UserRole::SuperAdmin.as_str(),
+                now
+            ],
+        )?;
+    }
+    let user_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM users WHERE role != 'superadmin'",
+        [],
+        |r| r.get(0),
+    )?;
     if user_count == 0 {
         conn.execute(
-            "INSERT INTO users (username, display_name, password_hash, role, active, created_at)
-             VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+            "INSERT INTO users (username, display_name, password_hash, role, active, font_size, created_at)
+             VALUES (?1, ?2, ?3, ?4, 1, 'normal', ?5)",
             params![
                 "admin",
                 "Store Owner (Demo)",
@@ -262,8 +383,8 @@ fn seed_demo_data(conn: &Connection, now: &str) -> PosResult<()> {
             ],
         )?;
         conn.execute(
-            "INSERT INTO users (username, display_name, password_hash, role, active, created_at)
-             VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+            "INSERT INTO users (username, display_name, password_hash, role, active, font_size, created_at)
+             VALUES (?1, ?2, ?3, ?4, 1, 'normal', ?5)",
             params![
                 "cashier",
                 "Front Counter (Demo)",

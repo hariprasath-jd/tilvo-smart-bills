@@ -4,9 +4,10 @@ mod updater;
 
 use pos_core::{
     CheckoutRequest, CreateUserRequest, HoldBillRequest, InitialSetupRequest, PosError, PosService,
-    QuoteRequest, RepurchaseSaleRequest, SaveUpdateConfigRequest, StockAdjustmentRequest,
-    StoreSettings, UpdateSaleRequest, UpdateUserRequest, UpsertCategoryRequest,
-    UpsertCustomerRequest, UpsertExpenseRequest, UpsertProductRequest, UserRole,
+    QuoteRequest, RepurchaseSaleRequest, RestoreBackupRequest, SaveBackupConfigRequest,
+    SaveUpdateConfigRequest, SetFontSizeRequest, StockAdjustmentRequest, StoreSettings,
+    SubmitFeedbackRequest, UpdateFeedbackStatusRequest, UpdateSaleRequest, UpdateUserRequest,
+    UpsertCategoryRequest, UpsertCustomerRequest, UpsertExpenseRequest, UpsertProductRequest,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -52,6 +53,11 @@ struct CsvImportReq {
 struct BackupReq {
     #[serde(default)]
     dest_dir: String,
+}
+
+#[derive(Deserialize)]
+struct BackupFileReq {
+    filename: String,
 }
 
 #[derive(Deserialize)]
@@ -407,7 +413,6 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             .and_then(|r| {
                 let mut v = serde_json::to_value(r)?;
                 if let Some(obj) = v.as_object_mut() {
-                    obj.insert("db_path".to_string(), json!(svc.db_path()));
                     obj.insert("demo_mode".to_string(), json!(svc.is_demo()));
                     obj.insert("app_version".to_string(), json!(updater::APP_VERSION));
                     obj.insert("app_edition".to_string(), json!(updater::app_edition()));
@@ -421,7 +426,7 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Post, "/api/login") => read_json::<LoginReq>(&mut req)
             .and_then(|b| svc.login(&b.username, &b.password))
             .and_then(|r| {
-                let is_admin = r.user.role == UserRole::Admin;
+                let is_su = r.user.role.is_super_admin();
                 let mut v = serde_json::to_value(r)?;
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert("demo_mode".to_string(), json!(svc.is_demo()));
@@ -429,7 +434,7 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                     obj.insert("app_edition".to_string(), json!(updater::app_edition()));
                     obj.insert("app_arch".to_string(), json!(updater::app_arch()));
                     obj.insert("boot_id".to_string(), json!(ctx.boot_id));
-                    if is_admin {
+                    if is_su {
                         obj.insert("db_path".to_string(), json!(svc.db_path()));
                     }
                 }
@@ -437,7 +442,7 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             }),
         (Method::Post, "/api/logout") => svc.logout(&token).map(|_| json!({ "ok": true })),
         (Method::Get, "/api/session") => svc.get_session(&token).map(|(user, settings)| {
-            let is_admin = user.role == UserRole::Admin;
+            let is_su = user.role.is_super_admin();
             let mut v = json!({
                 "user": user,
                 "settings": settings,
@@ -447,13 +452,16 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 "app_arch": updater::app_arch(),
                 "boot_id": ctx.boot_id,
             });
-            if is_admin {
+            if is_su {
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert("db_path".to_string(), json!(svc.db_path()));
                 }
             }
             v
         }),
+        (Method::Post, "/api/profile/font-size") => read_json::<SetFontSizeRequest>(&mut req)
+            .and_then(|b| svc.set_my_font_size(&token, &b.font_size))
+            .and_then(|u| Ok(serde_json::to_value(u)?)),
 
         // Users
         (Method::Get, "/api/users") => svc
@@ -619,10 +627,71 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Post, "/api/backup") => read_json::<BackupReq>(&mut req)
             .and_then(|b| svc.backup_database(&token, &b.dest_dir))
             .map(|path| json!({ "backup_path": path })),
+        (Method::Get, "/api/backups") => svc
+            .list_backups(&token)
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/backups/config") => svc
+            .get_backup_config(&token)
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/backups/config") => read_json::<SaveBackupConfigRequest>(&mut req)
+            .and_then(|b| svc.save_backup_config(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/backups/restore") => read_json::<RestoreBackupRequest>(&mut req)
+            .and_then(|b| svc.restore_database(&token, &b.filename, &b.password))
+            .map(|pre_path| json!({ "ok": true, "pre_restore_backup": pre_path })),
+        (Method::Post, "/api/backups/delete") => read_json::<BackupFileReq>(&mut req)
+            .and_then(|b| svc.delete_backup(&token, &b.filename))
+            .map(|_| json!({ "ok": true })),
+
+        // Bug Reports & Feedback
+        (Method::Get, "/api/feedback") => svc
+            .list_feedback(&token)
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/feedback/submit") => read_json::<SubmitFeedbackRequest>(&mut req)
+            .and_then(|b| svc.submit_feedback(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/feedback/status") => read_json::<UpdateFeedbackStatusRequest>(&mut req)
+            .and_then(|b| svc.update_feedback_status(&token, b))
+            .map(|_| json!({ "ok": true })),
+        (Method::Post, "/api/feedback/delete") => read_json::<IdReq>(&mut req)
+            .and_then(|b| svc.delete_feedback(&token, b.id))
+            .map(|_| json!({ "ok": true })),
+
+        // Application Logs (Super Admin only)
+        (Method::Get, "/api/logs") => svc.require_super_admin_token(&token).map(|_| {
+            let max_lines: usize = query
+                .get("lines")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(300)
+                .clamp(20, 1500);
+            let log_path = Path::new(svc.db_path())
+                .parent()
+                .map(|p| p.join("tilvosmartbills.log"))
+                .unwrap_or_else(|| PathBuf::from("tilvosmartbills.log"));
+            let raw = fs::read_to_string(&log_path).unwrap_or_default();
+            let all_lines: Vec<&str> = raw.lines().collect();
+            let start = all_lines.len().saturating_sub(max_lines);
+            let tail = all_lines[start..].join("\n");
+            json!({
+                "path": log_path.to_string_lossy(),
+                "total_lines": all_lines.len(),
+                "showing_lines": all_lines.len().saturating_sub(start),
+                "content": tail,
+            })
+        }),
+        (Method::Post, "/api/logs/clear") => svc.require_super_admin_token(&token).map(|su| {
+            let log_path = Path::new(svc.db_path())
+                .parent()
+                .map(|p| p.join("tilvosmartbills.log"))
+                .unwrap_or_else(|| PathBuf::from("tilvosmartbills.log"));
+            let _ = fs::write(&log_path, "");
+            log_line(svc.db_path(), &format!("Log cleared by {} ({})", su.username, updater::now_iso_utc()));
+            json!({ "ok": true })
+        }),
 
         // Software Updates
         (Method::Get, "/api/updates/status") => svc.get_session(&token).map(|(user, _)| {
-            build_update_status(ctx, user.role == UserRole::Admin)
+            build_update_status(ctx, user.role.is_admin_or_above())
         }),
         (Method::Post, "/api/updates/check") => svc.get_update_config(&token).map(|_| {
             perform_update_check(ctx);
@@ -1050,6 +1119,23 @@ fn main() {
                 } else if let Some(ref e) = st.error {
                     log_line(&db_log, &format!("Update check skipped/offline: {}", e));
                 }
+            }
+        });
+    }
+
+    // Daily scheduled encrypted backup thread (checks shortly after startup, then every 15 min)
+    {
+        let svc_bk = Arc::clone(&svc);
+        let db_log = db_path.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            loop {
+                match svc_bk.run_scheduled_backup_if_due() {
+                    Ok(Some(path)) => log_line(&db_log, &format!("Scheduled daily backup created: {}", path)),
+                    Ok(None) => {}
+                    Err(e) => log_line(&db_log, &format!("Scheduled daily backup error: {}", e)),
+                }
+                std::thread::sleep(std::time::Duration::from_secs(15 * 60));
             }
         });
     }

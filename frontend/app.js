@@ -73,8 +73,43 @@
     return d.getFullYear() + '-' + m + '-' + day;
   }
 
+  var VIEW_TITLES = {
+    pos: 'Billing',
+    held: 'Held Bills',
+    invoices: 'Invoices',
+    inventory: 'Inventory',
+    customers: 'Customers',
+    reports: 'Reports',
+    expenses: 'Expenses',
+    feedback: 'Bug Report & Feedback',
+    settings: 'Settings'
+  };
+
+  function isSuperAdmin() {
+    return Boolean(state.user && state.user.role === 'superadmin');
+  }
+
   function isAdmin() {
-    return state.user && state.user.role === 'admin';
+    return Boolean(state.user && (state.user.role === 'admin' || state.user.role === 'superadmin'));
+  }
+
+  function roleDisplayLabel(role) {
+    if (role === 'superadmin') return 'SU-ADMIN';
+    if (role === 'admin') return 'ADMIN';
+    return 'CASHIER';
+  }
+
+  function roleBadgeClass(role) {
+    if (role === 'superadmin') return 'badge-amber';
+    if (role === 'admin') return 'badge-blue';
+    return 'badge-gray';
+  }
+
+  function applyFontSize(fs) {
+    var allowed = { small: 1, normal: 1, large: 1, xlarge: 1 };
+    var val = allowed[fs] ? fs : 'normal';
+    document.documentElement.setAttribute('data-font-size', val);
+    if ($('user-font-size')) $('user-font-size').value = val;
   }
 
   function toast(msg, kind) {
@@ -157,8 +192,8 @@
     if (!sb) return;
     sb.classList.toggle('collapsed', Boolean(collapsed));
     if (btn) {
-      btn.innerHTML = collapsed ? '&gt;' : '&lt;';
       btn.title = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+      btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     }
     storageSet(SIDEBAR_KEY, collapsed ? '1' : '0');
   }
@@ -412,10 +447,11 @@
   function enterApp(user, settings, dbPath, demoMode, meta) {
     state.user = user;
     state.settings = settings;
-    state.dbPath = (user && user.role === 'admin' && dbPath) ? dbPath : '';
+    state.dbPath = (user && user.role === 'superadmin' && dbPath) ? dbPath : '';
     state.taxInclusive = Boolean(settings.tax_inclusive);
     if (demoMode !== undefined) applyDemoBadge(demoMode);
     if (meta) applyAppMeta(meta);
+    applyFontSize(user && user.font_size ? user.font_size : 'normal');
 
     if ($('login-password')) $('login-password').value = '';
     if ($('su-pass')) $('su-pass').value = '';
@@ -427,9 +463,13 @@
     $('nav-store-name').textContent = settings.store_name || 'Tilvo Smart Bills';
     $('nav-store-sub').textContent = settings.gstin ? ('GSTIN: ' + settings.gstin.slice(0, 10) + '...') : 'Offline Retail POS';
     $('nav-user-name').textContent = user.display_name;
-    $('nav-user-role').textContent = user.role.toUpperCase();
+    $('nav-user-role').textContent = roleDisplayLabel(user.role);
+    if ($('topbar-role-pill')) {
+      $('topbar-role-pill').textContent = roleDisplayLabel(user.role);
+      $('topbar-role-pill').className = 'badge ' + roleBadgeClass(user.role);
+    }
     if ($('active-db-path')) {
-      $('active-db-path').textContent = isAdmin()
+      $('active-db-path').textContent = isSuperAdmin()
         ? (state.dbPath || '%LOCALAPPDATA%\\TilvoSmartBills\\retail_pos.db.enc')
         : '-';
     }
@@ -438,6 +478,14 @@
       if (isAdmin()) el.classList.remove('hidden');
       else el.classList.add('hidden');
     });
+    document.querySelectorAll('.su-admin-only').forEach(function (el) {
+      if (isSuperAdmin()) el.classList.remove('hidden');
+      else el.classList.add('hidden');
+    });
+
+    if (!isSuperAdmin() && (state.setTab === 'users' || state.setTab === 'backup' || state.setTab === 'logs')) {
+      state.setTab = 'store';
+    }
 
     $('rep-from').value = todayIso();
     $('rep-to').value = todayIso();
@@ -528,6 +576,7 @@
       view = 'pos';
     }
     state.activeView = view;
+    if ($('app-page-title')) $('app-page-title').textContent = VIEW_TITLES[view] || 'Tilvo Smart Bills';
     document.querySelectorAll('.nav-btn').forEach(function (btn) {
       var isActive = btn.getAttribute('data-view') === view;
       btn.classList.toggle('active', isActive);
@@ -553,10 +602,18 @@
       loadReport();
     } else if (view === 'expenses') {
       loadExpensesView();
+    } else if (view === 'feedback') {
+      loadFeedbackView();
     } else if (view === 'settings') {
+      if (!isSuperAdmin() && (state.setTab === 'users' || state.setTab === 'backup' || state.setTab === 'logs')) {
+        state.setTab = 'store';
+      }
+      applySettingsTabVisibility();
       fillSettingsForm();
       if (state.setTab === 'categories') loadCategoriesManage();
-      if (state.setTab === 'users') loadUsers();
+      if (state.setTab === 'users' && isSuperAdmin()) loadUsers();
+      if (state.setTab === 'backup' && isSuperAdmin()) loadBackupsView();
+      if (state.setTab === 'logs' && isSuperAdmin()) loadLogsView();
       if (state.setTab === 'updates') refreshUpdateStatus(false);
     }
   }
@@ -2109,14 +2166,28 @@
     });
   }
 
+  function applySettingsTabVisibility() {
+    document.querySelectorAll('[data-set-tab]').forEach(function (x) {
+      x.classList.toggle('active', x.getAttribute('data-set-tab') === state.setTab);
+    });
+    if ($('set-store-wrap')) $('set-store-wrap').classList.toggle('hidden', state.setTab !== 'store');
+    if ($('set-categories-wrap')) $('set-categories-wrap').classList.toggle('hidden', state.setTab !== 'categories');
+    if ($('set-updates-wrap')) $('set-updates-wrap').classList.toggle('hidden', state.setTab !== 'updates');
+    if ($('set-users-wrap')) $('set-users-wrap').classList.toggle('hidden', !(isSuperAdmin() && state.setTab === 'users'));
+    if ($('set-backup-wrap')) $('set-backup-wrap').classList.toggle('hidden', !(isSuperAdmin() && state.setTab === 'backup'));
+    if ($('set-logs-wrap')) $('set-logs-wrap').classList.toggle('hidden', !(isSuperAdmin() && state.setTab === 'logs'));
+  }
+
   function loadUsers() {
+    if (!isSuperAdmin()) return;
     api.listUsers().then(function (users) {
       $('users-tbody').innerHTML = users.map(function (u) {
         return (
           '<tr>' +
             '<td class="mono"><strong>' + esc(u.username) + '</strong></td>' +
             '<td>' + esc(u.display_name) + '</td>' +
-            '<td><span class="badge ' + (u.role === 'admin' ? 'badge-blue' : 'badge-gray') + '">' + esc(u.role.toUpperCase()) + '</span></td>' +
+            '<td><span class="badge ' + roleBadgeClass(u.role) + '">' + esc(roleDisplayLabel(u.role)) + '</span></td>' +
+            '<td class="small">' + esc(u.font_size || 'normal') + '</td>' +
             '<td><span class="badge ' + (u.active ? 'badge-green' : 'badge-red') + '">' + (u.active ? 'Active' : 'Disabled') + '</span></td>' +
             '<td class="small">' + esc(u.created_at) + '</td>' +
             '<td class="text-right"><button type="button" class="btn btn-sm" data-edit-user="' + u.id + '">Edit</button></td>' +
@@ -2130,19 +2201,30 @@
           if (u) openUserModal(u);
         });
       });
-    });
+    }).catch(function (err) { toast(err.message, 'err'); });
   }
 
   function openUserModal(u) {
     var editing = Boolean(u);
+    var fs = (u && u.font_size) ? u.font_size : 'normal';
     openModal(
       '<div class="modal-head"><h3>' + (editing ? 'Edit User' : 'Add User') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
       '<div class="modal-body">' +
         '<div class="form-grid">' +
           '<div class="field"><label>Username</label><input id="mu-uname" class="input" autocomplete="off" data-lpignore="true" ' + (editing ? 'disabled' : '') + ' value="' + esc(u ? u.username : '') + '" /></div>' +
           '<div class="field"><label>Display Name *</label><input id="mu-dname" class="input" value="' + esc(u ? u.display_name : '') + '" /></div>' +
-          '<div class="field"><label>Role</label><select id="mu-role" class="select"><option value="cashier"' + (u && u.role === 'cashier' ? ' selected' : '') + '>Cashier</option><option value="admin"' + (u && u.role === 'admin' ? ' selected' : '') + '>Admin</option></select></div>' +
-          '<div class="field"><label>' + (editing ? 'New Password (optional)' : 'Password * (min 6 chars)') + '</label><input id="mu-pass" class="input" type="password" autocomplete="off" data-lpignore="true" /></div>' +
+          '<div class="field"><label>Role</label><select id="mu-role" class="select">' +
+            '<option value="cashier"' + (u && u.role === 'cashier' ? ' selected' : '') + '>Cashier</option>' +
+            '<option value="admin"' + (u && u.role === 'admin' ? ' selected' : '') + '>Admin (Store Owner)</option>' +
+            '<option value="superadmin"' + (u && u.role === 'superadmin' ? ' selected' : '') + '>Super Admin</option>' +
+          '</select></div>' +
+          '<div class="field"><label>Text Size</label><select id="mu-font" class="select">' +
+            '<option value="small"' + (fs === 'small' ? ' selected' : '') + '>Small</option>' +
+            '<option value="normal"' + (fs === 'normal' ? ' selected' : '') + '>Normal</option>' +
+            '<option value="large"' + (fs === 'large' ? ' selected' : '') + '>Large</option>' +
+            '<option value="xlarge"' + (fs === 'xlarge' ? ' selected' : '') + '>X-Large</option>' +
+          '</select></div>' +
+          '<div class="field span-2"><label>' + (editing ? 'New Password (optional)' : 'Password * (min 6 chars)') + '</label><input id="mu-pass" class="input" type="password" autocomplete="off" data-lpignore="true" /></div>' +
           (editing ? '<div class="field span-2"><label style="display:flex;align-items:center;gap:6px;"><input id="mu-active" type="checkbox"' + (u.active ? ' checked' : '') + ' /> Account Active</label></div>' : '') +
         '</div>' +
       '</div>' +
@@ -2158,20 +2240,209 @@
             display_name: $('mu-dname').value,
             role: $('mu-role').value,
             active: $('mu-active').checked,
+            font_size: $('mu-font').value,
             new_password: $('mu-pass').value || null
           })
         : api.createUser({
             username: $('mu-uname').value,
             display_name: $('mu-dname').value,
             password: $('mu-pass').value,
-            role: $('mu-role').value
+            role: $('mu-role').value,
+            font_size: $('mu-font').value
           });
-      p.then(function () {
+      p.then(function (saved) {
+        if (state.user && saved && saved.id === state.user.id) {
+          state.user.font_size = saved.font_size;
+          applyFontSize(saved.font_size);
+        }
         closeModal();
         loadUsers();
         toast(editing ? 'User updated' : 'User created', 'ok');
       }).catch(function (err) { toast(err.message, 'err'); });
     });
+  }
+
+  function loadBackupsView() {
+    if (!isSuperAdmin()) return;
+    api.getBackupConfig().then(function (cfg) {
+      if ($('backup-dir')) $('backup-dir').value = cfg.backup_dir || '';
+      if ($('backup-retention')) $('backup-retention').value = String(cfg.retention_days || 30);
+      if ($('backup-auto-enabled')) $('backup-auto-enabled').checked = Boolean(cfg.auto_enabled);
+      if ($('backup-schedule-status')) {
+        $('backup-schedule-status').textContent =
+          'Effective folder: ' + (cfg.effective_dir || '-') +
+          (cfg.last_date ? ' | Last daily backup: ' + cfg.last_date + (cfg.last_status ? ' (' + cfg.last_status + ')' : '') : ' | Last daily backup: Pending');
+      }
+    }).catch(function (err) { toast(err.message, 'err'); });
+
+    api.listBackups().then(function (list) {
+      var tb = $('backups-tbody');
+      if (!tb) return;
+      if (!list || !list.length) {
+        tb.innerHTML = '<tr><td colspan="5" class="text-center muted" style="padding:18px;">No encrypted backups found in the backup folder yet.</td></tr>';
+        return;
+      }
+      tb.innerHTML = list.map(function (b) {
+        var badgeCls = b.kind === 'daily' ? 'badge-green' : (b.kind === 'pre-restore' ? 'badge-amber' : 'badge-blue');
+        return (
+          '<tr>' +
+            '<td class="mono small"><strong>' + esc(b.filename) + '</strong></td>' +
+            '<td><span class="badge ' + badgeCls + '">' + esc(b.kind.toUpperCase()) + '</span></td>' +
+            '<td class="text-right tabular small">' + esc(formatBytes(b.size_bytes)) + '</td>' +
+            '<td class="small">' + esc(b.modified_at) + '</td>' +
+            '<td class="text-right" style="white-space:nowrap;">' +
+              '<button type="button" class="btn btn-amber btn-sm" data-restore-bk="' + esc(b.filename) + '">Restore</button> ' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-del-bk="' + esc(b.filename) + '">Delete</button>' +
+            '</td>' +
+          '</tr>'
+        );
+      }).join('');
+      tb.querySelectorAll('[data-restore-bk]').forEach(function (btn) {
+        btn.addEventListener('click', function () { openRestoreModal(btn.getAttribute('data-restore-bk')); });
+      });
+      tb.querySelectorAll('[data-del-bk]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var fname = btn.getAttribute('data-del-bk');
+          openModal(
+            '<div class="modal-head"><h3>Delete Backup</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+            '<div class="modal-body"><p class="small">Permanently delete backup file <strong class="mono">' + esc(fname) + '</strong>?</p></div>' +
+            '<div class="modal-foot">' +
+              '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+              '<button type="button" class="btn btn-danger" id="btn-confirm-del-bk">Delete File</button>' +
+            '</div>'
+          );
+          $('btn-confirm-del-bk').addEventListener('click', function () {
+            api.deleteBackup(fname).then(function () {
+              closeModal();
+              loadBackupsView();
+              toast('Backup deleted', 'ok');
+            }).catch(function (err) { toast(err.message, 'err'); });
+          });
+        });
+      });
+    }).catch(function (err) { toast(err.message, 'err'); });
+  }
+
+  function openRestoreModal(filename) {
+    if (!isSuperAdmin()) return;
+    openModal(
+      '<div class="modal-head"><h3>Restore Database Backup</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-body">' +
+        '<p class="small" style="margin-top:0;">Restore live database from <strong class="mono">' + esc(filename) + '</strong>.</p>' +
+        '<p class="small muted">The backup is decrypted and integrity-checked first. An automatic <strong>pre-restore safety backup</strong> of your current database is saved before swapping.</p>' +
+        '<div class="field">' +
+          '<label for="rst-password">Super Admin Password *</label>' +
+          '<input id="rst-password" class="input" type="password" autocomplete="off" data-lpignore="true" placeholder="Enter your Super Admin password to restore" />' +
+        '</div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-danger" id="btn-confirm-restore">Verify &amp; Restore</button>' +
+      '</div>'
+    );
+    setTimeout(function () { if ($('rst-password')) $('rst-password').focus(); }, 40);
+    $('btn-confirm-restore').addEventListener('click', function () {
+      var pw = $('rst-password').value || '';
+      if (!pw) return toast('Super Admin password is required to restore', 'warn');
+      var btn = $('btn-confirm-restore');
+      btn.disabled = true;
+      btn.textContent = 'Restoring...';
+      api.restoreBackup(filename, pw).then(function (res) {
+        closeModal();
+        toast('Database restored! Safety backup saved.', 'ok');
+        if ($('backup-result') && res && res.pre_restore_backup) {
+          $('backup-result').textContent = 'Restored ' + filename + '. Pre-restore safety backup: ' + res.pre_restore_backup;
+        }
+        loadBackupsView();
+        loadCoreData();
+      }).catch(function (err) {
+        btn.disabled = false;
+        btn.textContent = 'Verify & Restore';
+        toast(err.message || 'Restore failed', 'err');
+      });
+    });
+  }
+
+  function loadFeedbackView() {
+    if ($('fb-subtitle')) {
+      $('fb-subtitle').textContent = isSuperAdmin()
+        ? 'Review bug reports and feedback submitted by all users, or submit a new note.'
+        : 'Report an issue or share feedback directly from the app. Saved securely inside the encrypted database.';
+    }
+    api.listFeedback().then(function (rows) {
+      var tb = $('feedback-tbody');
+      if (!tb) return;
+      if (!rows || !rows.length) {
+        var cols = isSuperAdmin() ? 7 : 5;
+        tb.innerHTML = '<tr><td colspan="' + cols + '" class="text-center muted" style="padding:18px;">No reports submitted yet.</td></tr>';
+        return;
+      }
+      tb.innerHTML = rows.map(function (r) {
+        var kCls = r.kind === 'bug' ? 'badge-red' : (r.kind === 'feature' ? 'badge-blue' : 'badge-gray');
+        var sCls = r.status === 'resolved' ? 'badge-green' : 'badge-amber';
+        return (
+          '<tr>' +
+            '<td class="small" style="white-space:nowrap;">' + esc(r.created_at) + '</td>' +
+            '<td><span class="badge ' + kCls + '">' + esc(r.kind.toUpperCase()) + '</span></td>' +
+            '<td><strong>' + esc(r.title) + '</strong><div class="small muted" style="white-space:pre-wrap;margin-top:2px;">' + esc(r.description) + '</div></td>' +
+            (isSuperAdmin() ? '<td class="small">' + esc(r.username) + ' <span class="badge ' + roleBadgeClass(r.user_role) + '">' + esc(roleDisplayLabel(r.user_role)) + '</span></td>' : '') +
+            '<td class="mono small">v' + esc(r.app_version || '-') + '</td>' +
+            '<td><span class="badge ' + sCls + '">' + esc(r.status.toUpperCase()) + '</span></td>' +
+            (isSuperAdmin()
+              ? '<td class="text-right" style="white-space:nowrap;">' +
+                  '<button type="button" class="btn btn-sm" data-fb-toggle="' + r.id + '" data-fb-next="' + (r.status === 'resolved' ? 'open' : 'resolved') + '">' +
+                    (r.status === 'resolved' ? 'Reopen' : 'Resolve') +
+                  '</button> ' +
+                  '<button type="button" class="btn btn-ghost btn-sm" data-fb-del="' + r.id + '">Delete</button>' +
+                '</td>'
+              : '') +
+          '</tr>'
+        );
+      }).join('');
+      if (isSuperAdmin()) {
+        tb.querySelectorAll('[data-fb-toggle]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            api.updateFeedbackStatus(Number(b.getAttribute('data-fb-toggle')), b.getAttribute('data-fb-next'))
+              .then(function () { loadFeedbackView(); toast('Status updated', 'ok'); })
+              .catch(function (err) { toast(err.message, 'err'); });
+          });
+        });
+        tb.querySelectorAll('[data-fb-del]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            api.deleteFeedback(Number(b.getAttribute('data-fb-del')))
+              .then(function () { loadFeedbackView(); toast('Report deleted', 'ok'); })
+              .catch(function (err) { toast(err.message, 'err'); });
+          });
+        });
+      }
+    }).catch(function (err) { toast(err.message, 'err'); });
+  }
+
+  function renderLogsContent() {
+    var viewer = $('logs-viewer');
+    if (!viewer) return;
+    var raw = state.lastLogsText || '';
+    var q = ($('logs-filter') && $('logs-filter').value || '').trim().toLowerCase();
+    if (!q) {
+      viewer.textContent = raw || '(Log file is empty)';
+    } else {
+      var filtered = raw.split('\n').filter(function (l) { return l.toLowerCase().indexOf(q) !== -1; });
+      viewer.textContent = filtered.length ? filtered.join('\n') : '(No lines match filter)';
+    }
+    viewer.scrollTop = viewer.scrollHeight;
+  }
+
+  function loadLogsView() {
+    if (!isSuperAdmin()) return;
+    var lines = $('logs-lines') ? Number($('logs-lines').value || 300) : 300;
+    api.getLogs(lines).then(function (res) {
+      state.lastLogsText = res.content || '';
+      if ($('logs-meta')) {
+        $('logs-meta').textContent = (res.path || 'tilvosmartbills.log') +
+          ' | Showing ' + res.showing_lines + ' of ' + res.total_lines + ' lines';
+      }
+      renderLogsContent();
+    }).catch(function (err) { toast(err.message, 'err'); });
   }
 
   // ---------------------------------------------------------------------------
@@ -2480,18 +2751,51 @@
       }).catch(function (err) { toast(err.message, 'err'); });
     });
 
+    // Per-user font size preference (available to every logged-in user)
+    if ($('user-font-size')) {
+      $('user-font-size').addEventListener('change', function () {
+        var val = $('user-font-size').value;
+        applyFontSize(val);
+        if (!state.user) return;
+        api.setFontSize(val).then(function (u) {
+          state.user.font_size = u.font_size;
+          toast('Text size saved: ' + u.font_size, 'ok');
+        }).catch(function (err) { toast(err.message, 'err'); });
+      });
+    }
+
+    // Bug Report & Feedback
+    if ($('feedback-form')) {
+      $('feedback-form').addEventListener('submit', function (e) {
+        e.preventDefault();
+        api.submitFeedback({
+          kind: $('fb-kind').value,
+          title: $('fb-title').value,
+          description: $('fb-desc').value,
+          page_context: state.activeView || 'feedback',
+          app_version: state.appVersion || '1.0.0'
+        }).then(function () {
+          $('fb-title').value = '';
+          $('fb-desc').value = '';
+          loadFeedbackView();
+          toast('Thank you! Your report has been saved.', 'ok');
+        }).catch(function (err) { toast(err.message, 'err'); });
+      });
+    }
+
     // Settings
     document.querySelectorAll('[data-set-tab]').forEach(function (t) {
       t.addEventListener('click', function () {
-        state.setTab = t.getAttribute('data-set-tab');
-        document.querySelectorAll('[data-set-tab]').forEach(function (x) { x.classList.toggle('active', x === t); });
-        $('set-store-wrap').classList.toggle('hidden', state.setTab !== 'store');
-        $('set-categories-wrap').classList.toggle('hidden', state.setTab !== 'categories');
-        $('set-users-wrap').classList.toggle('hidden', state.setTab !== 'users');
-        $('set-backup-wrap').classList.toggle('hidden', state.setTab !== 'backup');
-        if ($('set-updates-wrap')) $('set-updates-wrap').classList.toggle('hidden', state.setTab !== 'updates');
+        var tab = t.getAttribute('data-set-tab');
+        if ((tab === 'users' || tab === 'backup' || tab === 'logs') && !isSuperAdmin()) {
+          return toast('Super Admin access required', 'warn');
+        }
+        state.setTab = tab;
+        applySettingsTabVisibility();
         if (state.setTab === 'categories') loadCategoriesManage();
         if (state.setTab === 'users') loadUsers();
+        if (state.setTab === 'backup') loadBackupsView();
+        if (state.setTab === 'logs') loadLogsView();
         if (state.setTab === 'updates') refreshUpdateStatus(false);
       });
     });
@@ -2527,12 +2831,66 @@
     });
 
     $('btn-user-add').addEventListener('click', function () { openUserModal(null); });
+    if ($('backup-config-form')) {
+      $('backup-config-form').addEventListener('submit', function (e) {
+        e.preventDefault();
+        api.saveBackupConfig({
+          auto_enabled: $('backup-auto-enabled').checked,
+          backup_dir: $('backup-dir').value,
+          retention_days: Number($('backup-retention').value || 30)
+        }).then(function () {
+          loadBackupsView();
+          toast('Backup schedule saved', 'ok');
+        }).catch(function (err) { toast(err.message, 'err'); });
+      });
+    }
+    if ($('btn-backup-refresh')) {
+      $('btn-backup-refresh').addEventListener('click', loadBackupsView);
+    }
     $('btn-backup-now').addEventListener('click', function () {
       api.backupDb($('backup-dir').value).then(function (path) {
         $('backup-result').textContent = 'Backup created at: ' + path;
+        loadBackupsView();
         toast('Database backup saved', 'ok');
       }).catch(function (err) { toast(err.message, 'err'); });
     });
+
+    // Application Logs (Super Admin only)
+    if ($('btn-logs-refresh')) $('btn-logs-refresh').addEventListener('click', loadLogsView);
+    if ($('logs-lines')) $('logs-lines').addEventListener('change', loadLogsView);
+    if ($('logs-filter')) $('logs-filter').addEventListener('input', renderLogsContent);
+    if ($('btn-logs-download')) {
+      $('btn-logs-download').addEventListener('click', function () {
+        var blob = new Blob([state.lastLogsText || ''], { type: 'text/plain;charset=utf-8;' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'tilvosmartbills.log';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      });
+    }
+    if ($('btn-logs-clear')) {
+      $('btn-logs-clear').addEventListener('click', function () {
+        openModal(
+          '<div class="modal-head"><h3>Clear Application Log</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+          '<div class="modal-body"><p class="small">Clear all existing lines from the application log file?</p></div>' +
+          '<div class="modal-foot">' +
+            '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+            '<button type="button" class="btn btn-danger" id="btn-confirm-clear-log">Clear Log</button>' +
+          '</div>'
+        );
+        $('btn-confirm-clear-log').addEventListener('click', function () {
+          api.clearLogs().then(function () {
+            closeModal();
+            loadLogsView();
+            toast('Application log cleared', 'ok');
+          }).catch(function (err) { toast(err.message, 'err'); });
+        });
+      });
+    }
 
     // Software Updates tab controls
     if ($('btn-check-updates')) {

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum UserRole {
+    SuperAdmin,
     Admin,
     Cashier,
 }
@@ -11,17 +12,41 @@ pub enum UserRole {
 impl UserRole {
     pub fn as_str(&self) -> &'static str {
         match self {
+            UserRole::SuperAdmin => "superadmin",
             UserRole::Admin => "admin",
             UserRole::Cashier => "cashier",
         }
     }
 
     pub fn from_db(s: &str) -> Self {
-        if s.eq_ignore_ascii_case("admin") {
+        if s.eq_ignore_ascii_case("superadmin") {
+            UserRole::SuperAdmin
+        } else if s.eq_ignore_ascii_case("admin") {
             UserRole::Admin
         } else {
             UserRole::Cashier
         }
+    }
+
+    pub fn is_super_admin(&self) -> bool {
+        *self == UserRole::SuperAdmin
+    }
+
+    pub fn is_admin_or_above(&self) -> bool {
+        matches!(self, UserRole::SuperAdmin | UserRole::Admin)
+    }
+}
+
+pub fn default_font_size() -> String {
+    "normal".to_string()
+}
+
+pub fn normalize_font_size(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "small" => "small".to_string(),
+        "large" => "large".to_string(),
+        "xlarge" => "xlarge".to_string(),
+        _ => "normal".to_string(),
     }
 }
 
@@ -32,7 +57,14 @@ pub struct User {
     pub display_name: String,
     pub role: UserRole,
     pub active: bool,
+    #[serde(default = "default_font_size")]
+    pub font_size: String,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetFontSizeRequest {
+    pub font_size: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,6 +80,8 @@ pub struct CreateUserRequest {
     pub display_name: String,
     pub password: String,
     pub role: UserRole,
+    #[serde(default)]
+    pub font_size: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,6 +92,8 @@ pub struct UpdateUserRequest {
     pub active: bool,
     #[serde(default)]
     pub new_password: Option<String>,
+    #[serde(default)]
+    pub font_size: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -782,4 +818,74 @@ pub struct SaveUpdateConfigRequest {
     pub clear_token: bool,
     #[serde(default)]
     pub skipped_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupEntry {
+    pub filename: String,
+    pub full_path: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+    pub kind: String, // "daily" | "manual" | "pre-restore" | "backup"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupConfig {
+    pub auto_enabled: bool,
+    pub backup_dir: String,
+    pub effective_dir: String,
+    pub retention_days: i64,
+    pub last_date: String,
+    pub last_status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveBackupConfigRequest {
+    pub auto_enabled: bool,
+    #[serde(default)]
+    pub backup_dir: String,
+    #[serde(default = "default_retention_days")]
+    pub retention_days: i64,
+}
+
+fn default_retention_days() -> i64 {
+    30
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreBackupRequest {
+    pub filename: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeedbackEntry {
+    pub id: i64,
+    pub kind: String, // "bug" | "feedback" | "feature"
+    pub title: String,
+    pub description: String,
+    pub page_context: String,
+    pub app_version: String,
+    pub user_id: Option<i64>,
+    pub username: String,
+    pub user_role: String,
+    pub status: String, // "open" | "resolved"
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubmitFeedbackRequest {
+    pub kind: String,
+    pub title: String,
+    pub description: String,
+    #[serde(default)]
+    pub page_context: String,
+    #[serde(default)]
+    pub app_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateFeedbackStatusRequest {
+    pub id: i64,
+    pub status: String, // "open" | "resolved"
 }

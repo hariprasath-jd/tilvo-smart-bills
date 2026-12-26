@@ -23,8 +23,10 @@ jobs:
           toolchain: "1.77.2"
           targets: ${{ matrix.target }}
 
-      - name: Run core POS unit tests
-        run: cargo test --workspace
+      - name: Run core POS unit and business tests
+        run: |
+          cargo test --workspace
+          cargo test -p pos_core --features demo
 
       - name: Build portable pos_server.exe
         run: cargo build --release -p pos_server --target ${{ matrix.target }}

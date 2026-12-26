@@ -20,3 +20,12 @@ serde = { version = "1.0.210", features = ["derive"] }
 serde_json = "1.0.128"
 sha2 = "0.10.8"
 thiserror = "1.0.63"
+
+[build-dependencies]
+getrandom = "0.2.15"
+hex = "0.4.3"
+sha2 = "0.10.8"
+
+[[test]]
+name = "business_cases"
+required-features = ["demo"]
