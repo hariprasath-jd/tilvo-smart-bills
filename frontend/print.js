@@ -32,8 +32,10 @@
   }
 
   function numberToIndianWords(paise) {
-    var rupees = Math.floor(Math.abs(paise) / 100);
-    if (rupees === 0) return 'Zero Rupees Only';
+    var totalPaise = Math.abs(Math.round(Number(paise || 0)));
+    var rupees = Math.floor(totalPaise / 100);
+    var p = totalPaise % 100;
+    if (rupees === 0 && p === 0) return 'Zero Rupees Only';
     var ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
       'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
     var tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
@@ -44,6 +46,9 @@
       if (n < 100) return below100(n);
       return ones[Math.floor(n / 100)] + ' Hundred' + (n % 100 ? ' ' + below100(n % 100) : '');
     }
+    if (rupees === 0) {
+      return below100(p) + ' Paise Only';
+    }
     var parts = [];
     var crore = Math.floor(rupees / 10000000);
     rupees %= 10000000;
@@ -52,11 +57,25 @@
     var thousand = Math.floor(rupees / 1000);
     rupees %= 1000;
     if (crore) parts.push(below1000(crore) + ' Crore');
-    if (lakh) parts.push(below100(lakh) + ' Lakh');
-    if (thousand) parts.push(below100(thousand) + ' Thousand');
+    if (lakh) parts.push(below1000(lakh) + ' Lakh');
+    if (thousand) parts.push(below1000(thousand) + ' Thousand');
     if (rupees) parts.push(below1000(rupees));
-    var p = Math.abs(paise) % 100;
     return parts.join(' ') + ' Rupees' + (p ? ' and ' + below100(p) + ' Paise' : '') + ' Only';
+  }
+
+  function formatRoundOff(sym, roundPaise) {
+    if (!roundPaise) return sym + '0.00';
+    var sign = roundPaise > 0 ? '+' : '-';
+    return sign + sym + fmtNum(Math.abs(roundPaise));
+  }
+
+  function formatStateLabel(name, code) {
+    var n = String(name || '').trim();
+    var c = String(code || '').trim();
+    if (n && c) return esc(n) + ' (' + esc(c) + ')';
+    if (n) return esc(n);
+    if (c) return 'Code ' + esc(c);
+    return '';
   }
 
   function renderThermal(sale, settings, paperClass) {
@@ -109,20 +128,24 @@
         '<div class="rcpt-row"><span>Cash Tendered</span><span>' + sym + fmtNum(sale.tendered_paise) + '</span></div>' +
         '<div class="rcpt-row"><span>Change Returned</span><span>' + sym + fmtNum(sale.change_paise) + '</span></div>';
     }
+    var stateLabel = formatStateLabel(settings.state_name, settings.state_code);
+    var isRepurchased = Boolean(sale.repurchased_invoice_no || (sale.notes && sale.notes.indexOf('Repurchased') !== -1));
 
     return (
       '<div class="receipt-doc ' + paperClass + '">' +
         '<div class="rcpt-center">' +
           '<div class="rcpt-store">' + esc(settings.store_name) + '</div>' +
-          '<div class="rcpt-small">' + esc(settings.store_address) + '</div>' +
+          (settings.store_address ? '<div class="rcpt-small">' + esc(settings.store_address) + '</div>' : '') +
           (settings.store_phone ? '<div class="rcpt-small">Ph: ' + esc(settings.store_phone) + '</div>' : '') +
           (settings.gstin ? '<div class="rcpt-small">GSTIN: ' + esc(settings.gstin) + '</div>' : '') +
           '<div class="rcpt-title">TAX INVOICE</div>' +
-          (sale.status === 'refunded' ? '<div class="rcpt-refund-stamp">REFUNDED</div>' : '') +
+          (sale.status === 'refunded' ? '<div class="rcpt-refund-stamp">REFUNDED' + (sale.credit_note_no ? ' | ' + esc(sale.credit_note_no) : '') + '</div>' : '') +
+          (isRepurchased && sale.status === 'refunded' ? '<div class="rcpt-small"><strong>REPURCHASED</strong>' + (sale.repurchased_invoice_no ? ' (' + esc(sale.repurchased_invoice_no) + ')' : '') + '</div>' : '') +
           (sale.status === 'draft' ? '<div class="rcpt-draft-stamp">DRAFT - UNPAID PREVIEW</div>' : '') +
         '</div>' +
         '<div class="rcpt-hr"></div>' +
         '<div class="rcpt-row"><span>Bill: <strong>' + esc(sale.invoice_no) + '</strong></span><span>' + esc(sale.created_at) + '</span></div>' +
+        (sale.status === 'refunded' && sale.refunded_at ? '<div class="rcpt-small">Refunded: ' + esc(sale.refunded_at) + '</div>' : '') +
         '<div class="rcpt-row"><span>Cashier: ' + esc(sale.cashier_name) + '</span><span>' + esc(sale.payment_method.toUpperCase()) + '</span></div>' +
         '<div class="rcpt-row"><span>Customer: ' + esc(sale.customer_name) + '</span>' +
           (sale.customer_phone ? '<span>' + esc(sale.customer_phone) + '</span>' : '<span></span>') + '</div>' +
@@ -134,11 +157,12 @@
         (sale.discount_paise > 0 ? '<div class="rcpt-row"><span>Discount</span><span>-' + sym + fmtNum(sale.discount_paise) + '</span></div>' : '') +
         '<div class="rcpt-row"><span>Taxable Value</span><span>' + sym + fmtNum(sale.taxable_paise) + '</span></div>' +
         taxHtml +
-        (sale.round_off_paise !== 0 ? '<div class="rcpt-row"><span>Round Off</span><span>' + (sale.round_off_paise > 0 ? '+' : '') + fmtNum(sale.round_off_paise) + '</span></div>' : '') +
+        (sale.round_off_paise !== 0 ? '<div class="rcpt-row"><span>Round Off</span><span>' + formatRoundOff(sym, sale.round_off_paise) + '</span></div>' : '') +
         '<div class="rcpt-hr-double"></div>' +
         '<div class="rcpt-row rcpt-grand"><span>GRAND TOTAL</span><span>' + sym + fmtNum(sale.grand_total_paise) + '</span></div>' +
         '<div class="rcpt-hr"></div>' +
         payBreak +
+        (sale.notes ? '<div class="rcpt-small" style="margin-bottom:4px;">Note: ' + esc(sale.notes) + '</div>' : '') +
         (hsnRows ? (
           '<table class="rcpt-hsn">' +
             '<thead><tr><th>HSN</th><th class="rcpt-num">GST</th><th class="rcpt-num">Taxable</th><th class="rcpt-num">Tax</th></tr></thead>' +
@@ -148,7 +172,7 @@
         ) : '') +
         '<div class="rcpt-center rcpt-small rcpt-footer">' +
           esc(settings.receipt_footer || 'Thank you for shopping with us!') +
-          '<div class="rcpt-muted" style="margin-top:4px;">State: ' + esc(settings.state_name || '') + ' (' + esc(settings.state_code || '') + ')</div>' +
+          (stateLabel ? '<div class="rcpt-muted" style="margin-top:4px;">State: ' + stateLabel + '</div>' : '') +
         '</div>' +
       '</div>'
     );
@@ -158,6 +182,10 @@
     var rawSym = settings.currency_symbol || 'Rs.';
     var sym = esc(rawSym === 'Rs.' || /^[A-Za-z.]+$/.test(rawSym) ? rawSym + ' ' : rawSym);
     var isInter = sale.supply_type === 'inter';
+    var stateLabel = formatStateLabel(settings.state_name, settings.state_code);
+    var posLabel = isInter ? 'Inter-State (IGST)' : ('Intra-State' + (stateLabel ? ' - ' + stateLabel : ' (CGST + SGST)'));
+    var isRepurchased = Boolean(sale.repurchased_invoice_no || (sale.notes && sale.notes.indexOf('Repurchased') !== -1));
+
     var itemRows = sale.items.map(function (it, idx) {
       return (
         '<tr>' +
@@ -195,23 +223,26 @@
         '<div class="a4-header">' +
           '<div>' +
             '<div class="a4-store">' + esc(settings.store_name) + '</div>' +
-            '<div class="a4-sub">' + esc(settings.store_address) + '</div>' +
-            '<div class="a4-sub">Phone: ' + esc(settings.store_phone) + (settings.upi_id ? ' | UPI: ' + esc(settings.upi_id) : '') + '</div>' +
-            '<div class="a4-sub"><strong>GSTIN: ' + esc(settings.gstin || 'N/A') + '</strong> | State: ' + esc(settings.state_name) + ' (' + esc(settings.state_code) + ')</div>' +
+            (settings.store_address ? '<div class="a4-sub">' + esc(settings.store_address) + '</div>' : '') +
+            '<div class="a4-sub">Phone: ' + esc(settings.store_phone || '-') + (settings.upi_id ? ' | UPI: ' + esc(settings.upi_id) : '') + '</div>' +
+            '<div class="a4-sub"><strong>GSTIN: ' + esc(settings.gstin || 'N/A') + '</strong>' + (stateLabel ? ' | State: ' + stateLabel : '') + '</div>' +
           '</div>' +
           '<div class="a4-title-box">' +
             '<div class="a4-doc-type">TAX INVOICE</div>' +
-            (sale.status === 'refunded' ? '<div class="rcpt-refund-stamp">REFUNDED</div>' : '') +
+            (sale.status === 'refunded' ? '<div class="rcpt-refund-stamp">REFUNDED' + (sale.credit_note_no ? ' | ' + esc(sale.credit_note_no) : '') + '</div>' : '') +
+            (isRepurchased && sale.status === 'refunded' ? '<div class="a4-sub"><strong>REPURCHASED</strong>' + (sale.repurchased_invoice_no ? ' (' + esc(sale.repurchased_invoice_no) + ')' : '') + '</div>' : '') +
             (sale.status === 'draft' ? '<div class="rcpt-draft-stamp">DRAFT - UNPAID PREVIEW</div>' : '') +
             '<div class="a4-sub">Invoice No: <strong>' + esc(sale.invoice_no) + '</strong></div>' +
+            (sale.status === 'refunded' && sale.refunded_at ? '<div class="a4-sub">Refunded At: ' + esc(sale.refunded_at) + '</div>' : '') +
             '<div class="a4-sub">Date: ' + esc(sale.created_at) + '</div>' +
-            '<div class="a4-sub">Supply: ' + (isInter ? 'Inter-State (IGST)' : 'Intra-State (CGST + SGST)') + '</div>' +
+            '<div class="a4-sub">Place of Supply: ' + posLabel + '</div>' +
           '</div>' +
         '</div>' +
         '<div class="a4-parties">' +
           '<div>' +
             '<div class="a4-label">Billed To</div>' +
             '<div><strong>' + esc(sale.customer_name) + '</strong></div>' +
+            (sale.customer_address ? '<div class="a4-sub">' + esc(sale.customer_address) + '</div>' : '') +
             (sale.customer_phone ? '<div class="a4-sub">Phone: ' + esc(sale.customer_phone) + '</div>' : '') +
             (sale.customer_gstin ? '<div class="a4-sub">GSTIN: ' + esc(sale.customer_gstin) + '</div>' : '') +
           '</div>' +
@@ -221,7 +252,9 @@
             '<div class="a4-sub">Cashier: ' + esc(sale.cashier_name) + '</div>' +
             (sale.payment_method === 'split'
               ? '<div class="a4-sub">Cash ' + sym + fmtNum(sale.cash_paise) + ' | UPI ' + sym + fmtNum(sale.upi_paise) + ' | Card ' + sym + fmtNum(sale.card_paise) + '</div>'
-              : '') +
+              : (sale.payment_method === 'cash' && sale.tendered_paise > 0
+                  ? '<div class="a4-sub">Cash Tendered: ' + sym + fmtNum(sale.tendered_paise) + ' | Change: ' + sym + fmtNum(sale.change_paise) + '</div>'
+                  : '')) +
           '</div>' +
         '</div>' +
         '<table class="a4-table">' +
@@ -232,6 +265,7 @@
           '<div class="a4-words-box">' +
             '<div class="a4-label">Amount in Words</div>' +
             '<div class="a4-words">' + esc(numberToIndianWords(sale.grand_total_paise)) + '</div>' +
+            (sale.notes ? '<div class="a4-sub" style="margin-top:8px;"><strong>Notes:</strong> ' + esc(sale.notes) + '</div>' : '') +
             '<div class="a4-label" style="margin-top:12px;">HSN / SAC Tax Summary</div>' +
             '<table class="a4-hsn-table">' +
               '<thead><tr><th>HSN</th><th class="rcpt-num">Qty</th><th class="rcpt-num">Taxable</th><th class="rcpt-num">Rate</th>' +
@@ -248,7 +282,7 @@
               ? '<div class="rcpt-row"><span>IGST</span><span>' + sym + fmtNum(sale.igst_paise) + '</span></div>'
               : '<div class="rcpt-row"><span>CGST</span><span>' + sym + fmtNum(sale.cgst_paise) + '</span></div>' +
                 '<div class="rcpt-row"><span>SGST</span><span>' + sym + fmtNum(sale.sgst_paise) + '</span></div>') +
-            (sale.round_off_paise !== 0 ? '<div class="rcpt-row"><span>Round Off</span><span>' + (sale.round_off_paise > 0 ? '+' : '') + fmtNum(sale.round_off_paise) + '</span></div>' : '') +
+            (sale.round_off_paise !== 0 ? '<div class="rcpt-row"><span>Round Off</span><span>' + formatRoundOff(sym, sale.round_off_paise) + '</span></div>' : '') +
             '<div class="rcpt-row a4-grand"><span>Grand Total</span><span>' + sym + fmtNum(sale.grand_total_paise) + '</span></div>' +
           '</div>' +
         '</div>' +

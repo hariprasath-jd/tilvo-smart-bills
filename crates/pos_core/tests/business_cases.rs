@@ -712,6 +712,7 @@ fn multi_user_cashier_isolation_and_deleted_held_bill_returns_not_found() {
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 supply_type: SupplyType::Intra,
+                tax_inclusive: None,
                 notes: String::new(),
             },
         )
@@ -910,8 +911,14 @@ fn su_admin_scheduled_backup_list_and_password_protected_restore() {
         .restore_database(&su.token, &daily_name, "suadmin123")
         .unwrap();
     assert!(pre.contains("pre_restore"));
+    // Restoring invalidates all other pre-backup sessions; admin must sign in again
+    assert!(matches!(
+        svc.list_products(&admin.token, Some("AFTER-BK"), None, false, false),
+        Err(pos_core::PosError::Unauthorized)
+    ));
+    let admin_relogin = svc.login("admin", "admin123").unwrap();
     assert!(svc
-        .list_products(&admin.token, Some("AFTER-BK"), None, false, false)
+        .list_products(&admin_relogin.token, Some("AFTER-BK"), None, false, false)
         .unwrap()
         .is_empty());
     let updated_list = svc.list_backups(&su.token).unwrap();
@@ -1142,6 +1149,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 supply_type: SupplyType::Intra,
+                tax_inclusive: None,
                 notes: String::new(),
             },
         )
@@ -1303,3 +1311,314 @@ fn gst_bill_discount_allocation_sum_matches_total() {
     }
 }
 
+#[test]
+fn credit_note_repurchase_preserves_raw_line_discount_and_no_double_discount() {
+    let dir = std::env::temp_dir().join(format!("tilvo_cn_rep_{}", pos_core::security::random_hex(6)));
+    let db_path = dir.join("retail_pos.db.enc");
+    let svc = PosService::open_with_mode(&db_path, true).unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+
+    let prod = svc
+        .upsert_product(
+            &admin.token,
+            UpsertProductRequest {
+                id: None,
+                sku: "DISC-100".into(),
+                barcode: String::new(),
+                name: "Discounted Item".into(),
+                category: "General".into(),
+                hsn_code: "1001".into(),
+                unit: "pcs".into(),
+                price_paise: 10000,
+                cost_paise: 5000,
+                gst_rate_bps: 1800,
+                stock_qty: 10.0,
+                low_stock_threshold: 2.0,
+                active: true,
+            },
+        )
+        .unwrap();
+
+    // Checkout with line discount Rs. 10 (1000 paise) AND bill discount Rs. 5 (flat)
+    let sale = svc
+        .checkout(
+            &admin.token,
+            CheckoutRequest {
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 1000,
+                }],
+                customer_id: None,
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::Flat,
+                discount_value: 5.0,
+                tax_inclusive: Some(true),
+                payment_method: "cash".into(),
+                cash_paise: 0,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 10000,
+                notes: String::new(),
+                held_bill_id: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(sale.items[0].raw_line_discount_paise, 1000);
+    assert_eq!(sale.items[0].bill_discount_share_paise, 500);
+    assert_eq!(sale.grand_total_paise, 8500);
+
+    // Refund issues sequential Credit Note
+    let refunded = svc
+        .refund_sale(&admin.token, sale.id, "Returned", Some("admin123"))
+        .unwrap();
+    assert_eq!(refunded.status, "refunded");
+    let cn = refunded.credit_note_no.expect("credit_note_no must be set");
+    assert!(cn.starts_with("CN-"), "unexpected credit note: {}", cn);
+    assert!(refunded.refunded_at.is_some());
+    assert_eq!(refunded.refunded_by.as_deref(), Some("Store Owner (Demo)"));
+
+    // Repurchase must NOT double-apply bill discount share
+    let rep = svc
+        .repurchase_sale(
+            &admin.token,
+            RepurchaseSaleRequest {
+                id: sale.id,
+                payment_method: "upi".into(),
+                cash_paise: 0,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 0,
+                notes: "Repurchase".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(rep.grand_total_paise, sale.grand_total_paise);
+    assert_eq!(rep.items[0].raw_line_discount_paise, 1000);
+    assert_eq!(rep.items[0].bill_discount_share_paise, 500);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn held_bill_double_checkout_conflict_and_customer_delete_guard() {
+    let dir = std::env::temp_dir().join(format!("tilvo_hb_cust_{}", pos_core::security::random_hex(6)));
+    let db_path = dir.join("retail_pos.db.enc");
+    let svc = PosService::open_with_mode(&db_path, true).unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+
+    let prod = svc
+        .list_products(&admin.token, None, None, false, false)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let cust = svc
+        .upsert_customer(
+            &admin.token,
+            UpsertCustomerRequest {
+                id: None,
+                name: "Linked Buyer".into(),
+                phone: "9999988888".into(),
+                email: String::new(),
+                gstin: String::new(),
+                state_code: "29".into(),
+                address: String::new(),
+            },
+        )
+        .unwrap();
+
+    let held = svc
+        .hold_bill(
+            &admin.token,
+            HoldBillRequest {
+                label: "Counter 1".into(),
+                customer_id: Some(cust.id),
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                supply_type: SupplyType::Intra,
+                tax_inclusive: Some(true),
+                notes: String::new(),
+            },
+        )
+        .unwrap();
+
+    let first = svc.checkout(
+        &admin.token,
+        CheckoutRequest {
+            items: vec![CartLineInput {
+                product_id: prod.id,
+                qty: 1.0,
+                unit_price_paise: None,
+                line_discount_paise: 0,
+            }],
+            customer_id: Some(cust.id),
+            supply_type: SupplyType::Intra,
+            discount_type: DiscountType::None,
+            discount_value: 0.0,
+            tax_inclusive: Some(true),
+            payment_method: "upi".into(),
+            cash_paise: 0,
+            upi_paise: 0,
+            card_paise: 0,
+            tendered_paise: 0,
+            notes: String::new(),
+            held_bill_id: Some(held.id),
+        },
+    );
+    assert!(first.is_ok());
+
+    // Second checkout referencing the already-consumed held bill must fail with Conflict
+    let second = svc.checkout(
+        &admin.token,
+        CheckoutRequest {
+            items: vec![CartLineInput {
+                product_id: prod.id,
+                qty: 1.0,
+                unit_price_paise: None,
+                line_discount_paise: 0,
+            }],
+            customer_id: Some(cust.id),
+            supply_type: SupplyType::Intra,
+            discount_type: DiscountType::None,
+            discount_value: 0.0,
+            tax_inclusive: Some(true),
+            payment_method: "upi".into(),
+            cash_paise: 0,
+            upi_paise: 0,
+            card_paise: 0,
+            tendered_paise: 0,
+            notes: String::new(),
+            held_bill_id: Some(held.id),
+        },
+    );
+    assert!(matches!(second, Err(pos_core::PosError::Conflict(_))));
+
+    // Deleting a customer linked to a sale must be blocked
+    let del = svc.delete_customer(&admin.token, cust.id);
+    assert!(matches!(del, Err(pos_core::PosError::Conflict(_))));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn partial_csv_import_preserves_columns_and_rejects_bad_gst() {
+    let dir = std::env::temp_dir().join(format!("tilvo_csv_imp_{}", pos_core::security::random_hex(6)));
+    let db_path = dir.join("retail_pos.db.enc");
+    let svc = PosService::open_with_mode(&db_path, true).unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+
+    let created = svc
+        .upsert_product(
+            &admin.token,
+            UpsertProductRequest {
+                id: None,
+                sku: "PART-001".into(),
+                barcode: "8901234567890".into(),
+                name: "Initial Name".into(),
+                category: "Grocery".into(),
+                hsn_code: "1006".into(),
+                unit: "kg".into(),
+                price_paise: 5000,
+                cost_paise: 3200,
+                gst_rate_bps: 1200,
+                stock_qty: 25.0,
+                low_stock_threshold: 4.0,
+                active: true,
+            },
+        )
+        .unwrap();
+
+    // Update only name & price via minimal CSV; omitted fields must survive
+    let res = svc
+        .import_products_csv(
+            &admin.token,
+            "sku,name,price_inr\nPART-001,Updated Name,55.00\nBAD-GST,Bad GST Item,10.00",
+        )
+        .unwrap();
+    assert_eq!(res.updated, 1);
+    assert_eq!(res.inserted, 1);
+
+    // Invalid GST text "18%" must be skipped with an error (not coerced to 0%)
+    let bad = svc
+        .import_products_csv(
+            &admin.token,
+            "sku,name,price_inr,gst_percent\nBAD-2,Percent Sign,20.00,18%\nBAD-3,Over 28,20.00,35",
+        )
+        .unwrap();
+    assert_eq!(bad.skipped, 2);
+    assert_eq!(bad.errors.len(), 2);
+
+    let after = svc
+        .list_products(&admin.token, Some("PART-001"), None, false, false)
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id == created.id)
+        .unwrap();
+    assert_eq!(after.name, "Updated Name");
+    assert_eq!(after.price_paise, 5500);
+    assert_eq!(after.barcode, "8901234567890");
+    assert_eq!(after.category, "Grocery");
+    assert_eq!(after.hsn_code, "1006");
+    assert_eq!(after.unit, "kg");
+    assert_eq!(after.cost_paise, 3200);
+    assert_eq!(after.gst_rate_bps, 1200);
+    assert_eq!(after.stock_qty, 25.0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cashier_rbac_masks_costs_and_blocks_reports_and_movements() {
+    let dir = std::env::temp_dir().join(format!("tilvo_rbac_{}", pos_core::security::random_hex(6)));
+    let db_path = dir.join("retail_pos.db.enc");
+    let svc = PosService::open_with_mode(&db_path, true).unwrap();
+    let cashier = svc.login("cashier", "cashier123").unwrap();
+
+    let prods = svc
+        .list_products(&cashier.token, None, None, false, true)
+        .unwrap();
+    assert!(!prods.is_empty());
+    assert!(prods.iter().all(|p| p.cost_paise == 0 && p.active));
+
+    assert!(svc.get_sales_report(&cashier.token, None, None).is_err());
+    assert!(svc.list_stock_movements(&cashier.token, 50).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_disable_refund_password_requires_confirmation_and_missing_key_refused() {
+    let dir = std::env::temp_dir().join(format!("tilvo_sec_key_{}", pos_core::security::random_hex(6)));
+    let db_path = dir.join("retail_pos.db.enc");
+    let svc = PosService::open_with_mode(&db_path, true).unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+
+    let mut s = svc.get_settings(&admin.token).unwrap();
+    s.require_refund_password = false;
+    assert!(svc
+        .update_settings_confirmed(&admin.token, s.clone(), Some(""))
+        .is_err());
+    assert!(svc
+        .update_settings_confirmed(&admin.token, s.clone(), Some("wrongpw"))
+        .is_err());
+    let updated = svc
+        .update_settings_confirmed(&admin.token, s, Some("admin123"))
+        .unwrap();
+    assert!(!updated.require_refund_password);
+    drop(svc);
+
+    // Deleting the key file next to an existing encrypted DB must fail loudly (never overwrite)
+    let key_path = pos_core::crypto::key_file_path(&db_path);
+    std::fs::remove_file(&key_path).unwrap();
+    assert!(pos_core::crypto::load_or_create_key(&db_path).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

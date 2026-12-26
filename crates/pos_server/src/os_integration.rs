@@ -182,8 +182,10 @@ Sub WriteOut(path, text)\r\n\
     stm.Open\r\n\
     stm.WriteText text\r\n\
     stm.SaveToFile path, 2\r\n\
+    Dim saveErr\r\n\
+    saveErr = Err.Number\r\n\
     stm.Close\r\n\
-    If Err.Number = 0 Then\r\n\
+    If saveErr = 0 Then\r\n\
       On Error GoTo 0\r\n\
       Exit Sub\r\n\
     End If\r\n\
@@ -288,8 +290,10 @@ fn create_windows_shortcuts(
         .map(|p| p.to_path_buf())
         .unwrap_or_else(env::temp_dir);
     let _ = fs::create_dir_all(&script_dir);
-    let vbs_path = script_dir.join("register-shortcut.vbs");
-    let out_path = script_dir.join("register-shortcut.out");
+    let nonce = pos_core::security::random_hex(4);
+    let pid = std::process::id();
+    let vbs_path = script_dir.join(format!("register-shortcut-{}-{}.vbs", pid, nonce));
+    let out_path = script_dir.join(format!("register-shortcut-{}-{}.out", pid, nonce));
     let _ = fs::remove_file(&out_path);
 
     fs::write(&vbs_path, format_windows_shortcuts_vbs())
@@ -350,7 +354,8 @@ fn register_app_paths_key(exe_key_name: &str, exe_path: &Path, exe_dir: &Path) -
         exe_key_name
     );
     let exe_str = exe_path.to_string_lossy().to_string();
-    let dir_str = exe_dir.to_string_lossy().to_string();
+    // Avoid trailing backslash escaping the closing quote in reg.exe (e.g. C:\)
+    let dir_str = exe_dir.to_string_lossy().trim_end_matches('\\').to_string();
 
     let st1 = Command::new("reg.exe")
         .args(["add", &reg_key, "/ve", "/d", &exe_str, "/f"])
@@ -385,9 +390,13 @@ pub fn ensure_os_app_registration(db_path: &str, version: &str, force: bool) -> 
 
     if !force {
         if let Ok(existing) = fs::read_to_string(&marker) {
-            if let Some((hdr, Some(desk), Some(menu))) = parse_marker(&existing) {
-                if hdr == expected_prefix && Path::new(&desk).is_file() && Path::new(&menu).is_file() {
-                    return Ok(None);
+            if let Some((hdr, desk, menu)) = parse_marker(&existing) {
+                if hdr == expected_prefix {
+                    let desk_done = desk.as_deref().map(|p| p == "SKIPPED" || Path::new(p).is_file()).unwrap_or(false);
+                    let menu_done = menu.as_deref().map(|p| p == "SKIPPED" || Path::new(p).is_file()).unwrap_or(false);
+                    if desk_done && menu_done {
+                        return Ok(None);
+                    }
                 }
             }
         }
@@ -396,18 +405,29 @@ pub fn ensure_os_app_registration(db_path: &str, version: &str, force: bool) -> 
     let lnk_name = windows_shortcut_filename();
     let report = create_windows_shortcuts(&exe_path, exe_dir, app_description(), &lnk_name, db_path)?;
 
+    let mut reg_notes = Vec::new();
     let canonical = canonical_exe_name();
-    let _ = register_app_paths_key(canonical, &exe_path, exe_dir);
+    if let Err(e) = register_app_paths_key(canonical, &exe_path, exe_dir) {
+        reg_notes.push(format!("App Paths ({}) FAILED: {}", canonical, e));
+    }
     if let Some(actual_name) = exe_path.file_name().and_then(|s| s.to_str()) {
         if !actual_name.eq_ignore_ascii_case(canonical)
             && actual_name.to_ascii_lowercase().ends_with(".exe")
         {
-            let _ = register_app_paths_key(actual_name, &exe_path, exe_dir);
+            if let Err(e) = register_app_paths_key(actual_name, &exe_path, exe_dir) {
+                reg_notes.push(format!("App Paths ({}) FAILED: {}", actual_name, e));
+            }
         }
     }
 
-    let desk_str = report.desktop_ok.clone().unwrap_or_default();
-    let menu_str = report.menu_ok.clone().unwrap_or_default();
+    let desk_str = report
+        .desktop_ok
+        .clone()
+        .unwrap_or_else(|| "SKIPPED".to_string());
+    let menu_str = report
+        .menu_ok
+        .clone()
+        .unwrap_or_else(|| "SKIPPED".to_string());
     if let Some(parent) = marker.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -425,6 +445,7 @@ pub fn ensure_os_app_registration(db_path: &str, version: &str, force: bool) -> 
     } else if let Some(e) = &report.menu_err {
         notes.push(format!("Start Menu FAILED: {}", e));
     }
+    notes.extend(reg_notes);
 
     Ok(Some(format!(
         "Registered OS shortcuts ({}) -> {}",
@@ -482,7 +503,18 @@ fn linux_desktop_shortcut_path() -> Option<PathBuf> {
 
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn format_desktop_entry(exe_path: &Path, display_name: &str, description: &str) -> String {
-    let exec_quoted = format!("\"{}\"", exe_path.to_string_lossy().replace('"', "\\\""));
+    let raw = exe_path
+        .to_string_lossy()
+        .replace(['\r', '\n'], "");
+    let escaped = raw
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('`', "\\`")
+        .replace('$', "\\$")
+        .replace('%', "%%");
+    let exec_quoted = format!("\"{}\"", escaped);
+    let clean_name = display_name.replace(['\r', '\n'], " ");
+    let clean_desc = description.replace(['\r', '\n'], " ");
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -492,8 +524,8 @@ pub fn format_desktop_entry(exe_path: &Path, display_name: &str, description: &s
          Terminal=false\n\
          Categories=Office;Finance;\n\
          Keywords=pos;billing;gst;invoice;retail;tilvo;\n",
-        name = display_name,
-        desc = description,
+        name = clean_name,
+        desc = clean_desc,
         exec = exec_quoted
     )
 }

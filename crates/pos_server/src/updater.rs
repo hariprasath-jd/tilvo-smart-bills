@@ -33,6 +33,7 @@ pub struct ReleaseAsset {
     pub browser_download_url: String,
     pub api_url: String,
     pub is_exe: bool,
+    pub digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -94,17 +95,17 @@ pub fn now_iso_utc() -> String {
     )
 }
 
-/// Parses a version tag like "v1.2.3" or "1.2.3-beta.1" into (major, minor, patch, is_stable).
-pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64, bool)> {
+/// Parses a version tag like "v1.2.3" or "1.2.3-beta.1" into (major, minor, patch, prerelease).
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64, Option<String>)> {
     let s = raw.trim().trim_start_matches('v').trim_start_matches('V');
     if s.is_empty() {
         return None;
     }
-    let (core, is_stable) = match s.split_once('-') {
-        Some((c, _)) => (c, false),
-        None => (s, true),
+    let no_build = s.split('+').next().unwrap_or(s);
+    let (core, pre) = match no_build.split_once('-') {
+        Some((c, p)) => (c, Some(p.to_string())),
+        None => (no_build, None),
     };
-    let core = core.split('+').next().unwrap_or(core);
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
@@ -112,37 +113,59 @@ pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64, bool)> {
     if parts.next().is_some() {
         return None;
     }
-    Some((major, minor, patch, is_stable))
+    Some((major, minor, patch, pre))
+}
+
+fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ia = a.split('.');
+    let mut ib = b.split('.');
+    loop {
+        match (ia.next(), ib.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(pa), Some(pb)) => {
+                if pa == pb {
+                    continue;
+                }
+                match (pa.parse::<u64>(), pb.parse::<u64>()) {
+                    (Ok(na), Ok(nb)) => return na.cmp(&nb),
+                    (Ok(_), Err(_)) => return std::cmp::Ordering::Less,
+                    (Err(_), Ok(_)) => return std::cmp::Ordering::Greater,
+                    (Err(_), Err(_)) => return pa.cmp(pb),
+                }
+            }
+        }
+    }
 }
 
 pub fn normalize_version(raw: &str) -> String {
     match parse_semver(raw) {
-        Some((maj, min, pat, stable)) => {
-            if stable {
-                format!("{}.{}.{}", maj, min, pat)
-            } else {
-                raw.trim()
-                    .trim_start_matches('v')
-                    .trim_start_matches('V')
-                    .to_string()
-            }
-        }
+        Some((maj, min, pat, None)) => format!("{}.{}.{}", maj, min, pat),
+        Some((_, _, _, Some(_))) => raw
+            .trim()
+            .trim_start_matches('v')
+            .trim_start_matches('V')
+            .to_string(),
         None => raw.trim().to_string(),
     }
 }
 
 pub fn is_newer_version(current: &str, candidate: &str) -> bool {
-    let Some((cmaj, cmin, cpat, cstable)) = parse_semver(current) else {
+    let Some((cmaj, cmin, cpat, cpre)) = parse_semver(current) else {
         return false;
     };
-    let Some((nmaj, nmin, npat, nstable)) = parse_semver(candidate) else {
+    let Some((nmaj, nmin, npat, npre)) = parse_semver(candidate) else {
         return false;
     };
     if (nmaj, nmin, npat) != (cmaj, cmin, cpat) {
         return (nmaj, nmin, npat) > (cmaj, cmin, cpat);
     }
-    // Stable release is newer than same-number prerelease
-    nstable && !cstable
+    match (&cpre, &npre) {
+        (Some(_), None) => true,
+        (None, Some(_)) | (None, None) => false,
+        (Some(a), Some(b)) => compare_prerelease(b, a) == std::cmp::Ordering::Greater,
+    }
 }
 
 pub fn preferred_asset_names(is_demo: bool, arch: &str) -> Vec<&'static str> {
@@ -173,6 +196,10 @@ pub fn pick_release_asset(assets: &[Value], is_demo: bool, arch: &str) -> Option
                     .unwrap_or("")
                     .to_string();
                 let size = a.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                let digest = a
+                    .get("digest")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
                 let is_exe = name.to_ascii_lowercase().ends_with(".exe");
                 return Some(ReleaseAsset {
                     name: name.to_string(),
@@ -180,6 +207,7 @@ pub fn pick_release_asset(assets: &[Value], is_demo: bool, arch: &str) -> Option
                     browser_download_url,
                     api_url,
                     is_exe,
+                    digest,
                 });
             }
         }
@@ -189,12 +217,28 @@ pub fn pick_release_asset(assets: &[Value], is_demo: bool, arch: &str) -> Option
 
 pub fn is_safe_release_url(url: &str) -> bool {
     let u = url.trim();
-    if u.starts_with("https://github.com/") || u.starts_with("https://api.github.com/") {
+    if u.is_empty() || u.len() > 2048 || !u.is_ascii() {
+        return false;
+    }
+    // Block control chars, whitespace, and Windows cmd.exe metacharacters
+    if u.bytes().any(|b| {
+        b <= 0x20
+            || b == 0x7f
+            || matches!(b, b'"' | b'\'' | b'&' | b'|' | b'^' | b'%' | b'<' | b'>' | b'`' | b';' | b'(' | b')' | b'\\')
+    }) {
+        return false;
+    }
+    if u.starts_with("https://github.com/")
+        || u.starts_with("https://api.github.com/")
+        || u.starts_with("https://objects.githubusercontent.com/")
+    {
         return true;
     }
     if let Ok(base) = env::var("POS_GITHUB_API_BASE") {
         let trimmed = base.trim().trim_end_matches('/');
-        if trimmed.starts_with("http://127.0.0.1:") && u.starts_with(trimmed) {
+        if trimmed.starts_with("http://127.0.0.1:")
+            && (u == trimmed || u.starts_with(&format!("{}/", trimmed)))
+        {
             return true;
         }
     }
@@ -361,6 +405,24 @@ pub fn download_release_asset(
     if bytes.len() > 100 * 1024 * 1024 {
         return Err("Downloaded update file exceeds 100 MB safety limit.".to_string());
     }
+    if asset.size > 0 && bytes.len() as u64 != asset.size {
+        return Err(format!(
+            "Downloaded update size mismatch (expected {} bytes, got {} bytes).",
+            asset.size,
+            bytes.len()
+        ));
+    }
+    if let Some(ref raw_digest) = asset.digest {
+        if let Some(expected_hex) = raw_digest.trim().strip_prefix("sha256:") {
+            let actual_hex = pos_core::security::sha256_hex(bytes);
+            if !pos_core::security::constant_time_eq(
+                actual_hex.as_bytes(),
+                expected_hex.trim().to_ascii_lowercase().as_bytes(),
+            ) {
+                return Err("Downloaded update failed SHA-256 integrity verification.".to_string());
+            }
+        }
+    }
     if asset.is_exe && (bytes.len() < 2 || &bytes[..2] != b"MZ") {
         return Err("Downloaded .exe failed Windows PE header check.".to_string());
     }
@@ -374,10 +436,14 @@ pub fn download_release_asset(
         .collect();
     let ext = if asset.is_exe { "exe" } else { "zip" };
     let target = dir.join(format!("TilvoSmartBills-{}.{}", safe_ver, ext));
-    let part = dir.join(format!("TilvoSmartBills-{}.{}.part", safe_ver, ext));
+    let nonce = pos_core::security::random_hex(4);
+    let part = dir.join(format!("TilvoSmartBills-{}.{}.{}.part", safe_ver, ext, nonce));
 
     fs::write(&part, bytes).map_err(|e| format!("Failed to write update file: {}", e))?;
-    fs::rename(&part, &target).map_err(|e| format!("Failed to finalize update file: {}", e))?;
+    if let Err(e) = fs::rename(&part, &target) {
+        let _ = fs::remove_file(&part);
+        return Err(format!("Failed to finalize update file: {}", e));
+    }
 
     Ok((target, bytes.len(), started.elapsed().as_millis()))
 }
@@ -400,28 +466,36 @@ pub fn build_windows_update_script(
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let cur_str = cur_exe.to_string_lossy().replace('"', "");
-    let cur_dir_str = cur_dir.to_string_lossy().replace('"', "");
-    let new_str = new_exe.to_string_lossy().replace('"', "");
+    // Strip characters that can break cmd.exe quoted assignments (`"` and newlines)
+    // and escape `%` -> `%%` so environment variable expansion cannot trigger.
+    let sanitize_bat_path = |p: &Path| -> String {
+        p.to_string_lossy()
+            .replace(['"', '\r', '\n'], "")
+            .replace('%', "%%")
+    };
+    let cur_str = sanitize_bat_path(cur_exe);
+    let cur_dir_str = sanitize_bat_path(&cur_dir);
+    let new_str = sanitize_bat_path(new_exe);
     let bak_str = format!("{}.bak", cur_str);
-    let log_str = log_path.to_string_lossy().replace('"', "");
-    let inst_str = inst_path.to_string_lossy().replace('"', "");
+    let log_str = sanitize_bat_path(&log_path);
+    let inst_str = sanitize_bat_path(&inst_path);
 
     // Pure ASCII batch script designed for Windows 7 SP1 - Windows 11 cmd.exe.
     // Logs every step to tilvosmartbills.log, retries locked replacements up to 10 times,
-    // rolls back from .bak on failure, and never deletes the downloaded .exe if replacement fails.
+    // preserves .bak until replacement succeeds, rolls back from .bak on failure, and
+    // never deletes the downloaded .exe if replacement fails.
     format!(
         "@echo off\r\n\
-         setlocal EnableExtensions\r\n\
+         setlocal EnableExtensions DisableDelayedExpansion\r\n\
          set \"LOG={log}\"\r\n\
          set \"CUR={cur}\"\r\n\
          set \"CURDIR={curdir}\"\r\n\
          set \"NEW={new}\"\r\n\
          set \"BAK={bak}\"\r\n\
          set \"INST={inst}\"\r\n\
-         call :log INFO \"Updater script started (old_pid={pid}, target=%CUR%)\"\r\n\
+         call :log INFO \"Updater script started (old_pid={pid})\"\r\n\
          if not exist \"%NEW%\" (\r\n\
-             call :log ERROR \"Downloaded update file missing: %NEW%\"\r\n\
+             call :log ERROR \"Downloaded update file missing\"\r\n\
              goto relaunch\r\n\
          )\r\n\
          set /A WAIT_COUNT=0\r\n\
@@ -430,15 +504,14 @@ pub fn build_windows_update_script(
          if not errorlevel 1 (\r\n\
              set /A WAIT_COUNT+=1\r\n\
              if %WAIT_COUNT% EQU 1 call :log INFO \"Waiting for old process PID {pid} to exit\"\r\n\
-             if %WAIT_COUNT% GEQ 20 (\r\n\
-                 call :log WARN \"Old process PID {pid} still listed after 20 checks; attempting replacement\"\r\n\
-                 goto prepare\r\n\
+             if %WAIT_COUNT% GEQ 30 (\r\n\
+                 call :log ERROR \"Old process PID {pid} did not exit after 30 checks; aborting replacement to prevent corruption\"\r\n\
+                 goto done\r\n\
              )\r\n\
              ping 127.0.0.1 -n 2 >nul\r\n\
              goto waitloop\r\n\
          )\r\n\
          call :log INFO \"Old process PID {pid} exited cleanly (checks=%WAIT_COUNT%)\"\r\n\
-         :prepare\r\n\
          if exist \"%INST%\" (\r\n\
              del /F /Q \"%INST%\" >nul 2>&1\r\n\
              call :log INFO \"Cleared stale .instance file\"\r\n\
@@ -446,7 +519,11 @@ pub fn build_windows_update_script(
          set /A TRY_COUNT=0\r\n\
          :replaceloop\r\n\
          set /A TRY_COUNT+=1\r\n\
-         if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n\
+         if not exist \"%CUR%\" if exist \"%BAK%\" (\r\n\
+             move /Y \"%BAK%\" \"%CUR%\" >nul 2>&1\r\n\
+             if not errorlevel 1 call :log WARN \"Restored missing executable from .bak before retry\"\r\n\
+         )\r\n\
+         if exist \"%CUR%\" if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n\
          move /Y \"%CUR%\" \"%BAK%\" >nul 2>&1\r\n\
          if not errorlevel 1 (\r\n\
              move /Y \"%NEW%\" \"%CUR%\" >nul 2>&1\r\n\
@@ -464,12 +541,17 @@ pub fn build_windows_update_script(
              move /Y \"%BAK%\" \"%CUR%\" >nul 2>&1\r\n\
              call :log WARN \"Rolled back old executable after failed replace (attempt %TRY_COUNT%)\"\r\n\
          ) else (\r\n\
-             copy /Y \"%CUR%\" \"%BAK%\" >nul 2>&1\r\n\
-             copy /Y \"%NEW%\" \"%CUR%\" >nul 2>&1\r\n\
-             if not errorlevel 1 (\r\n\
-                 del /F /Q \"%NEW%\" >nul 2>&1\r\n\
-                 call :log INFO \"Replaced executable via overwrite copy (attempt %TRY_COUNT%)\"\r\n\
-                 goto relaunch\r\n\
+             if exist \"%CUR%\" (\r\n\
+                 copy /Y \"%CUR%\" \"%BAK%\" >nul 2>&1\r\n\
+                 if not errorlevel 1 (\r\n\
+                     copy /Y \"%NEW%\" \"%CUR%\" >nul 2>&1\r\n\
+                     if not errorlevel 1 (\r\n\
+                         del /F /Q \"%NEW%\" >nul 2>&1\r\n\
+                         call :log INFO \"Replaced executable via overwrite copy (attempt %TRY_COUNT%)\"\r\n\
+                         goto relaunch\r\n\
+                     )\r\n\
+                     copy /Y \"%BAK%\" \"%CUR%\" >nul 2>&1\r\n\
+                 )\r\n\
              )\r\n\
          )\r\n\
          if %TRY_COUNT% LSS 10 (\r\n\
@@ -477,14 +559,18 @@ pub fn build_windows_update_script(
              ping 127.0.0.1 -n 3 >nul\r\n\
              goto replaceloop\r\n\
          )\r\n\
-         call :log ERROR \"Failed to replace executable after 10 attempts; keeping downloaded file at %NEW%\"\r\n\
+         call :log ERROR \"Failed to replace executable after 10 attempts; keeping downloaded file and backup\"\r\n\
          :relaunch\r\n\
+         if not exist \"%CUR%\" if exist \"%BAK%\" (\r\n\
+             move /Y \"%BAK%\" \"%CUR%\" >nul 2>&1\r\n\
+         )\r\n\
          if exist \"%CUR%\" (\r\n\
-             call :log INFO \"Relaunching %CUR% --refresh-shortcut\"\r\n\
+             call :log INFO \"Relaunching application with --refresh-shortcut\"\r\n\
              start \"\" /D \"%CURDIR%\" \"%CUR%\" --refresh-shortcut\r\n\
          ) else (\r\n\
-             call :log ERROR \"Target executable missing at relaunch: %CUR%\"\r\n\
+             call :log ERROR \"Target executable missing at relaunch\"\r\n\
          )\r\n\
+         :done\r\n\
          call :log INFO \"Updater script finished\"\r\n\
          (goto) 2>nul & del /F /Q \"%~f0\" >nul 2>&1\r\n\
          exit /b 0\r\n\
@@ -521,7 +607,7 @@ pub fn spawn_windows_self_update(downloaded_exe: &Path, db_path: &str) -> Result
 
     // Windows cmd.exe /C requires double-wrapping quotes when the script path contains spaces.
     // Use CREATE_NO_WINDOW alone (not DETACHED_PROCESS) with nul stdio for reliable Win7/10/11 execution.
-    let bat_clean = bat_path.to_string_lossy().replace('"', "");
+    let bat_clean = bat_path.to_string_lossy().replace(['"', '\r', '\n'], "");
     let raw = format!("/D /C \"\"{}\"\"", bat_clean);
     Command::new("cmd.exe")
         .raw_arg(raw)
@@ -547,8 +633,9 @@ pub fn open_release_url(url: &str) -> Result<(), String> {
     if !is_safe_release_url(url) {
         return Err("Refused to open non-GitHub URL.".to_string());
     }
-    Command::new("cmd")
-        .args(["/C", "start", "", url])
+    // Launch directly via rundll32 FileProtocolHandler (never through cmd.exe /C start)
+    Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", url.trim()])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("Failed to open browser: {}", e))?;
@@ -570,14 +657,17 @@ mod tests {
 
     #[test]
     fn semver_parsing_and_comparison() {
-        assert_eq!(parse_semver("v1.2.3"), Some((1, 2, 3, true)));
-        assert_eq!(parse_semver("1.2.3"), Some((1, 2, 3, true)));
-        assert_eq!(parse_semver("v2.0.0-beta.1"), Some((2, 0, 0, false)));
+        assert_eq!(parse_semver("v1.2.3"), Some((1, 2, 3, None)));
+        assert_eq!(parse_semver("1.2.3"), Some((1, 2, 3, None)));
+        assert_eq!(parse_semver("v2.0.0-beta.1"), Some((2, 0, 0, Some("beta.1".to_string()))));
         assert_eq!(parse_semver("invalid"), None);
         assert!(is_newer_version("1.0.0", "v1.0.1"));
         assert!(is_newer_version("1.0.0", "1.1.0"));
         assert!(is_newer_version("1.9.9", "2.0.0"));
         assert!(is_newer_version("1.0.1-beta.1", "1.0.1"));
+        assert!(is_newer_version("1.0.1-alpha.1", "1.0.1-beta.1"));
+        assert!(is_newer_version("1.0.1-beta.2", "1.0.1-beta.10"));
+        assert!(!is_newer_version("1.0.1-beta.1", "1.0.1-alpha.9"));
         assert!(!is_newer_version("1.0.1", "v1.0.1"));
         assert!(!is_newer_version("1.2.0", "v1.1.9"));
         assert!(!is_newer_version("1.0.0", "v1.0.0-rc.1"));
@@ -586,12 +676,14 @@ mod tests {
     #[test]
     fn asset_picker_matches_edition_and_arch() {
         let assets = vec![
-            json!({"name": "TilvoSmartBills.exe", "size": 100, "browser_download_url": "https://github.com/a/b/r/1", "url": "https://api.github.com/a/1"}),
+            json!({"name": "TilvoSmartBills.exe", "size": 100, "browser_download_url": "https://github.com/a/b/r/1", "url": "https://api.github.com/a/1", "digest": "sha256:abcd"}),
             json!({"name": "TilvoSmartBills-x86.exe", "size": 101, "browser_download_url": "https://github.com/a/b/r/2", "url": "https://api.github.com/a/2"}),
             json!({"name": "TilvoSmartBills-Demo.exe", "size": 102, "browser_download_url": "https://github.com/a/b/r/3", "url": "https://api.github.com/a/3"}),
             json!({"name": "TilvoSmartBills-Demo-x86.exe", "size": 103, "browser_download_url": "https://github.com/a/b/r/4", "url": "https://api.github.com/a/4"}),
         ];
-        assert_eq!(pick_release_asset(&assets, false, "x64").unwrap().name, "TilvoSmartBills.exe");
+        let x64 = pick_release_asset(&assets, false, "x64").unwrap();
+        assert_eq!(x64.name, "TilvoSmartBills.exe");
+        assert_eq!(x64.digest.as_deref(), Some("sha256:abcd"));
         assert_eq!(pick_release_asset(&assets, false, "x86").unwrap().name, "TilvoSmartBills-x86.exe");
         assert_eq!(pick_release_asset(&assets, true, "x64").unwrap().name, "TilvoSmartBills-Demo.exe");
         assert_eq!(pick_release_asset(&assets, true, "x86").unwrap().name, "TilvoSmartBills-Demo-x86.exe");
@@ -601,26 +693,35 @@ mod tests {
     fn url_validation_restricts_to_github() {
         assert!(is_safe_release_url("https://github.com/hariprasath-jd/tilvo-smart-bills/releases/tag/v1.0.1"));
         assert!(is_safe_release_url("https://api.github.com/repos/hariprasath-jd/tilvo-smart-bills/releases/assets/1"));
+        assert!(is_safe_release_url("https://objects.githubusercontent.com/github-production-release-asset/1"));
         assert!(!is_safe_release_url("https://evil.example.com/payload.exe"));
         assert!(!is_safe_release_url("http://github.com/a/b"));
         assert!(!is_safe_release_url("javascript:alert(1)"));
+        assert!(!is_safe_release_url("https://github.com/a/b&calc.exe"));
+        assert!(!is_safe_release_url("https://github.com/a/b|whoami"));
+        assert!(!is_safe_release_url("https://github.com/a/b%COMSPEC%"));
+        assert!(!is_safe_release_url("https://github.com/a/b\"calc"));
     }
 
     #[test]
     fn windows_update_script_includes_logging_retries_and_rollback() {
         let s = build_windows_update_script(
             4242,
-            Path::new(r"C:\Users\Shop Owner\Desktop\TilvoSmartBills.exe"),
+            Path::new(r"C:\Users\Shop %Owner%\Desktop\TilvoSmartBills.exe"),
             Path::new(r"C:\Users\Shop Owner\AppData\Local\TilvoSmartBills\updates\TilvoSmartBills-1.0.2.exe"),
             r"C:\Users\Shop Owner\AppData\Local\TilvoSmartBills\retail_pos.db.enc",
         );
         assert!(s.is_ascii());
+        assert!(s.contains("DisableDelayedExpansion"));
+        assert!(s.contains("%%Owner%%"));
         assert!(s.contains("old_pid=4242"));
         assert!(s.contains("tilvosmartbills.log"));
         assert!(s.contains(".instance"));
         assert!(s.contains("--refresh-shortcut"));
+        assert!(s.contains("aborting replacement to prevent corruption"));
+        assert!(s.contains("Restored missing executable from .bak before retry"));
         assert!(s.contains("Rolled back old executable"));
-        assert!(s.contains("keeping downloaded file at"));
+        assert!(s.contains("keeping downloaded file and backup"));
         assert!(s.contains("call :log INFO"));
         assert!(s.contains("call :log WARN"));
         assert!(s.contains("call :log ERROR"));

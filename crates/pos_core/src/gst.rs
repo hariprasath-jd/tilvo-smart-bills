@@ -67,9 +67,16 @@ pub fn compute_quote(
     let mut net_after_line: Vec<i64> = Vec::with_capacity(lines.len());
 
     for l in lines {
-        if l.qty <= 0.0 || !l.qty.is_finite() {
+        if !l.qty.is_finite() || l.qty <= 0.0 {
             return Err(PosError::Validation(format!(
                 "Invalid quantity for {}",
+                l.product.name
+            )));
+        }
+        let qty_rounded = (l.qty * 1000.0).round() / 1000.0;
+        if qty_rounded < 0.001 {
+            return Err(PosError::Validation(format!(
+                "Quantity must be at least 0.001 for {}",
                 l.product.name
             )));
         }
@@ -85,15 +92,38 @@ pub fn compute_quote(
                 l.product.name
             )));
         }
-        let gross = round_i64(l.unit_price_paise as f64 * l.qty);
+        if l.product.gst_rate_bps < 0 || l.product.gst_rate_bps > 2800 {
+            return Err(PosError::Validation(format!(
+                "Invalid GST rate ({:.2}%) for {}. Must be between 0% and 28%.",
+                l.product.gst_rate_bps as f64 / 100.0,
+                l.product.name
+            )));
+        }
+        let gross_f = l.unit_price_paise as f64 * qty_rounded;
+        if !gross_f.is_finite() || gross_f > (i64::MAX / 4) as f64 {
+            return Err(PosError::Validation(format!(
+                "Line amount too large for {}",
+                l.product.name
+            )));
+        }
+        let gross = round_i64(gross_f);
         let ld = l.line_discount_paise.min(gross);
         let net = gross - ld;
-        subtotal_paise += gross;
-        line_discount_total_paise += ld;
+        subtotal_paise = subtotal_paise
+            .checked_add(gross)
+            .ok_or_else(|| PosError::Validation("Subtotal overflow".to_string()))?;
+        line_discount_total_paise = line_discount_total_paise
+            .checked_add(ld)
+            .ok_or_else(|| PosError::Validation("Discount total overflow".to_string()))?;
         net_after_line.push(net);
     }
 
-    let total_net_before_bill_disc: i64 = net_after_line.iter().sum();
+    let mut total_net_before_bill_disc: i64 = 0;
+    for &n in &net_after_line {
+        total_net_before_bill_disc = total_net_before_bill_disc
+            .checked_add(n)
+            .ok_or_else(|| PosError::Validation("Bill total overflow".to_string()))?;
+    }
 
     let bill_discount_paise: i64 = match discount_type {
         DiscountType::None => 0,
@@ -154,11 +184,12 @@ pub fn compute_quote(
     let mut hsn_map: BTreeMap<(String, i32), HsnSummaryRow> = BTreeMap::new();
 
     for (i, l) in lines.iter().enumerate() {
-        let gross = round_i64(l.unit_price_paise as f64 * l.qty);
+        let qty_rounded = (l.qty * 1000.0).round() / 1000.0;
+        let gross = round_i64(l.unit_price_paise as f64 * qty_rounded);
         let ld = l.line_discount_paise.max(0).min(gross);
         let bd_share = allocated_shares[i];
         let effective_amount = (net_after_line[i] - bd_share).max(0);
-        let rate_bps = l.product.gst_rate_bps.clamp(0, 2800) as i64;
+        let rate_bps = l.product.gst_rate_bps as i64;
 
         let (taxable, tax) = if rate_bps == 0 || effective_amount == 0 {
             (effective_amount, 0)
@@ -173,13 +204,27 @@ pub fn compute_quote(
         };
 
         let (cgst, sgst, igst) = split_tax(tax, supply_type);
-        let line_total = taxable + cgst + sgst + igst;
+        let line_total = taxable
+            .checked_add(cgst)
+            .and_then(|v| v.checked_add(sgst))
+            .and_then(|v| v.checked_add(igst))
+            .ok_or_else(|| PosError::Validation("Line total overflow".to_string()))?;
 
-        taxable_total += taxable;
-        cgst_total += cgst;
-        sgst_total += sgst;
-        igst_total += igst;
-        before_round_total += line_total;
+        taxable_total = taxable_total
+            .checked_add(taxable)
+            .ok_or_else(|| PosError::Validation("Taxable total overflow".to_string()))?;
+        cgst_total = cgst_total
+            .checked_add(cgst)
+            .ok_or_else(|| PosError::Validation("CGST total overflow".to_string()))?;
+        sgst_total = sgst_total
+            .checked_add(sgst)
+            .ok_or_else(|| PosError::Validation("SGST total overflow".to_string()))?;
+        igst_total = igst_total
+            .checked_add(igst)
+            .ok_or_else(|| PosError::Validation("IGST total overflow".to_string()))?;
+        before_round_total = before_round_total
+            .checked_add(line_total)
+            .ok_or_else(|| PosError::Validation("Grand total overflow".to_string()))?;
 
         let hsn_key = (
             if l.product.hsn_code.trim().is_empty() {
@@ -199,7 +244,7 @@ pub fn compute_quote(
             igst_paise: 0,
             total_tax_paise: 0,
         });
-        entry.total_qty = ((entry.total_qty + l.qty) * 1000.0).round() / 1000.0;
+        entry.total_qty = ((entry.total_qty + qty_rounded) * 1000.0).round() / 1000.0;
         entry.taxable_paise += taxable;
         entry.cgst_paise += cgst;
         entry.sgst_paise += sgst;
@@ -212,7 +257,7 @@ pub fn compute_quote(
             name: l.product.name.clone(),
             hsn_code: l.product.hsn_code.clone(),
             unit: l.product.unit.clone(),
-            qty: l.qty,
+            qty: qty_rounded,
             unit_price_paise: l.unit_price_paise,
             gross_paise: gross,
             line_discount_paise: ld,

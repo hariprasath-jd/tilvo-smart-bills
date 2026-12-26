@@ -53,7 +53,7 @@ pub fn decrypt_bytes(key: &[u8; KEY_LEN], blob: &[u8]) -> PosResult<Vec<u8>> {
     })
 }
 
-/// Write bytes atomically (write temp file -> sync -> rename over target).
+/// Write bytes atomically (write unique temp file -> restrict permissions -> sync -> rename).
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> PosResult<()> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
@@ -61,13 +61,28 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> PosResult<()> {
             fs::create_dir_all(parent)?;
         }
     }
-    let tmp = path.with_extension("tmp");
-    {
+    let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let nonce = crate::security::random_hex(4);
+    let tmp = path.with_file_name(format!(".{}.{}.tmp", fname, nonce));
+    let write_res = (|| -> PosResult<()> {
         let mut f = fs::File::create(&tmp)?;
+        restrict_file_permissions(&tmp);
         f.write_all(bytes)?;
         let _ = f.sync_all();
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
-    fs::rename(&tmp, path)?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    restrict_file_permissions(path);
     Ok(())
 }
 
@@ -83,6 +98,7 @@ pub fn key_file_path(db_path: &Path) -> PathBuf {
 
 /// Load the 256-bit database key (protected by Windows DPAPI on Windows 7 SP1+),
 /// or generate and persist a fresh random 256-bit key if none exists yet.
+/// Refuses to silently generate a new key when an encrypted database already exists.
 /// Supports optional 64-hex-char `POS_DB_KEY` env override.
 pub fn load_or_create_key(db_path: &Path) -> PosResult<[u8; KEY_LEN]> {
     if let Ok(hex_key) = std::env::var("POS_DB_KEY") {
@@ -111,6 +127,14 @@ pub fn load_or_create_key(db_path: &Path) -> PosResult<[u8; KEY_LEN]> {
         let mut key = [0u8; KEY_LEN];
         key.copy_from_slice(&raw);
         return Ok(key);
+    }
+
+    if db_path.is_file() {
+        return Err(PosError::Forbidden(format!(
+            "Encryption key file is missing ({}) for existing database {}. Restore the original key file or set POS_DB_KEY.",
+            kp.display(),
+            db_path.display()
+        )));
     }
 
     let mut key = [0u8; KEY_LEN];

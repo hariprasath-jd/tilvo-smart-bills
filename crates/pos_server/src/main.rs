@@ -16,13 +16,34 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+static LOG_MUTEX: Mutex<()> = Mutex::new(());
+static ACTIVE_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+const MAX_CONCURRENT_REQUESTS: usize = 64;
+
+struct RequestGuard;
+impl Drop for RequestGuard {
+    fn drop(&mut self) {
+        ACTIVE_REQUESTS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 struct AppCtx {
     svc: Arc<PosService>,
     update_state: updater::SharedUpdateState,
     boot_id: String,
+    installing: AtomicBool,
+}
+
+#[derive(Deserialize)]
+struct SettingsReq {
+    #[serde(flatten)]
+    settings: StoreSettings,
+    #[serde(default)]
+    confirm_password: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -73,29 +94,40 @@ struct OpenReleaseReq {
     url: String,
 }
 
+const HTML_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
 fn json_response(status: u16, body: Value) -> Response<std::io::Cursor<Vec<u8>>> {
     let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
     let header = Header::from_bytes(&b"Content-Type"[..], &b"application/json; charset=utf-8"[..])
         .unwrap();
     let cache = Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap();
     let xfo = Header::from_bytes(&b"X-Frame-Options"[..], &b"DENY"[..]).unwrap();
+    let xcto = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap();
     Response::from_data(bytes)
         .with_status_code(StatusCode(status))
         .with_header(header)
         .with_header(cache)
         .with_header(xfo)
+        .with_header(xcto)
 }
 
-fn error_response(err: PosError) -> Response<std::io::Cursor<Vec<u8>>> {
-    let status = match err {
-        PosError::Unauthorized => 401,
-        PosError::Forbidden(_) => 403,
-        PosError::NotFound(_) => 404,
-        PosError::Conflict(_) => 409,
-        PosError::Validation(_) | PosError::Csv(_) | PosError::Json(_) => 400,
-        _ => 500,
+fn error_response(db_path: &str, err: PosError) -> Response<std::io::Cursor<Vec<u8>>> {
+    let (status, msg) = match &err {
+        PosError::Unauthorized => (401, err.to_string()),
+        PosError::Forbidden(_) => (403, err.to_string()),
+        PosError::NotFound(_) => (404, err.to_string()),
+        PosError::Conflict(_) => (409, err.to_string()),
+        PosError::Validation(_) | PosError::Csv(_) | PosError::Json(_) => (400, err.to_string()),
+        PosError::Database(_) => {
+            log_event(db_path, "ERROR", "DB", &format!("Internal database error: {}", err));
+            (500, "Internal database error".to_string())
+        }
+        PosError::Io(_) => {
+            log_event(db_path, "ERROR", "IO", &format!("File I/O error: {}", err));
+            (500, "File I/O error".to_string())
+        }
     };
-    json_response(status, json!({ "error": err.to_string() }))
+    json_response(status, json!({ "error": msg }))
 }
 
 fn ct_eq(a: &str, b: &str) -> bool {
@@ -130,7 +162,15 @@ fn extract_cookie(req: &Request, name: &str) -> String {
 fn is_allowed_origin(req: &Request, port: u16) -> bool {
     let allowed1 = format!("http://127.0.0.1:{}", port);
     let allowed2 = format!("http://localhost:{}", port);
+    let host1 = format!("127.0.0.1:{}", port);
+    let host2 = format!("localhost:{}", port);
     for h in req.headers() {
+        if h.field.equiv("Host") {
+            let v = h.value.as_str().trim().to_ascii_lowercase();
+            if !v.is_empty() && v != host1 && v != host2 {
+                return false;
+            }
+        }
         if h.field.equiv("Sec-Fetch-Site") {
             let v = h.value.as_str().trim().to_ascii_lowercase();
             if v == "cross-site" {
@@ -139,7 +179,7 @@ fn is_allowed_origin(req: &Request, port: u16) -> bool {
         }
         if h.field.equiv("Origin") {
             let v = h.value.as_str().trim();
-            if !v.is_empty() && v != "null" && v != allowed1 && v != allowed2 {
+            if !v.is_empty() && (v == "null" || (v != allowed1 && v != allowed2)) {
                 return false;
             }
         }
@@ -150,9 +190,15 @@ fn is_allowed_origin(req: &Request, port: u16) -> bool {
 fn forbidden_page() -> Response<std::io::Cursor<Vec<u8>>> {
     let html = b"<!DOCTYPE html><html><head><meta charset='utf-8'><title>Access Restricted</title></head><body style='font-family:Segoe UI,Arial,sans-serif;padding:40px;background:#f3f5f7;color:#131820;text-align:center;'><h2>Access Restricted</h2><p>Tilvo Smart Bills can only be opened from inside the Tilvo Smart Bills desktop application.</p></body></html>".to_vec();
     let ct = Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap();
+    let xcto = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap();
+    let xfo = Header::from_bytes(&b"X-Frame-Options"[..], &b"DENY"[..]).unwrap();
+    let csp = Header::from_bytes(&b"Content-Security-Policy"[..], HTML_CSP.as_bytes()).unwrap();
     Response::from_data(html)
         .with_status_code(StatusCode(403))
         .with_header(ct)
+        .with_header(xcto)
+        .with_header(xfo)
+        .with_header(csp)
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(req: &mut Request) -> Result<T, PosError> {
@@ -271,17 +317,12 @@ fn resolve_frontend_dir() -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    let candidates = [
-        PathBuf::from("frontend"),
-        PathBuf::from("../frontend"),
-        env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("frontend")))
-            .unwrap_or_else(|| PathBuf::from("frontend")),
-    ];
-    for c in candidates {
-        if c.join("index.html").is_file() {
-            return Some(c);
+    if let Some(exe_fe) = env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("frontend")))
+    {
+        if exe_fe.join("index.html").is_file() {
+            return Some(exe_fe);
         }
     }
     None
@@ -289,13 +330,17 @@ fn resolve_frontend_dir() -> Option<PathBuf> {
 
 fn perform_update_check(ctx: &AppCtx) {
     let db_log = ctx.svc.db_path();
-    let (cfg, raw_token) = ctx.svc.load_update_config_internal();
     {
-        if let Ok(mut st) = ctx.update_state.lock() {
-            st.checking = true;
-            st.error = None;
+        let Ok(mut st) = ctx.update_state.lock() else {
+            return;
+        };
+        if st.checking {
+            return;
         }
+        st.checking = true;
+        st.error = None;
     }
+    let (cfg, raw_token) = ctx.svc.load_update_config_internal();
     log_event(
         db_log,
         "INFO",
@@ -570,8 +615,14 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Get, "/api/settings") => svc
             .get_settings(&token)
             .and_then(|r| Ok(serde_json::to_value(r)?)),
-        (Method::Post, "/api/settings") => read_json::<StoreSettings>(&mut req)
-            .and_then(|b| svc.update_settings(&token, b))
+        (Method::Post, "/api/settings") => read_json::<SettingsReq>(&mut req)
+            .and_then(|b| {
+                svc.update_settings_confirmed(
+                    &token,
+                    b.settings,
+                    Some(b.confirm_password.as_deref().unwrap_or("")),
+                )
+            })
             .and_then(|r| Ok(serde_json::to_value(r)?)),
 
         // Dashboard
@@ -814,7 +865,10 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 .parent()
                 .map(|p| p.join("tilvosmartbills.log"))
                 .unwrap_or_else(|| PathBuf::from("tilvosmartbills.log"));
-            let _ = fs::write(&log_path, "");
+            {
+                let _g = LOG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = fs::write(&log_path, "");
+            }
             log_event(svc.db_path(), "INFO", "LOGS", &format!("Log cleared by {}", su.username));
             json!({ "ok": true })
         }),
@@ -861,6 +915,31 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 Ok(json!({ "ok": true }))
             }),
         (Method::Post, "/api/updates/install") => svc.get_update_config(&token).and_then(|_| {
+            if ctx
+                .installing
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return Err(PosError::Conflict(
+                    "An update installation is already in progress.".into(),
+                ));
+            }
+            struct InstallGuard<'a> {
+                flag: &'a AtomicBool,
+                keep_locked: bool,
+            }
+            impl<'a> Drop for InstallGuard<'a> {
+                fn drop(&mut self) {
+                    if !self.keep_locked {
+                        self.flag.store(false, Ordering::Release);
+                    }
+                }
+            }
+            let mut guard = InstallGuard {
+                flag: &ctx.installing,
+                keep_locked: false,
+            };
+
             let db_log = svc.db_path().to_string();
             let (_, raw_token) = svc.load_update_config_internal();
             let release = ctx
@@ -916,7 +995,7 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             )
             .map_err(|e| {
                 log_event(&db_log, "ERROR", "UPDATE", &format!("Download failed: {}", e));
-                PosError::Io(std::io::Error::new(std::io::ErrorKind::Other, e))
+                PosError::Validation(e)
             })?;
             log_event(
                 &db_log,
@@ -934,8 +1013,9 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 let bat_path = updater::spawn_windows_self_update(&path, svc.db_path())
                     .map_err(|e| {
                         log_event(&db_log, "ERROR", "UPDATE", &format!("Failed to spawn updater script: {}", e));
-                        PosError::Io(std::io::Error::new(std::io::ErrorKind::Other, e))
+                        PosError::Validation(e)
                     })?;
+                guard.keep_locked = true;
                 log_event(
                     &db_log,
                     "INFO",
@@ -982,9 +1062,26 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
 
     let resp = match result {
         Ok(val) => json_response(200, val),
-        Err(e) => error_response(e),
+        Err(e) => error_response(svc.db_path(), e),
     };
     let _ = req.respond(resp);
+}
+
+fn add_static_security_headers(
+    mut resp: Response<std::io::Cursor<Vec<u8>>>,
+    mime: &str,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    resp = resp.with_header(
+        Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap(),
+    );
+    if mime.starts_with("text/html") {
+        resp = resp
+            .with_header(Header::from_bytes(&b"X-Frame-Options"[..], &b"DENY"[..]).unwrap())
+            .with_header(
+                Header::from_bytes(&b"Content-Security-Policy"[..], HTML_CSP.as_bytes()).unwrap(),
+            );
+    }
+    resp
 }
 
 fn serve_static(req: Request, frontend_dir: Option<&Path>, path: &str) {
@@ -994,26 +1091,38 @@ fn serve_static(req: Request, frontend_dir: Option<&Path>, path: &str) {
         path.trim_start_matches('/')
     };
     // Prevent directory traversal
-    if rel.contains("..") || rel.contains('\\') {
+    if rel.contains("..") || rel.contains('\\') || rel.contains('\0') {
         let _ = req.respond(Response::from_string("Forbidden").with_status_code(403));
         return;
     }
     if let Some(fd) = frontend_dir {
-        let file_path = fd.join(rel);
-        let target = if file_path.is_file() {
-            file_path
-        } else {
-            fd.join("index.html")
-        };
-        if let Ok(bytes) = fs::read(&target) {
-            let ct = Header::from_bytes(&b"Content-Type"[..], mime_for(&target).as_bytes()).unwrap();
-            let _ = req.respond(Response::from_data(bytes).with_header(ct));
-            return;
+        if let Ok(fd_canon) = fs::canonicalize(fd) {
+            let file_path = fd_canon.join(rel);
+            let target = if file_path.is_file() {
+                file_path
+            } else {
+                fd_canon.join("index.html")
+            };
+            if let Ok(target_canon) = fs::canonicalize(&target) {
+                if target_canon.starts_with(&fd_canon) {
+                    if let Ok(bytes) = fs::read(&target_canon) {
+                        let mime = mime_for(&target_canon);
+                        let ct = Header::from_bytes(&b"Content-Type"[..], mime.as_bytes()).unwrap();
+                        let resp = add_static_security_headers(
+                            Response::from_data(bytes).with_header(ct),
+                            mime,
+                        );
+                        let _ = req.respond(resp);
+                        return;
+                    }
+                }
+            }
         }
     }
     if let Some((bytes, mime)) = embedded_asset(rel).or_else(|| embedded_asset("index.html")) {
         let ct = Header::from_bytes(&b"Content-Type"[..], mime.as_bytes()).unwrap();
-        let _ = req.respond(Response::from_data(bytes).with_header(ct));
+        let resp = add_static_security_headers(Response::from_data(bytes).with_header(ct), mime);
+        let _ = req.respond(resp);
     } else {
         let _ = req.respond(Response::from_string("Frontend files not found").with_status_code(404));
     }
@@ -1037,11 +1146,18 @@ fn prepare_browser_profile(db_path: &str) -> PathBuf {
     // Suppress password-save, autofill, translate, and crash-restore popups while keeping
     // any other user preferences (such as selected printer / page size) intact.
     let prefs_path = default_dir.join("Preferences");
-    let mut prefs: serde_json::Value = fs::read_to_string(&prefs_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .filter(|v: &serde_json::Value| v.is_object())
-        .unwrap_or_else(|| json!({}));
+    let mut prefs: serde_json::Value = if prefs_path.is_file() {
+        match fs::read_to_string(&prefs_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .filter(|v| v.is_object())
+        {
+            Some(v) => v,
+            None => return profile_dir, // Avoid wiping unreadable/locked Preferences
+        }
+    } else {
+        json!({})
+    };
 
     if let Some(obj) = prefs.as_object_mut() {
         obj.insert("credentials_enable_service".to_string(), json!(false));
@@ -1074,7 +1190,15 @@ fn prepare_browser_profile(db_path: &str) -> PathBuf {
             b.insert("check_default_browser".to_string(), json!(false));
         }
     }
-    let _ = fs::write(&prefs_path, prefs.to_string());
+    let tmp_prefs = default_dir.join(format!(
+        "Preferences.{}.tmp",
+        pos_core::security::random_hex(4)
+    ));
+    if fs::write(&tmp_prefs, prefs.to_string()).is_ok() {
+        if fs::rename(&tmp_prefs, &prefs_path).is_err() {
+            let _ = fs::remove_file(&tmp_prefs);
+        }
+    }
 
     profile_dir
 }
@@ -1108,14 +1232,26 @@ fn launch_app_window(url: &str, db_path: &str) {
         "--window-size=1280,700",
         "--start-maximized",
     ];
-    let chrome_paths = [
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    let mut chrome_paths = vec![
+        PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+        PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
     ];
+    if let Ok(local) = env::var("LOCALAPPDATA") {
+        let trimmed = local.trim();
+        if !trimmed.is_empty() {
+            chrome_paths.push(
+                PathBuf::from(trimmed)
+                    .join("Google")
+                    .join("Chrome")
+                    .join("Application")
+                    .join("chrome.exe"),
+            );
+        }
+    }
     for p in &chrome_paths {
-        if Path::new(p).is_file() {
+        if p.is_file() {
             if Command::new(p).args(flags).spawn().is_ok() {
                 return;
             }
@@ -1130,6 +1266,10 @@ fn launch_app_window(url: &str, db_path: &str) {
 #[cfg(not(target_os = "windows"))]
 fn launch_app_window(_url: &str, _db_path: &str) {}
 
+fn sanitize_log_field(s: &str) -> String {
+    s.replace(['\r', '\n'], " ")
+}
+
 fn log_event(db_path: &str, level: &str, category: &str, msg: &str) {
     use std::io::Write;
     const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
@@ -1137,23 +1277,27 @@ fn log_event(db_path: &str, level: &str, category: &str, msg: &str) {
         .parent()
         .map(|p| p.join("tilvosmartbills.log"))
         .unwrap_or_else(|| PathBuf::from("tilvosmartbills.log"));
-    if let Some(parent) = log_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(meta) = fs::metadata(&log_path) {
-        if meta.len() >= MAX_LOG_BYTES {
-            let rotated = log_path.with_extension("log.1");
-            let _ = fs::remove_file(&rotated);
-            let _ = fs::rename(&log_path, &rotated);
-        }
-    }
     let iso = updater::now_iso_utc();
     let ts = iso.replace('T', " ").trim_end_matches('Z').to_string();
-    let lvl = format!("{:<5}", level.to_ascii_uppercase());
-    let cat = format!("{:<8}", category.to_ascii_uppercase());
-    let line = format!("{} UTC | [{}] | [{}] | {}", ts, &lvl[..5], &cat[..8], msg);
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log_path) {
-        let _ = writeln!(f, "{}", line);
+    let lvl = format!("{:<5}", sanitize_log_field(level).to_ascii_uppercase());
+    let cat = format!("{:<8}", sanitize_log_field(category).to_ascii_uppercase());
+    let clean_msg = sanitize_log_field(msg);
+    let line = format!("{} UTC | [{}] | [{}] | {}", ts, &lvl[..5], &cat[..8], clean_msg);
+    {
+        let _g = LOG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(parent) = log_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(meta) = fs::metadata(&log_path) {
+            if meta.len() >= MAX_LOG_BYTES {
+                let rotated = log_path.with_extension("log.1");
+                let _ = fs::remove_file(&rotated);
+                let _ = fs::rename(&log_path, &rotated);
+            }
+        }
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+            let _ = writeln!(f, "{}", line);
+        }
     }
     #[cfg(not(target_os = "windows"))]
     println!("{}", line);
@@ -1222,6 +1366,7 @@ fn instance_file_path(db_path: &str) -> PathBuf {
 }
 
 fn try_reopen_existing(db_path: &str, no_open: bool) -> bool {
+    use std::io::{Read, Write};
     let inst_path = instance_file_path(db_path);
     let Ok(txt) = fs::read_to_string(&inst_path) else {
         return false;
@@ -1234,25 +1379,41 @@ fn try_reopen_existing(db_path: &str, no_open: bool) -> bool {
         return false;
     };
     let addr = format!("127.0.0.1:{}", port);
-    if std::net::TcpStream::connect_timeout(
-        &addr.parse().unwrap(),
-        std::time::Duration::from_millis(300),
-    )
-    .is_ok()
-    {
-        let auth_url = format!("http://127.0.0.1:{}/?k={}", port, key);
-        log_event(
-            db_path,
-            "INFO",
-            "SYSTEM",
-            &format!("Existing instance active on port {} - reopening app window", port),
-        );
-        if !no_open && cfg!(target_os = "windows") {
-            launch_app_window(&auth_url, db_path);
-        }
-        return true;
+    let Ok(sock_addr) = addr.parse() else {
+        return false;
+    };
+    let Ok(mut stream) =
+        std::net::TcpStream::connect_timeout(&sock_addr, std::time::Duration::from_millis(300))
+    else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(400)));
+    // Confirm the listener is actually Tilvo Smart Bills before launching with ?k=
+    let probe = format!(
+        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: tilvosmartbills_app={}\r\nConnection: close\r\n\r\n",
+        port, key
+    );
+    if stream.write_all(probe.as_bytes()).is_err() {
+        return false;
     }
-    false
+    let mut buf = [0u8; 1024];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    let resp_str = String::from_utf8_lossy(&buf[..n]);
+    if !resp_str.contains("\"ok\":true") || !resp_str.contains("\"app_version\"") {
+        return false;
+    }
+    let auth_url = format!("http://127.0.0.1:{}/?k={}", port, key);
+    log_event(
+        db_path,
+        "INFO",
+        "SYSTEM",
+        &format!("Existing instance active on port {} - reopening app window", port),
+    );
+    if !no_open && cfg!(target_os = "windows") {
+        launch_app_window(&auth_url, db_path);
+    }
+    true
 }
 
 fn main() {
@@ -1313,7 +1474,13 @@ fn main() {
     if let Some(parent) = inst_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::write(&inst_path, format!("{}|{}", port, app_key));
+    if fs::write(&inst_path, format!("{}|{}", port, app_key)).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&inst_path, fs::Permissions::from_mode(0o600));
+        }
+    }
 
     let exe_str = env::current_exe()
         .map(|p| p.display().to_string())
@@ -1355,6 +1522,7 @@ fn main() {
         svc: Arc::clone(&svc),
         update_state,
         boot_id,
+        installing: AtomicBool::new(false),
     });
 
     if init_update_cfg.auto_check {
@@ -1413,10 +1581,20 @@ fn main() {
     let key_arc = Arc::new(app_key);
 
     for req in server.incoming_requests() {
+        let active = ACTIVE_REQUESTS.fetch_add(1, Ordering::AcqRel);
+        if active >= MAX_CONCURRENT_REQUESTS {
+            ACTIVE_REQUESTS.fetch_sub(1, Ordering::AcqRel);
+            let _ = req.respond(json_response(
+                503,
+                json!({ "error": "Server busy, please retry" }),
+            ));
+            continue;
+        }
         let ctx_c = Arc::clone(&ctx);
         let fd_c = frontend_dir.clone();
         let key_c = Arc::clone(&key_arc);
         std::thread::spawn(move || {
+            let _guard = RequestGuard;
             let url = req.url().to_string();
             let (path, query) = parse_query(&url);
 

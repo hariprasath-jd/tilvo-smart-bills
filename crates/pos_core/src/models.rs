@@ -544,6 +544,10 @@ pub struct SaleItemRecord {
     pub qty: f64,
     pub unit_price_paise: i64,
     pub line_discount_paise: i64,
+    #[serde(default)]
+    pub raw_line_discount_paise: i64,
+    #[serde(default)]
+    pub bill_discount_share_paise: i64,
     pub gst_rate_bps: i32,
     pub taxable_paise: i64,
     pub cgst_paise: i64,
@@ -583,6 +587,14 @@ pub struct SaleRecord {
     pub discount_value: f64,
     pub notes: String,
     pub status: String,
+    #[serde(default)]
+    pub credit_note_no: Option<String>,
+    #[serde(default)]
+    pub refunded_at: Option<String>,
+    #[serde(default)]
+    pub refunded_by: Option<String>,
+    #[serde(default)]
+    pub refund_method: Option<String>,
     pub created_at: String,
     pub items: Vec<SaleItemRecord>,
     pub hsn_summary: Vec<HsnSummaryRow>,
@@ -646,6 +658,8 @@ pub struct HoldBillRequest {
     #[serde(default = "default_supply")]
     pub supply_type: SupplyType,
     #[serde(default)]
+    pub tax_inclusive: Option<bool>,
+    #[serde(default)]
     pub notes: String,
 }
 
@@ -660,6 +674,10 @@ pub struct HeldBill {
     pub discount_type: DiscountType,
     pub discount_value: f64,
     pub supply_type: SupplyType,
+    #[serde(default = "default_true")]
+    pub tax_inclusive: bool,
+    #[serde(default)]
+    pub has_unavailable_items: bool,
     pub notes: String,
     pub cashier_name: String,
     pub estimated_total_paise: i64,
@@ -706,6 +724,8 @@ pub struct SalesReport {
     pub sgst_paise: i64,
     pub igst_paise: i64,
     pub total_tax_paise: i64,
+    #[serde(default)]
+    pub round_off_paise: i64,
     pub cash_paise: i64,
     pub upi_paise: i64,
     pub card_paise: i64,

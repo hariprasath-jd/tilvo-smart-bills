@@ -41,11 +41,11 @@ fn api_setup(state: State<'_, AppState>, payload: InitialSetupRequest) -> Result
 #[tauri::command]
 fn api_login(state: State<'_, AppState>, username: String, password: String) -> Result<Value, String> {
     let res = state.svc.login(&username, &password).map_err(map_err)?;
-    let is_admin = res.user.role == UserRole::Admin;
+    let is_su = res.user.role == UserRole::SuperAdmin;
     let mut v = serde_json::to_value(res).map_err(map_err)?;
     if let Some(obj) = v.as_object_mut() {
         obj.insert("demo_mode".to_string(), json!(state.svc.is_demo()));
-        if is_admin {
+        if is_su {
             obj.insert("db_path".to_string(), json!(state.svc.db_path()));
         }
     }
@@ -60,9 +60,9 @@ fn api_logout(state: State<'_, AppState>, token: String) -> Result<(), String> {
 #[tauri::command]
 fn api_session(state: State<'_, AppState>, token: String) -> Result<Value, String> {
     let (user, settings) = state.svc.get_session(&token).map_err(map_err)?;
-    let is_admin = user.role == UserRole::Admin;
+    let is_su = user.role == UserRole::SuperAdmin;
     let mut v = json!({ "user": user, "settings": settings, "demo_mode": state.svc.is_demo() });
-    if is_admin {
+    if is_su {
         if let Some(obj) = v.as_object_mut() {
             obj.insert("db_path".to_string(), json!(state.svc.db_path()));
         }

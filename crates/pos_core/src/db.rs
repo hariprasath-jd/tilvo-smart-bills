@@ -196,24 +196,72 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         );
 
         CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date);
+
+        CREATE TABLE IF NOT EXISTS credit_notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            credit_note_no TEXT NOT NULL UNIQUE,
+            sale_id INTEGER NOT NULL UNIQUE,
+            invoice_no TEXT NOT NULL,
+            refund_amount_paise INTEGER NOT NULL,
+            refund_tax_paise INTEGER NOT NULL DEFAULT 0,
+            refund_method TEXT NOT NULL DEFAULT 'cash',
+            reason TEXT NOT NULL DEFAULT '',
+            refunded_by TEXT NOT NULL DEFAULT '',
+            refunded_at TEXT NOT NULL,
+            FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_credit_notes_date ON credit_notes(refunded_at);
         ",
     )?;
 
-    // Safe migration for older databases created before repurchased_from_id existed
-    let has_rep_col: bool = {
-        let mut stmt = conn.prepare("PRAGMA table_info(sales)")?;
+    // Safe migrations for older databases
+    let table_has_col = |table: &str, col: &str| -> PosResult<bool> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
         let cols = stmt
             .query_map([], |r| r.get::<_, String>(1))?
             .collect::<Result<Vec<_>, _>>()?;
-        cols.iter().any(|c| c == "repurchased_from_id")
+        Ok(cols.iter().any(|c| c == col))
     };
-    if !has_rep_col {
+
+    if !table_has_col("sales", "repurchased_from_id")? {
         conn.execute("ALTER TABLE sales ADD COLUMN repurchased_from_id INTEGER", [])?;
+    }
+    if !table_has_col("sales", "credit_note_no")? {
+        conn.execute("ALTER TABLE sales ADD COLUMN credit_note_no TEXT", [])?;
+    }
+    if !table_has_col("sales", "refunded_at")? {
+        conn.execute("ALTER TABLE sales ADD COLUMN refunded_at TEXT", [])?;
+    }
+    if !table_has_col("sales", "refunded_by")? {
+        conn.execute("ALTER TABLE sales ADD COLUMN refunded_by TEXT", [])?;
+    }
+    if !table_has_col("sales", "refund_method")? {
+        conn.execute("ALTER TABLE sales ADD COLUMN refund_method TEXT", [])?;
     }
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_repurchased_from ON sales(repurchased_from_id) WHERE repurchased_from_id IS NOT NULL",
         [],
     )?;
+
+    if !table_has_col("sale_items", "raw_line_discount_paise")? {
+        conn.execute(
+            "ALTER TABLE sale_items ADD COLUMN raw_line_discount_paise INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_col("sale_items", "bill_discount_share_paise")? {
+        conn.execute(
+            "ALTER TABLE sale_items ADD COLUMN bill_discount_share_paise INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_col("held_bills", "tax_inclusive")? {
+        conn.execute(
+            "ALTER TABLE held_bills ADD COLUMN tax_inclusive INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
 
     // Safe migration for older databases created before superadmin role or font_size existed
     let users_sql: String = conn
@@ -223,13 +271,7 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
             |r| r.get(0),
         )
         .unwrap_or_default();
-    let has_font_col: bool = {
-        let mut stmt = conn.prepare("PRAGMA table_info(users)")?;
-        let cols = stmt
-            .query_map([], |r| r.get::<_, String>(1))?
-            .collect::<Result<Vec<_>, _>>()?;
-        cols.iter().any(|c| c == "font_size")
-    };
+    let has_font_col = table_has_col("users", "font_size")?;
     if !users_sql.contains("superadmin") {
         let font_expr = if has_font_col {
             "COALESCE(font_size, 'normal')"
@@ -288,6 +330,16 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
     }
     conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('backup_auto_enabled', 'true')", [])?;
     conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('backup_retention_days', '30')", [])?;
+    conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('hold_seq', '0')", [])?;
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', ?1)",
+        params![CURRENT_SCHEMA_VERSION],
+    )?;
+    let edition_val = if seed_demo { "demo" } else { "retail" };
+    conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('app_edition', ?1)",
+        params![edition_val],
+    )?;
 
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
@@ -317,6 +369,8 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
     Ok(())
 }
 
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+
 fn ensure_build_su_admin(conn: &Connection, now: &str) -> PosResult<()> {
     let su_hash = option_env!("TILVO_BUILD_SU_HASH");
     let Some(pw_hash) = su_hash.filter(|s| !s.trim().is_empty()) else {
@@ -329,17 +383,34 @@ fn ensure_build_su_admin(conn: &Connection, now: &str) -> PosResult<()> {
         params![su_user],
         |r| r.get(0),
     )?;
+    let applied_hash: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'build_su_hash_applied'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+
     if exists == 0 {
         conn.execute(
             "INSERT INTO users (username, display_name, password_hash, role, active, font_size, created_at)
              VALUES (?1, ?2, ?3, 'superadmin', 1, 'normal', ?4)",
             params![su_user, su_display, pw_hash, now],
         )?;
-    } else {
-        // Ensure owner account retains superadmin role and stays active with build hash
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('build_su_hash_applied', ?1)",
+            params![pw_hash],
+        )?;
+    } else if applied_hash != pw_hash {
+        // Only reset password when the build-time secret hash itself changes,
+        // preserving intentional in-app password updates across restarts.
         conn.execute(
             "UPDATE users SET role = 'superadmin', active = 1, password_hash = ?1, display_name = ?2 WHERE username = ?3",
             params![pw_hash, su_display, su_user],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('build_su_hash_applied', ?1)",
+            params![pw_hash],
         )?;
     }
     Ok(())

@@ -136,9 +136,13 @@
       if (isTauri()) return tauriInvoke('api_get_settings', { token: getToken() });
       return httpJson('GET', '/api/settings');
     },
-    updateSettings: function (payload) {
+    updateSettings: function (payload, confirmPassword) {
       if (isTauri()) return tauriInvoke('api_update_settings', { token: getToken(), payload: payload });
-      return httpJson('POST', '/api/settings', payload);
+      var body = payload;
+      if (confirmPassword !== undefined && confirmPassword !== null) {
+        body = Object.assign({}, payload, { confirm_password: confirmPassword });
+      }
+      return httpJson('POST', '/api/settings', body);
     },
 
     // Products
