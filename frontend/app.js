@@ -244,7 +244,7 @@
       if (st.checking) {
         badge.className = 'badge badge-blue';
         badge.textContent = 'Checking...';
-        msg.textContent = 'Contacting GitHub Releases...';
+        msg.textContent = 'Checking for updates...';
       } else if (hasUpdate) {
         badge.className = 'badge badge-amber';
         badge.textContent = isSkipped ? 'Skipped v' + st.release.version : 'Update Available';
@@ -260,23 +260,12 @@
       } else {
         badge.className = 'badge badge-gray';
         badge.textContent = 'Not Checked';
-        msg.textContent = 'Click "Check for Updates Now" to check GitHub for a newer release.';
+        msg.textContent = 'Click "Check for Updates Now" to check for a newer release.';
       }
     }
 
-    if ($('upd-repo') && document.activeElement !== $('upd-repo') && st.repo) {
-      $('upd-repo').value = st.repo;
-    }
     if ($('upd-auto-check') && st.auto_check !== undefined) {
       $('upd-auto-check').checked = Boolean(st.auto_check);
-    }
-    if ($('upd-token-status')) {
-      $('upd-token-status').textContent = st.has_token
-        ? 'Token status: Saved securely in encrypted database'
-        : 'Token status: Not set (works for public releases)';
-    }
-    if ($('btn-upd-clear-token')) {
-      $('btn-upd-clear-token').classList.toggle('hidden', !st.has_token);
     }
     if ($('btn-reset-skip')) {
       $('btn-reset-skip').classList.toggle('hidden', !st.skipped_version);
@@ -299,11 +288,10 @@
             (st.release.asset.size ? ' (' + formatBytes(st.release.asset.size) + ')' : '');
           $('btn-upd-install').disabled = false;
         } else {
-          $('upd-rel-asset').textContent = 'No matching .exe/.zip asset found for ' +
-            (state.appEdition === 'demo' ? 'Demo' : 'Retail') + ' ' + state.appArch + '. Use "View on GitHub".';
+          $('upd-rel-asset').textContent = 'No matching installer found for ' +
+            (state.appEdition === 'demo' ? 'Demo' : 'Retail') + ' ' + state.appArch + '.';
           $('btn-upd-install').disabled = true;
         }
-        $('btn-upd-open-gh').classList.toggle('hidden', !st.release.html_url);
       } else {
         card.classList.add('hidden');
       }
@@ -348,7 +336,7 @@
         '<button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button>' +
       '</div>' +
       '<div class="modal-body">' +
-        '<p class="small" style="margin-top:0;">A newer version of <strong>Tilvo Smart Bills</strong> is available on GitHub. ' +
+        '<p class="small" style="margin-top:0;">A newer version of <strong>Tilvo Smart Bills</strong> is available. ' +
           'Installed: <span class="mono">v' + esc(state.appVersion) + '</span> | Latest: <span class="mono"><strong>v' + esc(rel.version) + '</strong></span>' +
           (rel.published_at ? ' | ' + esc(formatCheckedTs(rel.published_at)) : '') +
         '</p>' +
@@ -358,7 +346,6 @@
       '</div>' +
       '<div class="modal-foot">' +
         '<button type="button" class="btn btn-ghost" id="dlg-upd-skip">Skip Version</button>' +
-        (rel.html_url ? '<button type="button" class="btn" id="dlg-upd-gh">View on GitHub</button>' : '') +
         '<button type="button" class="btn" data-close-modal>Later</button>' +
         '<button type="button" class="btn btn-primary" id="dlg-upd-install"' + (rel.asset ? '' : ' disabled') + '>Download &amp; Install</button>' +
       '</div>'
@@ -370,11 +357,6 @@
         toast('Skipped v' + rel.version, 'ok');
       }).catch(function (err) { toast(err.message, 'err'); });
     });
-    if ($('dlg-upd-gh')) {
-      $('dlg-upd-gh').addEventListener('click', function () {
-        api.openReleaseUrl(rel.html_url).catch(function (err) { toast(err.message, 'err'); });
-      });
-    }
     $('dlg-upd-install').addEventListener('click', function () {
       runInstallUpdate($('dlg-upd-install'));
     });
@@ -2583,13 +2565,6 @@
     if ($('btn-upd-install')) {
       $('btn-upd-install').addEventListener('click', function () { runInstallUpdate($('btn-upd-install')); });
     }
-    if ($('btn-upd-open-gh')) {
-      $('btn-upd-open-gh').addEventListener('click', function () {
-        var url = state.updateStatus && state.updateStatus.release ? state.updateStatus.release.html_url : '';
-        if (!url) return;
-        api.openReleaseUrl(url).catch(function (err) { toast(err.message, 'err'); });
-      });
-    }
     if ($('btn-upd-skip')) {
       $('btn-upd-skip').addEventListener('click', function () {
         var ver = state.updateStatus && state.updateStatus.release ? state.updateStatus.release.version : '';
@@ -2608,29 +2583,13 @@
         }).catch(function (err) { toast(err.message, 'err'); });
       });
     }
-    if ($('btn-upd-clear-token')) {
-      $('btn-upd-clear-token').addEventListener('click', function () {
-        api.saveUpdateSettings({
-          repo: $('upd-repo').value,
-          auto_check: $('upd-auto-check').checked,
-          clear_token: true
-        }).then(function (st) {
-          if ($('upd-token')) $('upd-token').value = '';
-          renderUpdateUi(st);
-          toast('Saved GitHub token cleared', 'ok');
-        }).catch(function (err) { toast(err.message, 'err'); });
-      });
-    }
     if ($('update-settings-form')) {
       $('update-settings-form').addEventListener('submit', function (e) {
         e.preventDefault();
         api.saveUpdateSettings({
-          repo: $('upd-repo').value,
-          auto_check: $('upd-auto-check').checked,
-          github_token: $('upd-token').value || null,
-          clear_token: false
+          repo: '',
+          auto_check: $('upd-auto-check').checked
         }).then(function (st) {
-          if ($('upd-token')) $('upd-token').value = '';
           renderUpdateUi(st);
           toast('Update settings saved', 'ok');
         }).catch(function (err) { toast(err.message, 'err'); });

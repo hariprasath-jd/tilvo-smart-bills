@@ -630,7 +630,7 @@
         <div id="set-updates-wrap" class="card hidden" style="max-width:740px;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
             <div>
-              <h3 style="margin:0 0 4px;">Software Updates (GitHub Releases)</h3>
+              <h3 style="margin:0 0 4px;">Software Updates</h3>
               <p class="muted small" style="margin:0;">Check for newer Tilvo Smart Bills releases and update without losing your encrypted database.</p>
             </div>
             <span id="upd-status-badge" class="badge badge-gray">Not checked</span>
@@ -651,7 +651,7 @@
             </div>
           </div>
 
-          <div id="upd-status-msg" class="small muted" style="margin:10px 0 12px;">Click &quot;Check for Updates Now&quot; to check GitHub for a newer release.</div>
+          <div id="upd-status-msg" class="small muted" style="margin:10px 0 12px;">Click &quot;Check for Updates Now&quot; to check for a newer release.</div>
 
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:16px;">
             <button id="btn-check-updates" type="button" class="btn btn-primary">Check for Updates Now</button>
@@ -671,7 +671,6 @@
             <div id="upd-rel-asset" class="small muted" style="margin:8px 0 12px;"></div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button id="btn-upd-install" type="button" class="btn btn-primary">Download &amp; Install</button>
-              <button id="btn-upd-open-gh" type="button" class="btn">View on GitHub</button>
               <button id="btn-upd-skip" type="button" class="btn btn-ghost">Skip This Version</button>
             </div>
           </div>
@@ -679,18 +678,6 @@
           <hr style="border:none;border-top:1px solid var(--border);margin:18px 0;" />
 
           <form id="update-settings-form" class="form-grid" autocomplete="off">
-            <div class="field span-2">
-              <label for="upd-repo">GitHub Repository (owner/repo)</label>
-              <input id="upd-repo" class="input mono" autocomplete="off" data-lpignore="true" placeholder="hariprasath-jd/tilvo-smart-bills" />
-            </div>
-            <div class="field span-2">
-              <label for="upd-token">GitHub Access Token (optional, required only for private repositories)</label>
-              <div style="display:flex;gap:8px;align-items:center;">
-                <input id="upd-token" class="input mono" type="password" autocomplete="off" data-lpignore="true" placeholder="Leave blank to keep existing token" style="flex:1;" />
-                <button id="btn-upd-clear-token" type="button" class="btn btn-sm hidden">Clear Token</button>
-              </div>
-              <span id="upd-token-status" class="small muted">Token status: Not set (works for public releases)</span>
-            </div>
             <div class="field span-2">
               <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
                 <input id="upd-auto-check" type="checkbox" checked /> Automatically check for updates on app startup

@@ -212,7 +212,7 @@ fn github_api_base() -> String {
 pub fn check_latest_release(repo: &str, token: &str) -> Result<ReleaseInfo, String> {
     let clean_repo = repo.trim().trim_matches('/');
     if clean_repo.is_empty() || !clean_repo.contains('/') {
-        return Err("Invalid GitHub repository setting (expected owner/repo).".to_string());
+        return Err("Invalid update source configuration.".to_string());
     }
     let url = format!("{}/repos/{}/releases/latest", github_api_base(), clean_repo);
     let mut req = minreq::get(&url)
@@ -226,7 +226,7 @@ pub fn check_latest_release(repo: &str, token: &str) -> Result<ReleaseInfo, Stri
 
     let resp = req.send().map_err(|e| {
         format!(
-            "Could not reach GitHub (offline or blocked): {}",
+            "Could not reach update server (offline or blocked): {}",
             e.to_string().chars().take(120).collect::<String>()
         )
     })?;
@@ -234,24 +234,24 @@ pub fn check_latest_release(repo: &str, token: &str) -> Result<ReleaseInfo, Stri
     match resp.status_code {
         200 => {}
         404 => {
-            return Err("No GitHub release found yet (or private repository needs a token).".to_string());
+            return Err("No updates published yet.".to_string());
         }
         401 => {
-            return Err("GitHub token was rejected (HTTP 401). Check your token in Settings.".to_string());
+            return Err("Update server rejected authorization (HTTP 401).".to_string());
         }
         403 => {
-            return Err("GitHub access denied or rate-limited (HTTP 403). Add a token if private.".to_string());
+            return Err("Update check temporarily unavailable (HTTP 403).".to_string());
         }
         code => {
-            return Err(format!("GitHub returned unexpected status HTTP {}.", code));
+            return Err(format!("Update server returned unexpected status HTTP {}.", code));
         }
     }
 
     let text = resp
         .as_str()
-        .map_err(|_| "Invalid UTF-8 response from GitHub.".to_string())?;
+        .map_err(|_| "Invalid UTF-8 response from update server.".to_string())?;
     let val: Value =
-        serde_json::from_str(text).map_err(|_| "Invalid JSON response from GitHub.".to_string())?;
+        serde_json::from_str(text).map_err(|_| "Invalid JSON response from update server.".to_string())?;
 
     let tag_name = val
         .get("tag_name")
@@ -260,7 +260,7 @@ pub fn check_latest_release(repo: &str, token: &str) -> Result<ReleaseInfo, Stri
         .trim()
         .to_string();
     if tag_name.is_empty() || parse_semver(&tag_name).is_none() {
-        return Err("Latest GitHub release does not have a valid semantic version tag (e.g. v1.0.1).".to_string());
+        return Err("Latest release does not have a valid semantic version tag (e.g. v1.0.1).".to_string());
     }
 
     let version = normalize_version(&tag_name);

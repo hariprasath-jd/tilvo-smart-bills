@@ -326,14 +326,27 @@ fn build_update_status(ctx: &AppCtx, is_admin: bool) -> Value {
 
     let release_json = st.release.as_ref().map(|r| {
         if is_admin {
-            serde_json::to_value(r).unwrap_or(Value::Null)
+            let asset_json = r.asset.as_ref().map(|a| {
+                json!({
+                    "name": a.name,
+                    "size": a.size,
+                    "is_exe": a.is_exe,
+                })
+            });
+            json!({
+                "tag_name": r.tag_name,
+                "version": r.version,
+                "name": r.name,
+                "body": r.body,
+                "published_at": r.published_at,
+                "asset": asset_json,
+            })
         } else {
             json!({
                 "tag_name": r.tag_name,
                 "version": r.version,
                 "name": r.name,
                 "published_at": r.published_at,
-                "html_url": r.html_url,
             })
         }
     });
@@ -352,9 +365,7 @@ fn build_update_status(ctx: &AppCtx, is_admin: bool) -> Value {
     });
     if is_admin {
         if let Some(obj) = out.as_object_mut() {
-            obj.insert("repo".to_string(), json!(cfg.repo));
             obj.insert("auto_check".to_string(), json!(cfg.auto_check));
-            obj.insert("has_token".to_string(), json!(cfg.has_token));
             obj.insert("skipped_version".to_string(), json!(cfg.skipped_version));
         }
     }
@@ -609,7 +620,7 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             .and_then(|b| svc.backup_database(&token, &b.dest_dir))
             .map(|path| json!({ "backup_path": path })),
 
-        // Updates (GitHub Releases)
+        // Software Updates
         (Method::Get, "/api/updates/status") => svc.get_session(&token).map(|(user, _)| {
             build_update_status(ctx, user.role == UserRole::Admin)
         }),
@@ -618,7 +629,14 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             build_update_status(ctx, true)
         }),
         (Method::Post, "/api/updates/settings") => read_json::<SaveUpdateConfigRequest>(&mut req)
-            .and_then(|b| svc.save_update_config(&token, b))
+            .and_then(|mut b| {
+                let current = svc.get_update_config(&token)?;
+                // Keep update source repository managed server-side
+                b.repo = current.repo;
+                b.github_token = None;
+                b.clear_token = false;
+                svc.save_update_config(&token, b)
+            })
             .map(|_| build_update_status(ctx, true)),
         (Method::Post, "/api/updates/skip") => read_json::<SkipVersionReq>(&mut req)
             .and_then(|b| svc.set_update_skipped_version(&token, &b.version))
@@ -672,7 +690,6 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                     "ok": true,
                     "installing": false,
                     "downloaded_path": path.to_string_lossy(),
-                    "html_url": release.html_url,
                     "message": format!("Downloaded {} to {}. Automatic restart-replace runs on Windows .exe builds.", asset.name, path.to_string_lossy()),
                 }))
             }

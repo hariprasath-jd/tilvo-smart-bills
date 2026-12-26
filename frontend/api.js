@@ -321,7 +321,7 @@
       return httpJson('POST', '/api/backup', { dest_dir: destDir || '' }).then(function (r) { return r.backup_path; });
     },
 
-    // Updates (GitHub Releases)
+    // Software Updates
     updateStatus: function () {
       if (isTauri()) return Promise.resolve({ current_version: '1.0.0', update_available: false, checking: false });
       return httpJson('GET', '/api/updates/status');
