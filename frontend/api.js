@@ -319,6 +319,32 @@
     backupDb: function (destDir) {
       if (isTauri()) return tauriInvoke('api_backup_db', { token: getToken(), destDir: destDir || '' });
       return httpJson('POST', '/api/backup', { dest_dir: destDir || '' }).then(function (r) { return r.backup_path; });
+    },
+
+    // Updates (GitHub Releases)
+    updateStatus: function () {
+      if (isTauri()) return Promise.resolve({ current_version: '1.0.0', update_available: false, checking: false });
+      return httpJson('GET', '/api/updates/status');
+    },
+    checkUpdates: function () {
+      if (isTauri()) return Promise.reject(new Error('Auto-update is available in the standalone desktop launcher'));
+      return httpJson('POST', '/api/updates/check', {});
+    },
+    saveUpdateSettings: function (payload) {
+      if (isTauri()) return Promise.reject(new Error('Auto-update settings are available in the standalone desktop launcher'));
+      return httpJson('POST', '/api/updates/settings', payload);
+    },
+    skipUpdateVersion: function (version) {
+      if (isTauri()) return Promise.resolve({ ok: true });
+      return httpJson('POST', '/api/updates/skip', { version: version || '' });
+    },
+    installUpdate: function () {
+      if (isTauri()) return Promise.reject(new Error('Auto-update install is available in the standalone desktop launcher'));
+      return httpJson('POST', '/api/updates/install', {});
+    },
+    openReleaseUrl: function (url) {
+      if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
+      return httpJson('POST', '/api/updates/open-release', { url: url || '' });
     }
   };
 

@@ -87,89 +87,115 @@
 
   <!-- MAIN APPLICATION SHELL -->
   <div id="app-shell" class="app-shell hidden">
-    <aside class="sidebar">
+    <aside id="app-sidebar" class="sidebar" aria-label="Application sidebar">
       <div class="sidebar-brand">
         <div class="brand-mark">TS</div>
         <div class="sidebar-store">
           <div class="sidebar-store-name"><span id="nav-store-name">Tilvo Smart Bills</span> <span id="sidebar-demo-badge" class="badge badge-amber hidden" style="font-size:9px;padding:1px 5px;vertical-align:middle;">DEMO</span></div>
           <div id="nav-store-sub" class="sidebar-store-sub">GST Ready | Offline</div>
         </div>
+        <button id="btn-sidebar-toggle" type="button" class="sidebar-toggle" title="Collapse or expand sidebar" aria-label="Collapse or expand sidebar">&lt;</button>
       </div>
 
       <nav class="nav-list" aria-label="Primary navigation">
-        <button type="button" class="nav-btn active" data-view="pos">
+        <button type="button" class="nav-btn active" data-view="pos" title="Billing (F2)" aria-current="page">
           <span class="nav-btn-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 10h20M6 15h4"/></svg>
-            <span>Billing</span>
+            <span class="nav-label">Billing</span>
           </span>
           <span class="nav-count">F2</span>
         </button>
 
-        <button type="button" class="nav-btn" data-view="held">
+        <button type="button" class="nav-btn" data-view="held" title="Held Bills">
           <span class="nav-btn-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 4v4M14 4v4M4 10h16v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8z"/></svg>
-            <span>Held Bills</span>
+            <span class="nav-label">Held Bills</span>
           </span>
           <span id="badge-held" class="nav-count hidden">0</span>
         </button>
 
-        <button type="button" class="nav-btn" data-view="invoices">
+        <button type="button" class="nav-btn" data-view="invoices" title="Invoices">
           <span class="nav-btn-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 2h9l5 5v15l-3-2-3 2-3-2-3 2-2-2V2z"/><path d="M9 11h6M9 15h4"/></svg>
-            <span>Invoices</span>
+            <span class="nav-label">Invoices</span>
           </span>
         </button>
 
-        <button type="button" class="nav-btn" data-view="inventory">
+        <button type="button" class="nav-btn" data-view="inventory" title="Inventory">
           <span class="nav-btn-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.3 7L12 12l8.7-5M12 22V12"/></svg>
-            <span>Inventory</span>
+            <span class="nav-label">Inventory</span>
           </span>
           <span id="badge-lowstock" class="nav-count warn hidden">0</span>
         </button>
 
-        <button type="button" class="nav-btn" data-view="customers">
+        <button type="button" class="nav-btn" data-view="customers" title="Customers">
           <span class="nav-btn-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-            <span>Customers</span>
+            <span class="nav-label">Customers</span>
           </span>
         </button>
 
-        <button type="button" class="nav-btn" data-view="reports">
+        <button type="button" class="nav-btn" data-view="reports" title="Reports">
           <span class="nav-btn-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 16v-5M12 16V8M17 16v-3"/></svg>
-            <span>Reports</span>
+            <span class="nav-label">Reports</span>
           </span>
         </button>
 
-        <button type="button" class="nav-btn admin-only" data-view="expenses">
+        <button type="button" class="nav-btn admin-only" data-view="expenses" title="Expenses">
           <span class="nav-btn-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg>
-            <span>Expenses</span>
+            <span class="nav-label">Expenses</span>
           </span>
         </button>
 
-        <button type="button" class="nav-btn admin-only" data-view="settings">
+        <button type="button" class="nav-btn admin-only" data-view="settings" title="Settings &amp; Updates">
           <span class="nav-btn-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            <span>Settings</span>
+            <span class="nav-label">Settings</span>
           </span>
+          <span id="badge-update" class="nav-count warn hidden" title="Update available">!</span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
         <div class="user-chip">
-          <div>
+          <div class="user-chip-text">
             <div id="nav-user-name" class="user-name">Store Owner</div>
             <div id="nav-user-role" class="user-role">ADMIN</div>
           </div>
-          <span class="badge badge-green">Live</span>
+          <span class="badge badge-green sidebar-live-badge">Live</span>
         </div>
-        <button id="btn-logout" type="button" class="btn btn-block">Switch User / Sign Out</button>
+        <button id="btn-logout" type="button" class="btn btn-block" title="Switch User / Sign Out">
+          <span class="logout-label-full">Switch User / Sign Out</span>
+          <span class="logout-label-short">Exit</span>
+        </button>
+        <div id="sidebar-version" class="sidebar-version">v1.0.0</div>
       </div>
     </aside>
 
     <main class="main-area">
+      <!-- OPENING BANNER (shown once per fresh app launch) -->
+      <div id="opening-banner" class="opening-banner hidden" role="status" aria-live="polite">
+        <div class="opening-banner-left">
+          <span class="opening-banner-mark">TS</span>
+          <div class="opening-banner-copy">
+            <div class="opening-banner-title">
+              <span id="ob-title">Welcome to Tilvo Smart Bills</span>
+              <span id="ob-version" class="badge badge-gray">v1.0.0</span>
+              <span id="ob-edition" class="badge badge-green">Retail</span>
+              <span id="ob-update-pill" class="badge badge-amber hidden">Update Available</span>
+            </div>
+            <div id="ob-sub" class="opening-banner-sub">Offline-first register ready | Encrypted database (AES-256-GCM)</div>
+          </div>
+        </div>
+        <div class="opening-banner-actions">
+          <button id="ob-btn-update" type="button" class="btn btn-amber btn-sm hidden">Update Now</button>
+          <button id="ob-btn-dismiss" type="button" class="btn btn-sm">Dismiss</button>
+        </div>
+      </div>
+
       <!-- ==================== BILLING VIEW ==================== -->
       <section id="view-pos" class="view-panel pos-panel">
         <div class="pos-catalog">
@@ -520,6 +546,7 @@
           <button type="button" class="sub-tab admin-only" data-set-tab="categories">Categories</button>
           <button type="button" class="sub-tab admin-only" data-set-tab="users">Users &amp; Roles</button>
           <button type="button" class="sub-tab admin-only" data-set-tab="backup">Backup &amp; System</button>
+          <button type="button" class="sub-tab admin-only" data-set-tab="updates">Updates <span id="tab-badge-update" class="badge badge-amber hidden" style="margin-left:4px;">New</span></button>
         </div>
 
         <div id="set-store-wrap" class="card" style="max-width:740px;">
@@ -598,6 +625,81 @@
           </div>
           <button id="btn-backup-now" type="button" class="btn btn-primary">Create Backup Now</button>
           <div id="backup-result" class="small muted" style="margin-top:10px;"></div>
+        </div>
+
+        <div id="set-updates-wrap" class="card hidden" style="max-width:740px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+            <div>
+              <h3 style="margin:0 0 4px;">Software Updates (GitHub Releases)</h3>
+              <p class="muted small" style="margin:0;">Check for newer Tilvo Smart Bills releases and update without losing your encrypted database.</p>
+            </div>
+            <span id="upd-status-badge" class="badge badge-gray">Not checked</span>
+          </div>
+
+          <div class="upd-info-grid">
+            <div class="upd-info-tile">
+              <div class="upd-info-label">Installed Version</div>
+              <div id="upd-current-ver" class="upd-info-val mono">v1.0.0</div>
+            </div>
+            <div class="upd-info-tile">
+              <div class="upd-info-label">Edition &amp; Build</div>
+              <div id="upd-edition-arch" class="upd-info-val">Retail | x64</div>
+            </div>
+            <div class="upd-info-tile">
+              <div class="upd-info-label">Last Checked</div>
+              <div id="upd-last-checked" class="upd-info-val small">Never</div>
+            </div>
+          </div>
+
+          <div id="upd-status-msg" class="small muted" style="margin:10px 0 12px;">Click &quot;Check for Updates Now&quot; to check GitHub for a newer release.</div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:16px;">
+            <button id="btn-check-updates" type="button" class="btn btn-primary">Check for Updates Now</button>
+            <button id="btn-reset-skip" type="button" class="btn hidden">Reset Skipped Version</button>
+            <span id="upd-skipped-note" class="small muted hidden"></span>
+          </div>
+
+          <div id="upd-release-card" class="upd-release-card hidden">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+              <div>
+                <strong id="upd-rel-title" style="font-size:15px;">New Version Available</strong>
+                <span id="upd-rel-tag" class="badge badge-amber mono" style="margin-left:6px;">v1.0.1</span>
+              </div>
+              <span id="upd-rel-date" class="small muted"></span>
+            </div>
+            <pre id="upd-rel-notes" class="upd-rel-notes"></pre>
+            <div id="upd-rel-asset" class="small muted" style="margin:8px 0 12px;"></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="btn-upd-install" type="button" class="btn btn-primary">Download &amp; Install</button>
+              <button id="btn-upd-open-gh" type="button" class="btn">View on GitHub</button>
+              <button id="btn-upd-skip" type="button" class="btn btn-ghost">Skip This Version</button>
+            </div>
+          </div>
+
+          <hr style="border:none;border-top:1px solid var(--border);margin:18px 0;" />
+
+          <form id="update-settings-form" class="form-grid" autocomplete="off">
+            <div class="field span-2">
+              <label for="upd-repo">GitHub Repository (owner/repo)</label>
+              <input id="upd-repo" class="input mono" autocomplete="off" data-lpignore="true" placeholder="hariprasath-jd/tilvo-smart-bills" />
+            </div>
+            <div class="field span-2">
+              <label for="upd-token">GitHub Access Token (optional, required only for private repositories)</label>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input id="upd-token" class="input mono" type="password" autocomplete="off" data-lpignore="true" placeholder="Leave blank to keep existing token" style="flex:1;" />
+                <button id="btn-upd-clear-token" type="button" class="btn btn-sm hidden">Clear Token</button>
+              </div>
+              <span id="upd-token-status" class="small muted">Token status: Not set (works for public releases)</span>
+            </div>
+            <div class="field span-2">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                <input id="upd-auto-check" type="checkbox" checked /> Automatically check for updates on app startup
+              </label>
+            </div>
+            <div class="span-2" style="display:flex;justify-content:flex-end;">
+              <button id="btn-save-upd-settings" type="submit" class="btn">Save Update Settings</button>
+            </div>
+          </form>
         </div>
       </section>
     </main>

@@ -8,10 +8,20 @@
   var api = window.PosApi;
   var printer = window.PosPrint;
 
+  var BANNER_KEY = 'tilvosmartbills_banner_dismissed_boot';
+  var SIDEBAR_KEY = 'tilvosmartbills_sidebar_collapsed';
+  var UPDATE_DIALOG_KEY = 'tilvosmartbills_update_dialog_boot';
+
   var state = {
     user: null,
     settings: null,
     dbPath: '',
+    appVersion: '1.0.0',
+    appEdition: 'retail',
+    appArch: 'x64',
+    bootId: '',
+    updateStatus: null,
+    updatePollTimer: null,
     products: [],
     allProducts: [],
     categories: [],
@@ -114,6 +124,282 @@
     if (sb) sb.classList.toggle('hidden', !state.demoMode);
   }
 
+  function storageGet(k) {
+    try { return localStorage.getItem(k) || ''; } catch (_) { return ''; }
+  }
+
+  function storageSet(k, v) {
+    try { localStorage.setItem(k, v); } catch (_) {}
+  }
+
+  function applyAppMeta(meta) {
+    if (!meta) return;
+    if (meta.app_version) state.appVersion = String(meta.app_version);
+    if (meta.app_edition) state.appEdition = String(meta.app_edition);
+    if (meta.app_arch) state.appArch = String(meta.app_arch);
+    if (meta.boot_id) state.bootId = String(meta.boot_id);
+    if ($('sidebar-version')) $('sidebar-version').textContent = 'v' + state.appVersion;
+    if ($('ob-version')) $('ob-version').textContent = 'v' + state.appVersion;
+    if ($('ob-edition')) {
+      var isDemoEd = state.appEdition === 'demo' || state.demoMode;
+      $('ob-edition').textContent = isDemoEd ? 'Demo' : 'Retail';
+      $('ob-edition').className = 'badge ' + (isDemoEd ? 'badge-amber' : 'badge-green');
+    }
+    if ($('upd-current-ver')) $('upd-current-ver').textContent = 'v' + state.appVersion;
+    if ($('upd-edition-arch')) {
+      $('upd-edition-arch').textContent = (state.appEdition === 'demo' ? 'Demo' : 'Retail') + ' | ' + state.appArch;
+    }
+  }
+
+  function applySidebarCollapsed(collapsed) {
+    var sb = $('app-sidebar');
+    var btn = $('btn-sidebar-toggle');
+    if (!sb) return;
+    sb.classList.toggle('collapsed', Boolean(collapsed));
+    if (btn) {
+      btn.innerHTML = collapsed ? '&gt;' : '&lt;';
+      btn.title = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+    }
+    storageSet(SIDEBAR_KEY, collapsed ? '1' : '0');
+  }
+
+  function showOpeningBannerIfFirstOpen() {
+    var banner = $('opening-banner');
+    if (!banner) return;
+    var boot = state.bootId || 'session';
+    if (storageGet(BANNER_KEY) === boot) {
+      banner.classList.add('hidden');
+      return;
+    }
+    var storeName = (state.settings && state.settings.store_name) || 'Tilvo Smart Bills';
+    if ($('ob-title')) $('ob-title').textContent = 'Welcome to ' + storeName;
+    if ($('ob-version')) $('ob-version').textContent = 'v' + state.appVersion;
+    banner.classList.remove('hidden');
+  }
+
+  function dismissOpeningBanner() {
+    var banner = $('opening-banner');
+    if (banner) banner.classList.add('hidden');
+    storageSet(BANNER_KEY, state.bootId || 'session');
+  }
+
+  function formatBytes(n) {
+    if (!n || n <= 0) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+
+  function formatCheckedTs(iso) {
+    if (!iso) return 'Never';
+    try {
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      return d.toLocaleString();
+    } catch (_) {
+      return iso;
+    }
+  }
+
+  function renderUpdateUi(st) {
+    if (!st) return;
+    state.updateStatus = st;
+    if (st.current_version) state.appVersion = st.current_version;
+    if (st.edition) state.appEdition = st.edition;
+    if (st.arch) state.appArch = st.arch;
+    if (st.boot_id) state.bootId = st.boot_id;
+
+    var hasUpdate = Boolean(st.update_available && st.release);
+    var isSkipped = Boolean(st.is_skipped);
+    var showBadge = hasUpdate && !isSkipped;
+
+    if ($('badge-update')) $('badge-update').classList.toggle('hidden', !(isAdmin() && showBadge));
+    if ($('tab-badge-update')) $('tab-badge-update').classList.toggle('hidden', !showBadge);
+    if ($('ob-update-pill')) {
+      $('ob-update-pill').classList.toggle('hidden', !hasUpdate);
+      if (hasUpdate) $('ob-update-pill').textContent = 'Update v' + st.release.version + ' available';
+    }
+    if ($('ob-btn-update')) {
+      $('ob-btn-update').classList.toggle('hidden', !(isAdmin() && hasUpdate));
+      if (hasUpdate) $('ob-btn-update').textContent = 'Update to v' + st.release.version;
+    }
+    if ($('ob-sub') && hasUpdate && !isAdmin()) {
+      $('ob-sub').textContent = 'Version v' + st.release.version + ' is available. Ask an administrator to update.';
+    } else if ($('ob-sub')) {
+      $('ob-sub').textContent = 'Offline-first register ready | Encrypted database (AES-256-GCM)';
+    }
+
+    if ($('sidebar-version')) $('sidebar-version').textContent = 'v' + state.appVersion;
+    if ($('upd-current-ver')) $('upd-current-ver').textContent = 'v' + state.appVersion;
+    if ($('upd-edition-arch')) {
+      $('upd-edition-arch').textContent = (state.appEdition === 'demo' ? 'Demo' : 'Retail') + ' | ' + state.appArch;
+    }
+    if ($('upd-last-checked')) $('upd-last-checked').textContent = formatCheckedTs(st.last_checked);
+
+    if (!isAdmin()) return;
+
+    var badge = $('upd-status-badge');
+    var msg = $('upd-status-msg');
+    if (badge && msg) {
+      if (st.checking) {
+        badge.className = 'badge badge-blue';
+        badge.textContent = 'Checking...';
+        msg.textContent = 'Contacting GitHub Releases...';
+      } else if (hasUpdate) {
+        badge.className = 'badge badge-amber';
+        badge.textContent = isSkipped ? 'Skipped v' + st.release.version : 'Update Available';
+        msg.textContent = 'New release v' + st.release.version + ' is ready (installed: v' + state.appVersion + ').';
+      } else if (st.error) {
+        badge.className = 'badge badge-red';
+        badge.textContent = 'Check Failed';
+        msg.textContent = st.error;
+      } else if (st.release) {
+        badge.className = 'badge badge-green';
+        badge.textContent = 'Up to Date';
+        msg.textContent = 'You are running the latest version (v' + state.appVersion + ').';
+      } else {
+        badge.className = 'badge badge-gray';
+        badge.textContent = 'Not Checked';
+        msg.textContent = 'Click "Check for Updates Now" to check GitHub for a newer release.';
+      }
+    }
+
+    if ($('upd-repo') && document.activeElement !== $('upd-repo') && st.repo) {
+      $('upd-repo').value = st.repo;
+    }
+    if ($('upd-auto-check') && st.auto_check !== undefined) {
+      $('upd-auto-check').checked = Boolean(st.auto_check);
+    }
+    if ($('upd-token-status')) {
+      $('upd-token-status').textContent = st.has_token
+        ? 'Token status: Saved securely in encrypted database'
+        : 'Token status: Not set (works for public releases)';
+    }
+    if ($('btn-upd-clear-token')) {
+      $('btn-upd-clear-token').classList.toggle('hidden', !st.has_token);
+    }
+    if ($('btn-reset-skip')) {
+      $('btn-reset-skip').classList.toggle('hidden', !st.skipped_version);
+    }
+    if ($('upd-skipped-note')) {
+      $('upd-skipped-note').classList.toggle('hidden', !st.skipped_version);
+      if (st.skipped_version) $('upd-skipped-note').textContent = 'Skipped version: v' + st.skipped_version;
+    }
+
+    var card = $('upd-release-card');
+    if (card) {
+      if (hasUpdate && st.release) {
+        card.classList.remove('hidden');
+        $('upd-rel-title').textContent = st.release.name || ('Tilvo Smart Bills v' + st.release.version);
+        $('upd-rel-tag').textContent = st.release.tag_name || ('v' + st.release.version);
+        $('upd-rel-date').textContent = st.release.published_at ? formatCheckedTs(st.release.published_at) : '';
+        $('upd-rel-notes').textContent = st.release.body || 'No release notes provided.';
+        if (st.release.asset) {
+          $('upd-rel-asset').textContent = 'Matched installer: ' + st.release.asset.name +
+            (st.release.asset.size ? ' (' + formatBytes(st.release.asset.size) + ')' : '');
+          $('btn-upd-install').disabled = false;
+        } else {
+          $('upd-rel-asset').textContent = 'No matching .exe/.zip asset found for ' +
+            (state.appEdition === 'demo' ? 'Demo' : 'Retail') + ' ' + state.appArch + '. Use "View on GitHub".';
+          $('btn-upd-install').disabled = true;
+        }
+        $('btn-upd-open-gh').classList.toggle('hidden', !st.release.html_url);
+      } else {
+        card.classList.add('hidden');
+      }
+    }
+  }
+
+  function runInstallUpdate(btnEl) {
+    var orig = btnEl ? btnEl.textContent : 'Download & Install';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = 'Downloading...';
+    }
+    api.installUpdate().then(function (res) {
+      if (res && res.installing) {
+        toast(res.message || 'Restarting to install update...', 'ok');
+        if (btnEl) btnEl.textContent = 'Restarting...';
+      } else {
+        toast((res && res.message) || 'Update downloaded', 'ok');
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = orig;
+        }
+      }
+    }).catch(function (err) {
+      toast(err.message || 'Update failed', 'err');
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = orig;
+      }
+    });
+  }
+
+  function openUpdateDialog(st) {
+    if (!st || !st.update_available || !st.release || !isAdmin()) return;
+    var rel = st.release;
+    var assetLine = rel.asset
+      ? 'Installer: ' + esc(rel.asset.name) + (rel.asset.size ? ' (' + esc(formatBytes(rel.asset.size)) + ')' : '')
+      : 'No matching binary asset attached for this build.';
+    openModal(
+      '<div class="modal-head">' +
+        '<h3>Update Available: v' + esc(rel.version) + '</h3>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button>' +
+      '</div>' +
+      '<div class="modal-body">' +
+        '<p class="small" style="margin-top:0;">A newer version of <strong>Tilvo Smart Bills</strong> is available on GitHub. ' +
+          'Installed: <span class="mono">v' + esc(state.appVersion) + '</span> | Latest: <span class="mono"><strong>v' + esc(rel.version) + '</strong></span>' +
+          (rel.published_at ? ' | ' + esc(formatCheckedTs(rel.published_at)) : '') +
+        '</p>' +
+        '<pre class="upd-rel-notes" style="margin-bottom:10px;">' + esc(rel.body || 'No release notes provided.') + '</pre>' +
+        '<div class="small muted">' + assetLine + '</div>' +
+        '<div class="small muted" style="margin-top:4px;">Your encrypted database and store settings are preserved during updates.</div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn btn-ghost" id="dlg-upd-skip">Skip Version</button>' +
+        (rel.html_url ? '<button type="button" class="btn" id="dlg-upd-gh">View on GitHub</button>' : '') +
+        '<button type="button" class="btn" data-close-modal>Later</button>' +
+        '<button type="button" class="btn btn-primary" id="dlg-upd-install"' + (rel.asset ? '' : ' disabled') + '>Download &amp; Install</button>' +
+      '</div>'
+    );
+    $('dlg-upd-skip').addEventListener('click', function () {
+      api.skipUpdateVersion(rel.version).then(function (newSt) {
+        renderUpdateUi(newSt);
+        closeModal();
+        toast('Skipped v' + rel.version, 'ok');
+      }).catch(function (err) { toast(err.message, 'err'); });
+    });
+    if ($('dlg-upd-gh')) {
+      $('dlg-upd-gh').addEventListener('click', function () {
+        api.openReleaseUrl(rel.html_url).catch(function (err) { toast(err.message, 'err'); });
+      });
+    }
+    $('dlg-upd-install').addEventListener('click', function () {
+      runInstallUpdate($('dlg-upd-install'));
+    });
+  }
+
+  function refreshUpdateStatus(allowAutoDialog) {
+    if (state.updatePollTimer) {
+      clearTimeout(state.updatePollTimer);
+      state.updatePollTimer = null;
+    }
+    return api.updateStatus().then(function (st) {
+      renderUpdateUi(st);
+      if (allowAutoDialog && isAdmin() && st.update_available && !st.is_skipped && st.release) {
+        var key = (state.bootId || 'session') + ':' + st.release.version;
+        if (storageGet(UPDATE_DIALOG_KEY) !== key) {
+          storageSet(UPDATE_DIALOG_KEY, key);
+          openUpdateDialog(st);
+        }
+      } else if (allowAutoDialog && st.checking) {
+        state.updatePollTimer = setTimeout(function () { refreshUpdateStatus(true); }, 2000);
+      }
+      return st;
+    }).catch(function () {});
+  }
+
   function showSetup() {
     state.user = null;
     $('app-shell').classList.add('hidden');
@@ -141,12 +427,13 @@
     setTimeout(function () { $('login-username').focus(); }, 60);
   }
 
-  function enterApp(user, settings, dbPath, demoMode) {
+  function enterApp(user, settings, dbPath, demoMode, meta) {
     state.user = user;
     state.settings = settings;
     state.dbPath = (user && user.role === 'admin' && dbPath) ? dbPath : '';
     state.taxInclusive = Boolean(settings.tax_inclusive);
     if (demoMode !== undefined) applyDemoBadge(demoMode);
+    if (meta) applyAppMeta(meta);
 
     if ($('login-password')) $('login-password').value = '';
     if ($('su-pass')) $('su-pass').value = '';
@@ -154,6 +441,7 @@
 
     $('login-screen').classList.add('hidden');
     $('app-shell').classList.remove('hidden');
+    applySidebarCollapsed(storageGet(SIDEBAR_KEY) === '1');
     $('nav-store-name').textContent = settings.store_name || 'Tilvo Smart Bills';
     $('nav-store-sub').textContent = settings.gstin ? ('GSTIN: ' + settings.gstin.slice(0, 10) + '...') : 'Offline Retail POS';
     $('nav-user-name').textContent = user.display_name;
@@ -176,11 +464,19 @@
     if ($('exp-from')) $('exp-from').value = '';
     if ($('exp-to')) $('exp-to').value = '';
 
+    showOpeningBannerIfFirstOpen();
     updateToggleButtons();
     loadCoreData().then(function () {
       switchView('pos');
       setTimeout(function () { $('pos-search').focus(); }, 60);
     });
+    // Check cached/background update status and prompt admin if newer release exists
+    refreshUpdateStatus(true);
+    setTimeout(function () {
+      if (state.user && (!state.updateStatus || (!state.updateStatus.release && !state.updateStatus.error))) {
+        refreshUpdateStatus(true);
+      }
+    }, 3000);
   }
 
   function loadCoreData() {
@@ -251,7 +547,10 @@
     }
     state.activeView = view;
     document.querySelectorAll('.nav-btn').forEach(function (btn) {
-      btn.classList.toggle('active', btn.getAttribute('data-view') === view);
+      var isActive = btn.getAttribute('data-view') === view;
+      btn.classList.toggle('active', isActive);
+      if (isActive) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
     });
     document.querySelectorAll('.view-panel').forEach(function (panel) {
       panel.classList.toggle('hidden', panel.id !== 'view-' + view);
@@ -276,6 +575,7 @@
       fillSettingsForm();
       if (state.setTab === 'categories') loadCategoriesManage();
       if (state.setTab === 'users') loadUsers();
+      if (state.setTab === 'updates') refreshUpdateStatus(false);
     }
   }
 
@@ -415,9 +715,13 @@
     state.editingNotes = '';
     state.editingPaymentMethod = 'cash';
     state.editingOriginalQtyByProduct = {};
+    state.cartCustomerId = null;
+    state.supplyType = 'intra';
+    if ($('cart-customer')) $('cart-customer').value = '';
     $('cart-disc-type').value = 'none';
     $('cart-disc-value').value = '0';
     $('cart-disc-value').disabled = true;
+    updateToggleButtons();
     renderCartTabs();
     renderCartItems();
     renderQuoteSummary(null);
@@ -1917,7 +2221,7 @@
         admin_password: pw1
       }).then(function (res) {
         api.setToken(res.token);
-        enterApp(res.user, res.settings, res.db_path, res.demo_mode);
+        enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
         toast('Store initialized! Add products in Inventory to start billing.', 'ok');
       }).catch(function (err) {
         errEl.textContent = err.message || 'Initial setup failed';
@@ -1931,7 +2235,7 @@
       errEl.classList.add('hidden');
       api.login($('login-username').value, $('login-password').value).then(function (res) {
         api.setToken(res.token);
-        enterApp(res.user, res.settings, res.db_path, res.demo_mode);
+        enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
       }).catch(function (err) {
         errEl.textContent = err.message || 'Sign in failed';
         errEl.classList.remove('hidden');
@@ -1939,6 +2243,10 @@
     });
 
     $('btn-logout').addEventListener('click', function () {
+      if (state.updatePollTimer) {
+        clearTimeout(state.updatePollTimer);
+        state.updatePollTimer = null;
+      }
       api.logout().finally(function () {
         closeModal();
         state.dbPath = '';
@@ -1947,6 +2255,27 @@
         showLogin();
       });
     });
+
+    if ($('btn-sidebar-toggle')) {
+      $('btn-sidebar-toggle').addEventListener('click', function () {
+        var sb = $('app-sidebar');
+        applySidebarCollapsed(!(sb && sb.classList.contains('collapsed')));
+      });
+    }
+    if ($('ob-btn-dismiss')) {
+      $('ob-btn-dismiss').addEventListener('click', dismissOpeningBanner);
+    }
+    if ($('ob-btn-update')) {
+      $('ob-btn-update').addEventListener('click', function () {
+        if (state.updateStatus && state.updateStatus.update_available) {
+          openUpdateDialog(state.updateStatus);
+        } else {
+          switchView('settings');
+          var t = document.querySelector('[data-set-tab="updates"]');
+          if (t) t.click();
+        }
+      });
+    }
 
     // Sidebar nav
     document.querySelectorAll('.nav-btn').forEach(function (btn) {
@@ -2178,8 +2507,10 @@
         $('set-categories-wrap').classList.toggle('hidden', state.setTab !== 'categories');
         $('set-users-wrap').classList.toggle('hidden', state.setTab !== 'users');
         $('set-backup-wrap').classList.toggle('hidden', state.setTab !== 'backup');
+        if ($('set-updates-wrap')) $('set-updates-wrap').classList.toggle('hidden', state.setTab !== 'updates');
         if (state.setTab === 'categories') loadCategoriesManage();
         if (state.setTab === 'users') loadUsers();
+        if (state.setTab === 'updates') refreshUpdateStatus(false);
       });
     });
 
@@ -2220,6 +2551,91 @@
         toast('Database backup saved', 'ok');
       }).catch(function (err) { toast(err.message, 'err'); });
     });
+
+    // Software Updates tab controls
+    if ($('btn-check-updates')) {
+      $('btn-check-updates').addEventListener('click', function () {
+        var btn = $('btn-check-updates');
+        btn.disabled = true;
+        btn.textContent = 'Checking...';
+        if ($('upd-status-badge')) {
+          $('upd-status-badge').className = 'badge badge-blue';
+          $('upd-status-badge').textContent = 'Checking...';
+        }
+        api.checkUpdates().then(function (st) {
+          renderUpdateUi(st);
+          if (st.update_available && st.release) {
+            toast('New version available: v' + st.release.version, 'ok');
+            openUpdateDialog(st);
+          } else if (st.error) {
+            toast(st.error, 'warn');
+          } else {
+            toast('You are running the latest version', 'ok');
+          }
+        }).catch(function (err) {
+          toast(err.message || 'Update check failed', 'err');
+        }).finally(function () {
+          btn.disabled = false;
+          btn.textContent = 'Check for Updates Now';
+        });
+      });
+    }
+    if ($('btn-upd-install')) {
+      $('btn-upd-install').addEventListener('click', function () { runInstallUpdate($('btn-upd-install')); });
+    }
+    if ($('btn-upd-open-gh')) {
+      $('btn-upd-open-gh').addEventListener('click', function () {
+        var url = state.updateStatus && state.updateStatus.release ? state.updateStatus.release.html_url : '';
+        if (!url) return;
+        api.openReleaseUrl(url).catch(function (err) { toast(err.message, 'err'); });
+      });
+    }
+    if ($('btn-upd-skip')) {
+      $('btn-upd-skip').addEventListener('click', function () {
+        var ver = state.updateStatus && state.updateStatus.release ? state.updateStatus.release.version : '';
+        if (!ver) return;
+        api.skipUpdateVersion(ver).then(function (st) {
+          renderUpdateUi(st);
+          toast('Skipped v' + ver, 'ok');
+        }).catch(function (err) { toast(err.message, 'err'); });
+      });
+    }
+    if ($('btn-reset-skip')) {
+      $('btn-reset-skip').addEventListener('click', function () {
+        api.skipUpdateVersion('').then(function (st) {
+          renderUpdateUi(st);
+          toast('Skipped version cleared', 'ok');
+        }).catch(function (err) { toast(err.message, 'err'); });
+      });
+    }
+    if ($('btn-upd-clear-token')) {
+      $('btn-upd-clear-token').addEventListener('click', function () {
+        api.saveUpdateSettings({
+          repo: $('upd-repo').value,
+          auto_check: $('upd-auto-check').checked,
+          clear_token: true
+        }).then(function (st) {
+          if ($('upd-token')) $('upd-token').value = '';
+          renderUpdateUi(st);
+          toast('Saved GitHub token cleared', 'ok');
+        }).catch(function (err) { toast(err.message, 'err'); });
+      });
+    }
+    if ($('update-settings-form')) {
+      $('update-settings-form').addEventListener('submit', function (e) {
+        e.preventDefault();
+        api.saveUpdateSettings({
+          repo: $('upd-repo').value,
+          auto_check: $('upd-auto-check').checked,
+          github_token: $('upd-token').value || null,
+          clear_token: false
+        }).then(function (st) {
+          if ($('upd-token')) $('upd-token').value = '';
+          renderUpdateUi(st);
+          toast('Update settings saved', 'ok');
+        }).catch(function (err) { toast(err.message, 'err'); });
+      });
+    }
 
     // Global keyboard guard: preserve POS shortcuts and text editing in inputs,
     // block all web/browser navigation, reload, print, zoom, tab, and devtools shortcuts.
@@ -2342,7 +2758,10 @@
 
   function showSetupOrLogin() {
     api.setupStatus().then(function (st) {
-      if (st) applyDemoBadge(st.demo_mode);
+      if (st) {
+        applyDemoBadge(st.demo_mode);
+        applyAppMeta(st);
+      }
       if (st && st.needs_setup) showSetup();
       else showLogin();
     }).catch(function () {
@@ -2353,7 +2772,7 @@
   // Boot
   bindEvents();
   api.session().then(function (res) {
-    if (res && res.user) enterApp(res.user, res.settings, res.db_path, res.demo_mode);
+    if (res && res.user) enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
     else showSetupOrLogin();
   }).catch(function () {
     showSetupOrLogin();

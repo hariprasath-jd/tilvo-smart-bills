@@ -762,3 +762,24 @@ pub struct DashboardSnapshot {
     pub product_count: i64,
     pub customer_count: i64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateConfig {
+    pub repo: String,
+    pub auto_check: bool,
+    pub has_token: bool,
+    pub skipped_version: String,
+    pub last_checked: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveUpdateConfigRequest {
+    pub repo: String,
+    pub auto_check: bool,
+    #[serde(default)]
+    pub github_token: Option<String>,
+    #[serde(default)]
+    pub clear_token: bool,
+    #[serde(default)]
+    pub skipped_version: Option<String>,
+}

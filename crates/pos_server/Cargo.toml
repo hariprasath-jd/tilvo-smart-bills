@@ -14,3 +14,4 @@ pos_core = { path = "../pos_core" }
 serde = { version = "1.0.210", features = ["derive"] }
 serde_json = "1.0.128"
 tiny_http = "0.12.0"
+minreq = { version = "=2.11.2", features = ["https-rustls"] }

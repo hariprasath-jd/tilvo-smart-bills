@@ -596,6 +596,134 @@ impl PosService {
     }
 
     // -------------------------------------------------------------------------
+    // Software Update Settings (persisted in encrypted settings table)
+    // -------------------------------------------------------------------------
+
+    fn read_update_config(conn: &Connection) -> (UpdateConfig, String) {
+        let get_key = |k: &str| -> String {
+            conn.query_row("SELECT value FROM settings WHERE key = ?", [k], |r| r.get(0))
+                .unwrap_or_default()
+        };
+        let repo_raw = get_key("update_repo");
+        let repo = if repo_raw.trim().is_empty() {
+            "hariprasath-jd/tilvo-smart-bills".to_string()
+        } else {
+            repo_raw.trim().to_string()
+        };
+        let auto_raw = get_key("update_auto_check");
+        let auto_check = match auto_raw.trim() {
+            "false" | "0" => false,
+            _ => true,
+        };
+        let token = get_key("update_github_token").trim().to_string();
+        let skipped_version = get_key("update_skipped_version").trim().to_string();
+        let last_checked = get_key("update_last_checked").trim().to_string();
+        let cfg = UpdateConfig {
+            repo,
+            auto_check,
+            has_token: !token.is_empty(),
+            skipped_version,
+            last_checked,
+        };
+        (cfg, token)
+    }
+
+    fn validate_update_repo(raw: &str) -> PosResult<String> {
+        let s = raw.trim().trim_matches('/');
+        if s.is_empty() {
+            return Ok("hariprasath-jd/tilvo-smart-bills".to_string());
+        }
+        let parts: Vec<&str> = s.split('/').collect();
+        if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+            return Err(PosError::Validation(
+                "GitHub repository must be in owner/repo format".into(),
+            ));
+        }
+        for p in parts {
+            if !p
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+            {
+                return Err(PosError::Validation(
+                    "GitHub repository contains invalid characters".into(),
+                ));
+            }
+        }
+        Ok(s.to_string())
+    }
+
+    pub fn load_update_config_internal(&self) -> (UpdateConfig, String) {
+        let conn = self.lock();
+        Self::read_update_config(&conn)
+    }
+
+    pub fn get_update_config(&self, token: &str) -> PosResult<UpdateConfig> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        Ok(Self::read_update_config(&conn).0)
+    }
+
+    pub fn save_update_config(
+        &self,
+        token: &str,
+        req: SaveUpdateConfigRequest,
+    ) -> PosResult<UpdateConfig> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let repo = Self::validate_update_repo(&req.repo)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('update_repo', ?)",
+            [&repo],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('update_auto_check', ?)",
+            [if req.auto_check { "true" } else { "false" }],
+        )?;
+        if req.clear_token {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('update_github_token', '')",
+                [],
+            )?;
+        } else if let Some(new_tok) = req.github_token {
+            let trimmed = new_tok.trim();
+            if !trimmed.is_empty() {
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('update_github_token', ?)",
+                    [trimmed],
+                )?;
+            }
+        }
+        if let Some(skip) = req.skipped_version {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('update_skipped_version', ?)",
+                [skip.trim()],
+            )?;
+        }
+        self.persist(&conn)?;
+        Ok(Self::read_update_config(&conn).0)
+    }
+
+    pub fn set_update_skipped_version(&self, token: &str, version: &str) -> PosResult<UpdateConfig> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('update_skipped_version', ?)",
+            [version.trim()],
+        )?;
+        self.persist(&conn)?;
+        Ok(Self::read_update_config(&conn).0)
+    }
+
+    pub fn record_update_checked(&self, iso_ts: &str) {
+        let conn = self.lock();
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('update_last_checked', ?)",
+            [iso_ts],
+        );
+        let _ = self.persist(&conn);
+    }
+
+    // -------------------------------------------------------------------------
     // Products & Inventory
     // -------------------------------------------------------------------------
 

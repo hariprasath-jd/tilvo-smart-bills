@@ -1,10 +1,12 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
+mod updater;
+
 use pos_core::{
     CheckoutRequest, CreateUserRequest, HoldBillRequest, InitialSetupRequest, PosError, PosService,
-    QuoteRequest, RepurchaseSaleRequest, StockAdjustmentRequest, StoreSettings, UpdateSaleRequest,
-    UpdateUserRequest, UpsertCategoryRequest, UpsertCustomerRequest, UpsertExpenseRequest,
-    UpsertProductRequest, UserRole,
+    QuoteRequest, RepurchaseSaleRequest, SaveUpdateConfigRequest, StockAdjustmentRequest,
+    StoreSettings, UpdateSaleRequest, UpdateUserRequest, UpsertCategoryRequest,
+    UpsertCustomerRequest, UpsertExpenseRequest, UpsertProductRequest, UserRole,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -14,6 +16,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+struct AppCtx {
+    svc: Arc<PosService>,
+    update_state: updater::SharedUpdateState,
+    boot_id: String,
+}
 
 #[derive(Deserialize)]
 struct LoginReq {
@@ -44,6 +52,18 @@ struct CsvImportReq {
 struct BackupReq {
     #[serde(default)]
     dest_dir: String,
+}
+
+#[derive(Deserialize)]
+struct SkipVersionReq {
+    #[serde(default)]
+    version: String,
+}
+
+#[derive(Deserialize)]
+struct OpenReleaseReq {
+    #[serde(default)]
+    url: String,
 }
 
 fn json_response(status: u16, body: Value) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -253,7 +273,96 @@ fn resolve_frontend_dir() -> Option<PathBuf> {
     None
 }
 
-fn handle_api(svc: &PosService, mut req: Request, path: &str, query: HashMap<String, String>) {
+fn perform_update_check(ctx: &AppCtx) {
+    let (cfg, raw_token) = ctx.svc.load_update_config_internal();
+    {
+        if let Ok(mut st) = ctx.update_state.lock() {
+            st.checking = true;
+            st.error = None;
+        }
+    }
+    let res = updater::check_latest_release(&cfg.repo, &raw_token);
+    let ts = updater::now_iso_utc();
+    ctx.svc.record_update_checked(&ts);
+    if let Ok(mut st) = ctx.update_state.lock() {
+        st.checking = false;
+        st.last_checked = ts;
+        match res {
+            Ok(info) => {
+                st.release = Some(info);
+                st.error = None;
+            }
+            Err(err) => {
+                st.error = Some(err);
+            }
+        }
+    }
+}
+
+fn build_update_status(ctx: &AppCtx, is_admin: bool) -> Value {
+    let (cfg, _) = ctx.svc.load_update_config_internal();
+    let st = ctx
+        .update_state
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let current = updater::APP_VERSION;
+    let update_available = st
+        .release
+        .as_ref()
+        .map(|r| updater::is_newer_version(current, &r.version))
+        .unwrap_or(false);
+    let is_skipped = update_available
+        && st
+            .release
+            .as_ref()
+            .map(|r| !cfg.skipped_version.is_empty() && cfg.skipped_version == r.version)
+            .unwrap_or(false);
+    let last_checked = if !st.last_checked.is_empty() {
+        st.last_checked
+    } else {
+        cfg.last_checked
+    };
+
+    let release_json = st.release.as_ref().map(|r| {
+        if is_admin {
+            serde_json::to_value(r).unwrap_or(Value::Null)
+        } else {
+            json!({
+                "tag_name": r.tag_name,
+                "version": r.version,
+                "name": r.name,
+                "published_at": r.published_at,
+                "html_url": r.html_url,
+            })
+        }
+    });
+
+    let mut out = json!({
+        "current_version": current,
+        "edition": updater::app_edition(),
+        "arch": updater::app_arch(),
+        "boot_id": ctx.boot_id,
+        "checking": st.checking,
+        "update_available": update_available,
+        "is_skipped": is_skipped,
+        "release": release_json,
+        "last_checked": last_checked,
+        "error": if is_admin { st.error } else { None },
+    });
+    if is_admin {
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("repo".to_string(), json!(cfg.repo));
+            obj.insert("auto_check".to_string(), json!(cfg.auto_check));
+            obj.insert("has_token".to_string(), json!(cfg.has_token));
+            obj.insert("skipped_version".to_string(), json!(cfg.skipped_version));
+        }
+    }
+    out
+}
+
+fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String, String>) {
+    let svc = &ctx.svc;
     let method = req.method().clone();
     let token = extract_token(&req);
 
@@ -263,10 +372,25 @@ fn handle_api(svc: &PosService, mut req: Request, path: &str, query: HashMap<Str
     }
 
     let result: Result<Value, PosError> = match (method, path) {
-        (Method::Get, "/api/health") => Ok(json!({ "ok": true, "mode": "server", "demo_mode": svc.is_demo() })),
-        (Method::Get, "/api/setup-status") => svc
-            .needs_setup()
-            .map(|needs_setup| json!({ "needs_setup": needs_setup, "demo_mode": svc.is_demo() })),
+        (Method::Get, "/api/health") => Ok(json!({
+            "ok": true,
+            "mode": "server",
+            "demo_mode": svc.is_demo(),
+            "app_version": updater::APP_VERSION,
+            "app_edition": updater::app_edition(),
+            "app_arch": updater::app_arch(),
+            "boot_id": ctx.boot_id,
+        })),
+        (Method::Get, "/api/setup-status") => svc.needs_setup().map(|needs_setup| {
+            json!({
+                "needs_setup": needs_setup,
+                "demo_mode": svc.is_demo(),
+                "app_version": updater::APP_VERSION,
+                "app_edition": updater::app_edition(),
+                "app_arch": updater::app_arch(),
+                "boot_id": ctx.boot_id,
+            })
+        }),
         (Method::Post, "/api/setup") => read_json::<InitialSetupRequest>(&mut req)
             .and_then(|b| svc.setup_store(b))
             .and_then(|r| {
@@ -274,6 +398,10 @@ fn handle_api(svc: &PosService, mut req: Request, path: &str, query: HashMap<Str
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert("db_path".to_string(), json!(svc.db_path()));
                     obj.insert("demo_mode".to_string(), json!(svc.is_demo()));
+                    obj.insert("app_version".to_string(), json!(updater::APP_VERSION));
+                    obj.insert("app_edition".to_string(), json!(updater::app_edition()));
+                    obj.insert("app_arch".to_string(), json!(updater::app_arch()));
+                    obj.insert("boot_id".to_string(), json!(ctx.boot_id));
                 }
                 Ok(v)
             }),
@@ -286,6 +414,10 @@ fn handle_api(svc: &PosService, mut req: Request, path: &str, query: HashMap<Str
                 let mut v = serde_json::to_value(r)?;
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert("demo_mode".to_string(), json!(svc.is_demo()));
+                    obj.insert("app_version".to_string(), json!(updater::APP_VERSION));
+                    obj.insert("app_edition".to_string(), json!(updater::app_edition()));
+                    obj.insert("app_arch".to_string(), json!(updater::app_arch()));
+                    obj.insert("boot_id".to_string(), json!(ctx.boot_id));
                     if is_admin {
                         obj.insert("db_path".to_string(), json!(svc.db_path()));
                     }
@@ -295,7 +427,15 @@ fn handle_api(svc: &PosService, mut req: Request, path: &str, query: HashMap<Str
         (Method::Post, "/api/logout") => svc.logout(&token).map(|_| json!({ "ok": true })),
         (Method::Get, "/api/session") => svc.get_session(&token).map(|(user, settings)| {
             let is_admin = user.role == UserRole::Admin;
-            let mut v = json!({ "user": user, "settings": settings, "demo_mode": svc.is_demo() });
+            let mut v = json!({
+                "user": user,
+                "settings": settings,
+                "demo_mode": svc.is_demo(),
+                "app_version": updater::APP_VERSION,
+                "app_edition": updater::app_edition(),
+                "app_arch": updater::app_arch(),
+                "boot_id": ctx.boot_id,
+            });
             if is_admin {
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert("db_path".to_string(), json!(svc.db_path()));
@@ -468,6 +608,75 @@ fn handle_api(svc: &PosService, mut req: Request, path: &str, query: HashMap<Str
         (Method::Post, "/api/backup") => read_json::<BackupReq>(&mut req)
             .and_then(|b| svc.backup_database(&token, &b.dest_dir))
             .map(|path| json!({ "backup_path": path })),
+
+        // Updates (GitHub Releases)
+        (Method::Get, "/api/updates/status") => svc.get_session(&token).map(|(user, _)| {
+            build_update_status(ctx, user.role == UserRole::Admin)
+        }),
+        (Method::Post, "/api/updates/check") => svc.get_update_config(&token).map(|_| {
+            perform_update_check(ctx);
+            build_update_status(ctx, true)
+        }),
+        (Method::Post, "/api/updates/settings") => read_json::<SaveUpdateConfigRequest>(&mut req)
+            .and_then(|b| svc.save_update_config(&token, b))
+            .map(|_| build_update_status(ctx, true)),
+        (Method::Post, "/api/updates/skip") => read_json::<SkipVersionReq>(&mut req)
+            .and_then(|b| svc.set_update_skipped_version(&token, &b.version))
+            .map(|_| build_update_status(ctx, true)),
+        (Method::Post, "/api/updates/open-release") => read_json::<OpenReleaseReq>(&mut req)
+            .and_then(|b| {
+                let _ = svc.get_update_config(&token)?;
+                updater::open_release_url(&b.url).map_err(PosError::Validation)?;
+                Ok(json!({ "ok": true }))
+            }),
+        (Method::Post, "/api/updates/install") => svc.get_update_config(&token).and_then(|_| {
+            let (_, raw_token) = svc.load_update_config_internal();
+            let release = ctx
+                .update_state
+                .lock()
+                .ok()
+                .and_then(|st| st.release.clone())
+                .ok_or_else(|| {
+                    PosError::Validation("Please check for updates before installing.".into())
+                })?;
+            if !updater::is_newer_version(updater::APP_VERSION, &release.version) {
+                return Err(PosError::Validation("Already running the latest version.".into()));
+            }
+            let asset = release.asset.clone().ok_or_else(|| {
+                PosError::Validation(
+                    "No matching release binary found for this edition and architecture.".into(),
+                )
+            })?;
+            let path = updater::download_release_asset(
+                &asset,
+                &release.version,
+                &raw_token,
+                svc.db_path(),
+            )
+            .map_err(|e| PosError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+            if asset.is_exe && cfg!(target_os = "windows") {
+                updater::spawn_windows_self_update(&path, svc.db_path())
+                    .map_err(|e| PosError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(650));
+                    std::process::exit(0);
+                });
+                Ok(json!({
+                    "ok": true,
+                    "installing": true,
+                    "downloaded_path": path.to_string_lossy(),
+                    "message": format!("Update v{} downloaded. Restarting Tilvo Smart Bills to install...", release.version),
+                }))
+            } else {
+                Ok(json!({
+                    "ok": true,
+                    "installing": false,
+                    "downloaded_path": path.to_string_lossy(),
+                    "html_url": release.html_url,
+                    "message": format!("Downloaded {} to {}. Automatic restart-replace runs on Windows .exe builds.", asset.name, path.to_string_lossy()),
+                }))
+            }
+        }),
 
         _ => Err(PosError::NotFound(format!("Unknown endpoint: {}", path))),
     };
@@ -800,6 +1009,34 @@ fn main() {
     );
     log_line(&db_path, "====================================================");
 
+    let boot_id = pos_core::security::random_hex(12);
+    let (init_update_cfg, _) = svc.load_update_config_internal();
+    let update_state = updater::new_shared_state(init_update_cfg.last_checked.clone());
+    let ctx = Arc::new(AppCtx {
+        svc: Arc::clone(&svc),
+        update_state,
+        boot_id,
+    });
+
+    if init_update_cfg.auto_check {
+        let ctx_bg = Arc::clone(&ctx);
+        let db_log = db_path.clone();
+        std::thread::spawn(move || {
+            // Delay briefly so initial UI paint is never delayed on slow Win7 hardware
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            perform_update_check(&ctx_bg);
+            if let Ok(st) = ctx_bg.update_state.lock() {
+                if let Some(ref rel) = st.release {
+                    if updater::is_newer_version(updater::APP_VERSION, &rel.version) {
+                        log_line(&db_log, &format!("Update available: v{} (current v{})", rel.version, updater::APP_VERSION));
+                    }
+                } else if let Some(ref e) = st.error {
+                    log_line(&db_log, &format!("Update check skipped/offline: {}", e));
+                }
+            }
+        });
+    }
+
     if !no_open && cfg!(target_os = "windows") {
         let open_url = launch_url.clone();
         let open_db = db_path.clone();
@@ -812,7 +1049,7 @@ fn main() {
     let key_arc = Arc::new(app_key);
 
     for req in server.incoming_requests() {
-        let svc_c = Arc::clone(&svc);
+        let ctx_c = Arc::clone(&ctx);
         let fd_c = frontend_dir.clone();
         let key_c = Arc::clone(&key_arc);
         std::thread::spawn(move || {
@@ -863,7 +1100,7 @@ fn main() {
             }
 
             if path.starts_with("/api/") {
-                handle_api(&svc_c, req, path, query);
+                handle_api(&ctx_c, req, path, query);
             } else {
                 serve_static(req, fd_c.as_deref(), path);
             }
