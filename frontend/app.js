@@ -16,7 +16,7 @@
     user: null,
     settings: null,
     dbPath: '',
-    appVersion: '1.0.1',
+    appVersion: '1.0.2',
     appEdition: 'retail',
     appArch: 'x64',
     bootId: '',
@@ -333,17 +333,98 @@
     }
   }
 
+  function setRestartStatusBox(container, text, kind) {
+    if (!container) return;
+    var box = container.querySelector('.upd-restart-box');
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'upd-restart-box';
+      container.appendChild(box);
+    }
+    box.className = 'upd-restart-box' + (kind ? ' ' + kind : '');
+    box.textContent = text;
+  }
+
   function runInstallUpdate(btnEl) {
     var orig = btnEl ? btnEl.textContent : 'Download & Install';
+    var statusHost = (btnEl && btnEl.closest)
+      ? (btnEl.closest('.modal-body') || btnEl.closest('.upd-release-card') || $('upd-release-card'))
+      : $('upd-release-card');
+    if (btnEl && btnEl.closest && btnEl.closest('.modal-content')) {
+      var modalBody = btnEl.closest('.modal-content').querySelector('.modal-body');
+      if (modalBody) statusHost = modalBody;
+    }
     if (btnEl) {
       btnEl.disabled = true;
       btnEl.textContent = 'Downloading...';
     }
+    setRestartStatusBox(statusHost, 'Downloading and verifying the update package...', '');
+
     api.installUpdate().then(function (res) {
       if (res && res.installing) {
-        toast(res.message || 'Restarting to install update...', 'ok');
+        var targetVer = res.target_version ? ('v' + res.target_version) : 'the new version';
+        var oldBoot = res.boot_id || state.bootId || '';
         if (btnEl) btnEl.textContent = 'Restarting...';
+        setRestartStatusBox(
+          statusHost,
+          'Update ' + targetVer + ' verified. Closing this instance to install and launch ' + targetVer + '...',
+          ''
+        );
+        toast(res.message || 'Restarting to install update...', 'ok');
+
+        var attempts = 0;
+        var maxAttempts = 12; // ~18s
+        function pollForExit() {
+          attempts += 1;
+          api.health().then(function (h) {
+            if (h && oldBoot && h.boot_id && h.boot_id !== oldBoot) {
+              if (btnEl) btnEl.textContent = 'Updated!';
+              setRestartStatusBox(
+                statusHost,
+                'Update installed! Reloading Tilvo Smart Bills ' + targetVer + '...',
+                'done'
+              );
+              setTimeout(function () { window.location.reload(); }, 800);
+              return;
+            }
+            if (attempts >= maxAttempts) {
+              if (btnEl) {
+                btnEl.disabled = false;
+                btnEl.textContent = 'Retry Install';
+              }
+              setRestartStatusBox(
+                statusHost,
+                'This window is still connected to the old instance after 18s. Please check Settings -> Logs (as Super Admin), or close and reopen Tilvo Smart Bills to finish installing.',
+                'err'
+              );
+              toast('Restart timed out - check Settings -> Logs', 'warn');
+              return;
+            }
+            setRestartStatusBox(
+              statusHost,
+              'Waiting for old app instance to close (' + attempts + '/' + maxAttempts + ')...',
+              ''
+            );
+            setTimeout(pollForExit, 1500);
+          }).catch(function () {
+            if (btnEl) btnEl.textContent = 'Restarted';
+            setRestartStatusBox(
+              statusHost,
+              'Old instance closed cleanly! Tilvo Smart Bills ' + targetVer + ' is installing and will open in a new window shortly. You may close this window.',
+              'done'
+            );
+            setTimeout(function () {
+              try { window.close(); } catch (_e) {}
+            }, 2500);
+          });
+        }
+        setTimeout(pollForExit, 1200);
       } else {
+        setRestartStatusBox(
+          statusHost,
+          (res && res.message) || 'Update package downloaded.',
+          'done'
+        );
         toast((res && res.message) || 'Update downloaded', 'ok');
         if (btnEl) {
           btnEl.disabled = false;
@@ -351,6 +432,7 @@
         }
       }
     }).catch(function (err) {
+      setRestartStatusBox(statusHost, err.message || 'Update failed', 'err');
       toast(err.message || 'Update failed', 'err');
       if (btnEl) {
         btnEl.disabled = false;
@@ -370,7 +452,7 @@
         '<h3>Update Available: v' + esc(rel.version) + '</h3>' +
         '<button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button>' +
       '</div>' +
-      '<div class="modal-body">' +
+      '<div class="modal-body" id="dlg-upd-body">' +
         '<p class="small" style="margin-top:0;">A newer version of <strong>Tilvo Smart Bills</strong> is available. ' +
           'Installed: <span class="mono">v' + esc(state.appVersion) + '</span> | Latest: <span class="mono"><strong>v' + esc(rel.version) + '</strong></span>' +
           (rel.published_at ? ' | ' + esc(formatCheckedTs(rel.published_at)) : '') +
@@ -2445,17 +2527,85 @@
     }).catch(function (err) { toast(err.message, 'err'); });
   }
 
+  function parseLogLine(rawLine) {
+    var m = rawLine.match(/^(.+?)\s*\|\s*\[([A-Z\s]+)\]\s*\|\s*\[([A-Z\s]+)\]\s*\|\s*(.*)$/i);
+    if (m) {
+      return {
+        ts: m[1].trim(),
+        level: m[2].trim().toUpperCase(),
+        cat: m[3].trim().toUpperCase(),
+        msg: m[4]
+      };
+    }
+    var upper = rawLine.toUpperCase();
+    var inferredLevel = 'INFO';
+    if (upper.indexOf('ERROR') !== -1 || upper.indexOf('FAILED') !== -1) inferredLevel = 'ERROR';
+    else if (upper.indexOf('WARN') !== -1 || upper.indexOf('SKIPPED') !== -1) inferredLevel = 'WARN';
+    var inferredCat = 'SYSTEM';
+    if (upper.indexOf('UPDATE') !== -1 || upper.indexOf('UPDATER') !== -1) inferredCat = 'UPDATE';
+    else if (upper.indexOf('BACKUP') !== -1) inferredCat = 'BACKUP';
+    else if (upper.indexOf('SHORTCUT') !== -1 || upper.indexOf('REGISTRATION') !== -1) inferredCat = 'OS';
+    return { ts: '', level: inferredLevel, cat: inferredCat, msg: rawLine };
+  }
+
   function renderLogsContent() {
     var viewer = $('logs-viewer');
     if (!viewer) return;
     var raw = state.lastLogsText || '';
     var q = ($('logs-filter') && $('logs-filter').value || '').trim().toLowerCase();
-    if (!q) {
-      viewer.textContent = raw || '(Log file is empty)';
-    } else {
-      var filtered = raw.split('\n').filter(function (l) { return l.toLowerCase().indexOf(q) !== -1; });
-      viewer.textContent = filtered.length ? filtered.join('\n') : '(No lines match filter)';
+    var lvlFilter = ($('logs-level') && $('logs-level').value) || 'all';
+    var catFilter = ($('logs-cat') && $('logs-cat').value) || 'all';
+
+    var rawLines = raw ? raw.split(/\r?\n/).filter(function (l) { return l.length > 0; }) : [];
+    var parsed = rawLines.map(parseLogLine);
+
+    var errCount = 0;
+    var warnCount = 0;
+    var updCount = 0;
+    parsed.forEach(function (e) {
+      if (e.level === 'ERROR') errCount += 1;
+      else if (e.level === 'WARN') warnCount += 1;
+      if (e.cat === 'UPDATE') updCount += 1;
+    });
+
+    var filtered = parsed.filter(function (e) {
+      if (lvlFilter !== 'all' && e.level !== lvlFilter) return false;
+      if (catFilter !== 'all' && e.cat !== catFilter) return false;
+      if (q) {
+        var hay = (e.ts + ' ' + e.level + ' ' + e.cat + ' ' + e.msg).toLowerCase();
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+
+    if ($('logs-summary')) {
+      $('logs-summary').innerHTML =
+        '<span class="logs-stat">' + filtered.length + ' shown / ' + parsed.length + ' loaded</span>' +
+        '<span class="logs-stat' + (errCount > 0 ? ' err' : '') + '">' + errCount + ' errors</span>' +
+        '<span class="logs-stat' + (warnCount > 0 ? ' warn' : '') + '">' + warnCount + ' warnings</span>' +
+        '<span class="logs-stat upd">' + updCount + ' update events</span>';
     }
+
+    if (!filtered.length) {
+      viewer.innerHTML = '<div class="log-empty">' +
+        (parsed.length ? 'No log entries match the current filters.' : 'Log file is empty.') +
+        '</div>';
+      return;
+    }
+
+    viewer.innerHTML = filtered.map(function (e) {
+      var rowCls = e.level === 'ERROR' ? ' is-error' : (e.level === 'WARN' ? ' is-warn' : '');
+      var lvlCls = e.level === 'ERROR' ? 'log-lvl-error' : (e.level === 'WARN' ? 'log-lvl-warn' : 'log-lvl-info');
+      var catCls = 'log-cat-' + e.cat.toLowerCase();
+      return (
+        '<div class="log-row' + rowCls + '">' +
+          (e.ts ? '<span class="log-ts">' + esc(e.ts) + '</span>' : '') +
+          '<span class="log-badge ' + lvlCls + '">' + esc(e.level) + '</span>' +
+          '<span class="log-badge log-cat ' + esc(catCls) + '">' + esc(e.cat) + '</span>' +
+          '<span class="log-msg">' + esc(e.msg) + '</span>' +
+        '</div>'
+      );
+    }).join('');
     viewer.scrollTop = viewer.scrollHeight;
   }
 
@@ -2533,8 +2683,8 @@
         state.lastLogsText = '';
         state.updateStatus = null;
         if ($('active-db-path')) $('active-db-path').textContent = '-';
-        ['logs-viewer', 'backup-result'].forEach(function (id) {
-          if ($(id)) $(id).textContent = '';
+        ['logs-viewer', 'logs-summary', 'backup-result'].forEach(function (id) {
+          if ($(id)) $(id).innerHTML = '';
         });
         ['backups-tbody', 'users-tbody', 'expenses-tbody', 'invoices-tbody', 'feedback-tbody', 'held-bills-list'].forEach(function (id) {
           if ($(id)) $(id).innerHTML = '';
@@ -2808,7 +2958,7 @@
           title: $('fb-title').value,
           description: $('fb-desc').value,
           page_context: state.activeView || 'feedback',
-          app_version: state.appVersion || '1.0.1'
+          app_version: state.appVersion || '1.0.2'
         }).then(function () {
           $('fb-title').value = '';
           $('fb-desc').value = '';
@@ -2893,7 +3043,38 @@
     // Application Logs (Super Admin only)
     if ($('btn-logs-refresh')) $('btn-logs-refresh').addEventListener('click', loadLogsView);
     if ($('logs-lines')) $('logs-lines').addEventListener('change', loadLogsView);
+    if ($('logs-level')) $('logs-level').addEventListener('change', renderLogsContent);
+    if ($('logs-cat')) $('logs-cat').addEventListener('change', renderLogsContent);
     if ($('logs-filter')) $('logs-filter').addEventListener('input', renderLogsContent);
+    if ($('btn-logs-copy')) {
+      $('btn-logs-copy').addEventListener('click', function () {
+        var text = state.lastLogsText || '';
+        if (!text) return toast('No log content to copy', 'warn');
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            toast('Logs copied to clipboard', 'ok');
+          }).catch(function () { fallbackCopyText(text); });
+        } else {
+          fallbackCopyText(text);
+        }
+      });
+    }
+    function fallbackCopyText(text) {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try {
+        document.execCommand('copy');
+        toast('Logs copied to clipboard', 'ok');
+      } catch (_e) {
+        toast('Copy failed - use Download instead', 'warn');
+      }
+      document.body.removeChild(ta);
+    }
     if ($('btn-logs-download')) {
       $('btn-logs-download').addEventListener('click', function () {
         var blob = new Blob([state.lastLogsText || ''], { type: 'text/plain;charset=utf-8;' });

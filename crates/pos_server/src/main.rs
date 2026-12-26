@@ -288,6 +288,7 @@ fn resolve_frontend_dir() -> Option<PathBuf> {
 }
 
 fn perform_update_check(ctx: &AppCtx) {
+    let db_log = ctx.svc.db_path();
     let (cfg, raw_token) = ctx.svc.load_update_config_internal();
     {
         if let Ok(mut st) = ctx.update_state.lock() {
@@ -295,6 +296,17 @@ fn perform_update_check(ctx: &AppCtx) {
             st.error = None;
         }
     }
+    log_event(
+        db_log,
+        "INFO",
+        "UPDATE",
+        &format!(
+            "Checking for updates (current=v{}, edition={}, arch={})",
+            updater::APP_VERSION,
+            updater::app_edition(),
+            updater::app_arch()
+        ),
+    );
     let res = updater::check_latest_release(&cfg.repo, &raw_token);
     let ts = updater::now_iso_utc();
     ctx.svc.record_update_checked(&ts);
@@ -303,10 +315,41 @@ fn perform_update_check(ctx: &AppCtx) {
         st.last_checked = ts;
         match res {
             Ok(info) => {
+                let newer = updater::is_newer_version(updater::APP_VERSION, &info.version);
+                let asset_desc = info
+                    .asset
+                    .as_ref()
+                    .map(|a| format!("{} ({} bytes)", a.name, a.size))
+                    .unwrap_or_else(|| "none matched".to_string());
+                if newer {
+                    log_event(
+                        db_log,
+                        "INFO",
+                        "UPDATE",
+                        &format!(
+                            "Update available: v{} -> v{} (asset={})",
+                            updater::APP_VERSION,
+                            info.version,
+                            asset_desc
+                        ),
+                    );
+                } else {
+                    log_event(
+                        db_log,
+                        "INFO",
+                        "UPDATE",
+                        &format!(
+                            "Already up to date (current=v{}, latest=v{})",
+                            updater::APP_VERSION,
+                            info.version
+                        ),
+                    );
+                }
                 st.release = Some(info);
                 st.error = None;
             }
             Err(err) => {
+                log_event(db_log, "WARN", "UPDATE", &format!("Update check failed: {}", err));
                 st.error = Some(err);
             }
         }
@@ -419,6 +462,12 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Post, "/api/setup") => read_json::<InitialSetupRequest>(&mut req)
             .and_then(|b| svc.setup_store(b))
             .and_then(|r| {
+                log_event(
+                    svc.db_path(),
+                    "INFO",
+                    "AUTH",
+                    &format!("Initial store setup completed (owner={})", r.user.username),
+                );
                 let mut v = serde_json::to_value(r)?;
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert("demo_mode".to_string(), json!(svc.is_demo()));
@@ -432,7 +481,33 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
 
         // Auth
         (Method::Post, "/api/login") => read_json::<LoginReq>(&mut req)
-            .and_then(|b| svc.login(&b.username, &b.password))
+            .and_then(|b| {
+                let attempted_user = b.username.trim().to_string();
+                match svc.login(&b.username, &b.password) {
+                    Ok(r) => {
+                        log_event(
+                            svc.db_path(),
+                            "INFO",
+                            "AUTH",
+                            &format!(
+                                "User signed in (user={}, role={})",
+                                r.user.username,
+                                r.user.role.as_str()
+                            ),
+                        );
+                        Ok(r)
+                    }
+                    Err(e) => {
+                        log_event(
+                            svc.db_path(),
+                            "WARN",
+                            "AUTH",
+                            &format!("Failed sign-in attempt (user={}): {}", attempted_user, e),
+                        );
+                        Err(e)
+                    }
+                }
+            })
             .and_then(|r| {
                 let is_su = r.user.role.is_super_admin();
                 let mut v = serde_json::to_value(r)?;
@@ -448,7 +523,16 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 }
                 Ok(v)
             }),
-        (Method::Post, "/api/logout") => svc.logout(&token).map(|_| json!({ "ok": true })),
+        (Method::Post, "/api/logout") => {
+            let who = svc
+                .get_session(&token)
+                .map(|(u, _)| u.username)
+                .unwrap_or_else(|_| "unknown".to_string());
+            svc.logout(&token).map(|_| {
+                log_event(svc.db_path(), "INFO", "AUTH", &format!("User signed out (user={})", who));
+                json!({ "ok": true })
+            })
+        }
         (Method::Get, "/api/session") => svc.get_session(&token).map(|(user, settings)| {
             let is_su = user.role.is_super_admin();
             let mut v = json!({
@@ -634,7 +718,10 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             .and_then(|r| Ok(serde_json::to_value(r)?)),
         (Method::Post, "/api/backup") => read_json::<BackupReq>(&mut req)
             .and_then(|b| svc.backup_database(&token, &b.dest_dir))
-            .map(|path| json!({ "backup_path": path })),
+            .map(|path| {
+                log_event(svc.db_path(), "INFO", "BACKUP", &format!("Manual backup created: {}", path));
+                json!({ "backup_path": path })
+            }),
         (Method::Get, "/api/backups") => svc
             .list_backups(&token)
             .and_then(|r| Ok(serde_json::to_value(r)?)),
@@ -643,13 +730,40 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             .and_then(|r| Ok(serde_json::to_value(r)?)),
         (Method::Post, "/api/backups/config") => read_json::<SaveBackupConfigRequest>(&mut req)
             .and_then(|b| svc.save_backup_config(&token, b))
-            .and_then(|r| Ok(serde_json::to_value(r)?)),
+            .and_then(|r| {
+                log_event(
+                    svc.db_path(),
+                    "INFO",
+                    "BACKUP",
+                    &format!(
+                        "Backup schedule updated (auto={}, retention={}d, dir={})",
+                        r.auto_enabled, r.retention_days, r.effective_dir
+                    ),
+                );
+                Ok(serde_json::to_value(r)?)
+            }),
         (Method::Post, "/api/backups/restore") => read_json::<RestoreBackupRequest>(&mut req)
-            .and_then(|b| svc.restore_database(&token, &b.filename, &b.password))
-            .map(|pre_path| json!({ "ok": true, "pre_restore_backup": pre_path })),
+            .and_then(|b| {
+                let name = b.filename.clone();
+                svc.restore_database(&token, &b.filename, &b.password)
+                    .map(|pre_path| {
+                        log_event(
+                            svc.db_path(),
+                            "WARN",
+                            "BACKUP",
+                            &format!("Database restored from {} (pre-restore safety backup: {})", name, pre_path),
+                        );
+                        json!({ "ok": true, "pre_restore_backup": pre_path })
+                    })
+            }),
         (Method::Post, "/api/backups/delete") => read_json::<BackupFileReq>(&mut req)
-            .and_then(|b| svc.delete_backup(&token, &b.filename))
-            .map(|_| json!({ "ok": true })),
+            .and_then(|b| {
+                let name = b.filename.clone();
+                svc.delete_backup(&token, &b.filename).map(|_| {
+                    log_event(svc.db_path(), "INFO", "BACKUP", &format!("Deleted backup file: {}", name));
+                    json!({ "ok": true })
+                })
+            }),
 
         // Bug Reports & Feedback
         (Method::Get, "/api/feedback") => svc
@@ -657,7 +771,15 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             .and_then(|r| Ok(serde_json::to_value(r)?)),
         (Method::Post, "/api/feedback/submit") => read_json::<SubmitFeedbackRequest>(&mut req)
             .and_then(|b| svc.submit_feedback(&token, b))
-            .and_then(|r| Ok(serde_json::to_value(r)?)),
+            .and_then(|r| {
+                log_event(
+                    svc.db_path(),
+                    "INFO",
+                    "FEEDBACK",
+                    &format!("New {} submitted by {}: {}", r.kind, r.username, r.title),
+                );
+                Ok(serde_json::to_value(r)?)
+            }),
         (Method::Post, "/api/feedback/status") => read_json::<UpdateFeedbackStatusRequest>(&mut req)
             .and_then(|b| svc.update_feedback_status(&token, b))
             .map(|_| json!({ "ok": true })),
@@ -693,7 +815,7 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 .map(|p| p.join("tilvosmartbills.log"))
                 .unwrap_or_else(|| PathBuf::from("tilvosmartbills.log"));
             let _ = fs::write(&log_path, "");
-            log_line(svc.db_path(), &format!("Log cleared by {} ({})", su.username, updater::now_iso_utc()));
+            log_event(svc.db_path(), "INFO", "LOGS", &format!("Log cleared by {}", su.username));
             json!({ "ok": true })
         }),
 
@@ -716,8 +838,22 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             })
             .map(|_| build_update_status(ctx, true)),
         (Method::Post, "/api/updates/skip") => read_json::<SkipVersionReq>(&mut req)
-            .and_then(|b| svc.set_update_skipped_version(&token, &b.version))
-            .map(|_| build_update_status(ctx, true)),
+            .and_then(|b| {
+                let v = b.version.clone();
+                svc.set_update_skipped_version(&token, &b.version).map(|_| {
+                    log_event(
+                        svc.db_path(),
+                        "INFO",
+                        "UPDATE",
+                        &if v.trim().is_empty() {
+                            "Cleared skipped update version".to_string()
+                        } else {
+                            format!("Skipped update version v{}", v.trim())
+                        },
+                    );
+                    build_update_status(ctx, true)
+                })
+            }),
         (Method::Post, "/api/updates/open-release") => read_json::<OpenReleaseReq>(&mut req)
             .and_then(|b| {
                 let _ = svc.get_update_config(&token)?;
@@ -725,6 +861,7 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 Ok(json!({ "ok": true }))
             }),
         (Method::Post, "/api/updates/install") => svc.get_update_config(&token).and_then(|_| {
+            let db_log = svc.db_path().to_string();
             let (_, raw_token) = svc.load_update_config_internal();
             let release = ctx
                 .update_state
@@ -732,40 +869,108 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 .ok()
                 .and_then(|st| st.release.clone())
                 .ok_or_else(|| {
+                    log_event(&db_log, "WARN", "UPDATE", "Install rejected: no cached release check");
                     PosError::Validation("Please check for updates before installing.".into())
                 })?;
             if !updater::is_newer_version(updater::APP_VERSION, &release.version) {
+                log_event(
+                    &db_log,
+                    "INFO",
+                    "UPDATE",
+                    &format!("Install skipped: already running latest v{}", updater::APP_VERSION),
+                );
                 return Err(PosError::Validation("Already running the latest version.".into()));
             }
             let asset = release.asset.clone().ok_or_else(|| {
+                log_event(
+                    &db_log,
+                    "ERROR",
+                    "UPDATE",
+                    &format!(
+                        "Install failed: no matching asset for edition={}, arch={}",
+                        updater::app_edition(),
+                        updater::app_arch()
+                    ),
+                );
                 PosError::Validation(
                     "No matching release binary found for this edition and architecture.".into(),
                 )
             })?;
-            let path = updater::download_release_asset(
+            log_event(
+                &db_log,
+                "INFO",
+                "UPDATE",
+                &format!(
+                    "Starting update install v{} -> v{} (asset={}, expected_bytes={})",
+                    updater::APP_VERSION,
+                    release.version,
+                    asset.name,
+                    asset.size
+                ),
+            );
+            let (path, bytes_len, elapsed_ms) = updater::download_release_asset(
                 &asset,
                 &release.version,
                 &raw_token,
                 svc.db_path(),
             )
-            .map_err(|e| PosError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+            .map_err(|e| {
+                log_event(&db_log, "ERROR", "UPDATE", &format!("Download failed: {}", e));
+                PosError::Io(std::io::Error::new(std::io::ErrorKind::Other, e))
+            })?;
+            log_event(
+                &db_log,
+                "INFO",
+                "UPDATE",
+                &format!(
+                    "Downloaded {} bytes in {} ms (PE check={}, saved={})",
+                    bytes_len,
+                    elapsed_ms,
+                    if asset.is_exe { "OK" } else { "skipped-zip" },
+                    path.to_string_lossy()
+                ),
+            );
             if asset.is_exe && cfg!(target_os = "windows") {
-                updater::spawn_windows_self_update(&path, svc.db_path())
-                    .map_err(|e| PosError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
-                std::thread::spawn(|| {
+                let bat_path = updater::spawn_windows_self_update(&path, svc.db_path())
+                    .map_err(|e| {
+                        log_event(&db_log, "ERROR", "UPDATE", &format!("Failed to spawn updater script: {}", e));
+                        PosError::Io(std::io::Error::new(std::io::ErrorKind::Other, e))
+                    })?;
+                log_event(
+                    &db_log,
+                    "INFO",
+                    "UPDATE",
+                    &format!(
+                        "Spawned updater script {} (pid={}); exiting in 650ms for restart",
+                        bat_path.to_string_lossy(),
+                        std::process::id()
+                    ),
+                );
+                let exit_log = db_log.clone();
+                std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(650));
+                    log_event(&exit_log, "INFO", "SYSTEM", "Exiting old process for update handoff");
                     std::process::exit(0);
                 });
                 Ok(json!({
                     "ok": true,
                     "installing": true,
+                    "boot_id": ctx.boot_id,
+                    "target_version": release.version,
                     "downloaded_path": path.to_string_lossy(),
                     "message": format!("Update v{} downloaded. Restarting Tilvo Smart Bills to install...", release.version),
                 }))
             } else {
+                log_event(
+                    &db_log,
+                    "INFO",
+                    "UPDATE",
+                    &format!("Downloaded update package to {} (manual apply on non-Windows/zip)", path.to_string_lossy()),
+                );
                 Ok(json!({
                     "ok": true,
                     "installing": false,
+                    "target_version": release.version,
                     "downloaded_path": path.to_string_lossy(),
                     "message": format!("Downloaded {} to {}. Automatic restart-replace runs on Windows .exe builds.", asset.name, path.to_string_lossy()),
                 }))
@@ -924,7 +1129,7 @@ fn launch_app_window(url: &str, db_path: &str) {
 #[cfg(not(target_os = "windows"))]
 fn launch_app_window(_url: &str, _db_path: &str) {}
 
-fn log_line(db_path: &str, msg: &str) {
+fn log_event(db_path: &str, level: &str, category: &str, msg: &str) {
     use std::io::Write;
     const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
     let log_path = Path::new(db_path)
@@ -941,11 +1146,16 @@ fn log_line(db_path: &str, msg: &str) {
             let _ = fs::rename(&log_path, &rotated);
         }
     }
+    let iso = updater::now_iso_utc();
+    let ts = iso.replace('T', " ").trim_end_matches('Z').to_string();
+    let lvl = format!("{:<5}", level.to_ascii_uppercase());
+    let cat = format!("{:<8}", category.to_ascii_uppercase());
+    let line = format!("{} UTC | [{}] | [{}] | {}", ts, &lvl[..5], &cat[..8], msg);
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log_path) {
-        let _ = writeln!(f, "{}", msg);
+        let _ = writeln!(f, "{}", line);
     }
     #[cfg(not(target_os = "windows"))]
-    println!("{}", msg);
+    println!("{}", line);
 }
 
 fn app_dir_name() -> &'static str {
@@ -1030,7 +1240,12 @@ fn try_reopen_existing(db_path: &str, no_open: bool) -> bool {
     .is_ok()
     {
         let auth_url = format!("http://127.0.0.1:{}/?k={}", port, key);
-        log_line(db_path, &format!("Already running on port {} - reopening app window", port));
+        log_event(
+            db_path,
+            "INFO",
+            "SYSTEM",
+            &format!("Existing instance active on port {} - reopening app window", port),
+        );
         if !no_open && cfg!(target_os = "windows") {
             launch_app_window(&auth_url, db_path);
         }
@@ -1066,7 +1281,7 @@ fn main() {
     let server = match Server::http(&bind_addr) {
         Ok(s) => s,
         Err(e) => {
-            log_line(&db_path, &format!("ERROR: Failed to bind {}: {}", bind_addr, e));
+            log_event(&db_path, "ERROR", "SYSTEM", &format!("Failed to bind {}: {}", bind_addr, e));
             panic!("Failed to start POS HTTP server: {}", e);
         }
     };
@@ -1087,7 +1302,7 @@ fn main() {
     let svc = match PosService::open(&db_path) {
         Ok(s) => Arc::new(s),
         Err(e) => {
-            log_line(&db_path, &format!("ERROR: Failed to open SQLite DB {}: {}", db_path, e));
+            log_event(&db_path, "ERROR", "SYSTEM", &format!("Failed to open SQLite DB {}: {}", db_path, e));
             panic!("Failed to open POS SQLite database: {}", e);
         }
     };
@@ -1099,21 +1314,38 @@ fn main() {
     }
     let _ = fs::write(&inst_path, format!("{}|{}", port, app_key));
 
-    log_line(&db_path, "====================================================");
-    log_line(&db_path, "  Tilvo Smart Bills - Retail Point of Sale (Background Mode)");
-    log_line(&db_path, &format!("  Loopback: {} (app-lock: {})", base_url, !disable_lock));
-    log_line(&db_path, &format!("  Database: {}", svc.db_path()));
-    log_line(
+    let exe_str = env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    log_event(
         &db_path,
+        "INFO",
+        "SYSTEM",
         &format!(
-            "  Frontend: {}",
+            "Tilvo Smart Bills v{} started (edition={}, arch={}, pid={}, port={}, app_lock={}, refresh_shortcut={})",
+            updater::APP_VERSION,
+            updater::app_edition(),
+            updater::app_arch(),
+            std::process::id(),
+            port,
+            !disable_lock,
+            refresh_shortcut
+        ),
+    );
+    log_event(&db_path, "INFO", "SYSTEM", &format!("Executable: {}", exe_str));
+    log_event(&db_path, "INFO", "SYSTEM", &format!("Database: {}", svc.db_path()));
+    log_event(
+        &db_path,
+        "INFO",
+        "SYSTEM",
+        &format!(
+            "Frontend: {}",
             frontend_dir
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "Embedded (standalone .exe)".to_string())
         ),
     );
-    log_line(&db_path, "====================================================");
 
     let boot_id = pos_core::security::random_hex(12);
     let (init_update_cfg, _) = svc.load_update_config_internal();
@@ -1126,21 +1358,13 @@ fn main() {
 
     if init_update_cfg.auto_check {
         let ctx_bg = Arc::clone(&ctx);
-        let db_log = db_path.clone();
         std::thread::spawn(move || {
             // Delay briefly so initial UI paint is never delayed on slow Win7 hardware
             std::thread::sleep(std::time::Duration::from_millis(1200));
             perform_update_check(&ctx_bg);
-            if let Ok(st) = ctx_bg.update_state.lock() {
-                if let Some(ref rel) = st.release {
-                    if updater::is_newer_version(updater::APP_VERSION, &rel.version) {
-                        log_line(&db_log, &format!("Update available: v{} (current v{})", rel.version, updater::APP_VERSION));
-                    }
-                } else if let Some(ref e) = st.error {
-                    log_line(&db_log, &format!("Update check skipped/offline: {}", e));
-                }
-            }
         });
+    } else {
+        log_event(&db_path, "INFO", "UPDATE", "Automatic startup update check is disabled");
     }
 
     // Daily scheduled encrypted backup thread (checks shortly after startup, then every 15 min)
@@ -1151,9 +1375,9 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_secs(2));
             loop {
                 match svc_bk.run_scheduled_backup_if_due() {
-                    Ok(Some(path)) => log_line(&db_log, &format!("Scheduled daily backup created: {}", path)),
+                    Ok(Some(path)) => log_event(&db_log, "INFO", "BACKUP", &format!("Scheduled daily backup created: {}", path)),
                     Ok(None) => {}
-                    Err(e) => log_line(&db_log, &format!("Scheduled daily backup error: {}", e)),
+                    Err(e) => log_event(&db_log, "ERROR", "BACKUP", &format!("Scheduled daily backup error: {}", e)),
                 }
                 std::thread::sleep(std::time::Duration::from_secs(15 * 60));
             }
@@ -1168,9 +1392,9 @@ fn main() {
                 updater::APP_VERSION,
                 refresh_shortcut,
             ) {
-                Ok(Some(msg)) => log_line(&reg_db, &msg),
-                Ok(None) => {}
-                Err(e) => log_line(&reg_db, &format!("OS app registration skipped: {}", e)),
+                Ok(Some(msg)) => log_event(&reg_db, "INFO", "OS", &msg),
+                Ok(None) => log_event(&reg_db, "INFO", "OS", "OS app registration already up to date"),
+                Err(e) => log_event(&reg_db, "WARN", "OS", &format!("OS app registration skipped: {}", e)),
             }
         });
     }
@@ -1180,6 +1404,7 @@ fn main() {
         let open_db = db_path.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(450));
+            log_event(&open_db, "INFO", "SYSTEM", "Launching desktop app window");
             launch_app_window(&open_url, &open_db);
         });
     }

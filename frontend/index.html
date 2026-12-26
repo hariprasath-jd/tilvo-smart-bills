@@ -186,7 +186,7 @@
           <span class="logout-label-full">Switch User / Sign Out</span>
           <span class="logout-label-short">Exit</span>
         </button>
-        <div id="sidebar-version" class="sidebar-version">v1.0.1</div>
+        <div id="sidebar-version" class="sidebar-version">v1.0.2</div>
       </div>
     </aside>
 
@@ -211,7 +211,7 @@
           <div class="opening-banner-copy">
             <div class="opening-banner-title">
               <span id="ob-title">Welcome to Tilvo Smart Bills</span>
-              <span id="ob-version" class="badge badge-gray">v1.0.1</span>
+              <span id="ob-version" class="badge badge-gray">v1.0.2</span>
               <span id="ob-edition" class="badge badge-green">Retail</span>
               <span id="ob-update-pill" class="badge badge-amber hidden">Update Available</span>
             </div>
@@ -739,26 +739,44 @@
           </div>
         </div>
 
-        <div id="set-logs-wrap" class="card hidden" style="max-width:960px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+        <div id="set-logs-wrap" class="card hidden" style="max-width:1040px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
             <div>
               <h3 style="margin:0 0 2px;">Application Logs (Super Admin)</h3>
               <div id="logs-meta" class="small muted">Loading...</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <input id="logs-filter" class="input" placeholder="Filter logs..." style="width:170px;" />
-              <select id="logs-lines" class="select" style="width:110px;">
+              <select id="logs-level" class="select" style="width:120px;">
+                <option value="all" selected>All Levels</option>
+                <option value="ERROR">Errors</option>
+                <option value="WARN">Warnings</option>
+                <option value="INFO">Info</option>
+              </select>
+              <select id="logs-cat" class="select" style="width:130px;">
+                <option value="all" selected>All Modules</option>
+                <option value="UPDATE">UPDATE</option>
+                <option value="SYSTEM">SYSTEM</option>
+                <option value="BACKUP">BACKUP</option>
+                <option value="OS">OS</option>
+                <option value="AUTH">AUTH</option>
+                <option value="FEEDBACK">FEEDBACK</option>
+                <option value="LOGS">LOGS</option>
+              </select>
+              <input id="logs-filter" class="input" placeholder="Search logs..." style="width:160px;" />
+              <select id="logs-lines" class="select" style="width:105px;">
                 <option value="100">Last 100</option>
                 <option value="300" selected>Last 300</option>
                 <option value="600">Last 600</option>
                 <option value="1000">Last 1000</option>
               </select>
               <button id="btn-logs-refresh" type="button" class="btn btn-sm">Refresh</button>
+              <button id="btn-logs-copy" type="button" class="btn btn-sm">Copy</button>
               <button id="btn-logs-download" type="button" class="btn btn-sm">Download</button>
               <button id="btn-logs-clear" type="button" class="btn btn-danger btn-sm">Clear Log</button>
             </div>
           </div>
-          <pre id="logs-viewer" class="logs-viewer"></pre>
+          <div id="logs-summary" class="logs-summary"></div>
+          <div id="logs-viewer" class="logs-viewer"></div>
         </div>
 
         <div id="set-updates-wrap" class="card hidden" style="max-width:740px;">
@@ -773,7 +791,7 @@
           <div class="upd-info-grid">
             <div class="upd-info-tile">
               <div class="upd-info-label">Installed Version</div>
-              <div id="upd-current-ver" class="upd-info-val mono">v1.0.1</div>
+              <div id="upd-current-ver" class="upd-info-val mono">v1.0.2</div>
             </div>
             <div class="upd-info-tile">
               <div class="upd-info-label">Edition &amp; Build</div>

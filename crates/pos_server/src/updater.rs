@@ -317,7 +317,8 @@ pub fn download_release_asset(
     version: &str,
     token: &str,
     db_path: &str,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, usize, u128), String> {
+    let started = std::time::Instant::now();
     let use_api = !token.trim().is_empty() && !asset.api_url.is_empty();
     let download_url = if use_api {
         &asset.api_url
@@ -378,15 +379,135 @@ pub fn download_release_asset(
     fs::write(&part, bytes).map_err(|e| format!("Failed to write update file: {}", e))?;
     fs::rename(&part, &target).map_err(|e| format!("Failed to finalize update file: {}", e))?;
 
-    Ok(target)
+    Ok((target, bytes.len(), started.elapsed().as_millis()))
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn build_windows_update_script(
+    pid: u32,
+    cur_exe: &Path,
+    new_exe: &Path,
+    db_path: &str,
+) -> String {
+    let data_dir = Path::new(db_path)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let log_path = data_dir.join("tilvosmartbills.log");
+    let inst_path = data_dir.join(".instance");
+    let cur_dir = cur_exe
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    let cur_str = cur_exe.to_string_lossy().replace('"', "");
+    let cur_dir_str = cur_dir.to_string_lossy().replace('"', "");
+    let new_str = new_exe.to_string_lossy().replace('"', "");
+    let bak_str = format!("{}.bak", cur_str);
+    let log_str = log_path.to_string_lossy().replace('"', "");
+    let inst_str = inst_path.to_string_lossy().replace('"', "");
+
+    // Pure ASCII batch script designed for Windows 7 SP1 - Windows 11 cmd.exe.
+    // Logs every step to tilvosmartbills.log, retries locked replacements up to 10 times,
+    // rolls back from .bak on failure, and never deletes the downloaded .exe if replacement fails.
+    format!(
+        "@echo off\r\n\
+         setlocal EnableExtensions\r\n\
+         set \"LOG={log}\"\r\n\
+         set \"CUR={cur}\"\r\n\
+         set \"CURDIR={curdir}\"\r\n\
+         set \"NEW={new}\"\r\n\
+         set \"BAK={bak}\"\r\n\
+         set \"INST={inst}\"\r\n\
+         call :log INFO \"Updater script started (old_pid={pid}, target=%CUR%)\"\r\n\
+         if not exist \"%NEW%\" (\r\n\
+             call :log ERROR \"Downloaded update file missing: %NEW%\"\r\n\
+             goto relaunch\r\n\
+         )\r\n\
+         set /A WAIT_COUNT=0\r\n\
+         :waitloop\r\n\
+         tasklist /FI \"PID eq {pid}\" /NH 2>nul | find \"{pid}\" >nul\r\n\
+         if not errorlevel 1 (\r\n\
+             set /A WAIT_COUNT+=1\r\n\
+             if %WAIT_COUNT% EQU 1 call :log INFO \"Waiting for old process PID {pid} to exit\"\r\n\
+             if %WAIT_COUNT% GEQ 20 (\r\n\
+                 call :log WARN \"Old process PID {pid} still listed after 20 checks; attempting replacement\"\r\n\
+                 goto prepare\r\n\
+             )\r\n\
+             ping 127.0.0.1 -n 2 >nul\r\n\
+             goto waitloop\r\n\
+         )\r\n\
+         call :log INFO \"Old process PID {pid} exited cleanly (checks=%WAIT_COUNT%)\"\r\n\
+         :prepare\r\n\
+         if exist \"%INST%\" (\r\n\
+             del /F /Q \"%INST%\" >nul 2>&1\r\n\
+             call :log INFO \"Cleared stale .instance file\"\r\n\
+         )\r\n\
+         set /A TRY_COUNT=0\r\n\
+         :replaceloop\r\n\
+         set /A TRY_COUNT+=1\r\n\
+         if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n\
+         move /Y \"%CUR%\" \"%BAK%\" >nul 2>&1\r\n\
+         if not errorlevel 1 (\r\n\
+             move /Y \"%NEW%\" \"%CUR%\" >nul 2>&1\r\n\
+             if not errorlevel 1 (\r\n\
+                 call :log INFO \"Replaced executable via atomic move (attempt %TRY_COUNT%)\"\r\n\
+                 goto relaunch\r\n\
+             )\r\n\
+             call :log WARN \"Move of new exe failed after backup (attempt %TRY_COUNT%); trying copy\"\r\n\
+             copy /Y \"%NEW%\" \"%CUR%\" >nul 2>&1\r\n\
+             if not errorlevel 1 (\r\n\
+                 del /F /Q \"%NEW%\" >nul 2>&1\r\n\
+                 call :log INFO \"Replaced executable via copy (attempt %TRY_COUNT%)\"\r\n\
+                 goto relaunch\r\n\
+             )\r\n\
+             move /Y \"%BAK%\" \"%CUR%\" >nul 2>&1\r\n\
+             call :log WARN \"Rolled back old executable after failed replace (attempt %TRY_COUNT%)\"\r\n\
+         ) else (\r\n\
+             copy /Y \"%CUR%\" \"%BAK%\" >nul 2>&1\r\n\
+             copy /Y \"%NEW%\" \"%CUR%\" >nul 2>&1\r\n\
+             if not errorlevel 1 (\r\n\
+                 del /F /Q \"%NEW%\" >nul 2>&1\r\n\
+                 call :log INFO \"Replaced executable via overwrite copy (attempt %TRY_COUNT%)\"\r\n\
+                 goto relaunch\r\n\
+             )\r\n\
+         )\r\n\
+         if %TRY_COUNT% LSS 10 (\r\n\
+             call :log WARN \"Executable locked; retrying in 2s (attempt %TRY_COUNT%/10)\"\r\n\
+             ping 127.0.0.1 -n 3 >nul\r\n\
+             goto replaceloop\r\n\
+         )\r\n\
+         call :log ERROR \"Failed to replace executable after 10 attempts; keeping downloaded file at %NEW%\"\r\n\
+         :relaunch\r\n\
+         if exist \"%CUR%\" (\r\n\
+             call :log INFO \"Relaunching %CUR% --refresh-shortcut\"\r\n\
+             start \"\" /D \"%CURDIR%\" \"%CUR%\" --refresh-shortcut\r\n\
+         ) else (\r\n\
+             call :log ERROR \"Target executable missing at relaunch: %CUR%\"\r\n\
+         )\r\n\
+         call :log INFO \"Updater script finished\"\r\n\
+         (goto) 2>nul & del /F /Q \"%~f0\" >nul 2>&1\r\n\
+         exit /b 0\r\n\
+         :log\r\n\
+         set \"LVL=%~1    \"\r\n\
+         set \"LVL=%LVL:~0,5%\"\r\n\
+         >>\"%LOG%\" echo %date% %time% ^| [%LVL%] ^| [UPDATE ] ^| %~2\r\n\
+         exit /b 0\r\n",
+        log = log_str,
+        cur = cur_str,
+        curdir = cur_dir_str,
+        new = new_str,
+        bak = bak_str,
+        inst = inst_str,
+        pid = pid,
+    )
 }
 
 #[cfg(target_os = "windows")]
-pub fn spawn_windows_self_update(downloaded_exe: &Path, db_path: &str) -> Result<(), String> {
+pub fn spawn_windows_self_update(downloaded_exe: &Path, db_path: &str) -> Result<PathBuf, String> {
     use std::os::windows::process::CommandExt;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    const DETACHED_PROCESS: u32 = 0x00000008;
 
     let current_exe =
         env::current_exe().map_err(|e| format!("Cannot resolve current executable path: {}", e))?;
@@ -395,50 +516,26 @@ pub fn spawn_windows_self_update(downloaded_exe: &Path, db_path: &str) -> Result
     fs::create_dir_all(&dir).map_err(|e| format!("Cannot create updates folder: {}", e))?;
     let bat_path = dir.join("apply-update.bat");
 
-    let cur_str = current_exe.to_string_lossy().replace('"', "");
-    let new_str = downloaded_exe.to_string_lossy().replace('"', "");
-    let bak_str = format!("{}.bak", cur_str);
-
-    // Pure ASCII batch script for Windows 7 SP1 cmd.exe
-    let script = format!(
-        "@echo off\r\n\
-         setlocal\r\n\
-         set COUNT=0\r\n\
-         :waitloop\r\n\
-         tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
-         if not errorlevel 1 (\r\n\
-             set /A COUNT+=1\r\n\
-             if %COUNT% GEQ 30 goto doapply\r\n\
-             ping 127.0.0.1 -n 2 >nul\r\n\
-             goto waitloop\r\n\
-         )\r\n\
-         :doapply\r\n\
-         copy /Y \"{cur}\" \"{bak}\" >nul 2>&1\r\n\
-         copy /Y \"{new}\" \"{cur}\" >nul 2>&1\r\n\
-         if errorlevel 1 (\r\n\
-             ping 127.0.0.1 -n 3 >nul\r\n\
-             copy /Y \"{new}\" \"{cur}\" >nul 2>&1\r\n\
-         )\r\n\
-         del /Q \"{new}\" >nul 2>&1\r\n\
-         start \"\" \"{cur}\" --refresh-shortcut\r\n\
-         del /Q \"%~f0\" >nul 2>&1\r\n",
-        pid = pid,
-        cur = cur_str,
-        bak = bak_str,
-        new = new_str
-    );
-
+    let script = build_windows_update_script(pid, &current_exe, downloaded_exe, db_path);
     fs::write(&bat_path, script).map_err(|e| format!("Failed to write updater script: {}", e))?;
-    Command::new("cmd")
-        .args(["/C", &bat_path.to_string_lossy()])
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+
+    // Windows cmd.exe /C requires double-wrapping quotes when the script path contains spaces.
+    // Use CREATE_NO_WINDOW alone (not DETACHED_PROCESS) with nul stdio for reliable Win7/10/11 execution.
+    let bat_clean = bat_path.to_string_lossy().replace('"', "");
+    let raw = format!("/D /C \"\"{}\"\"", bat_clean);
+    Command::new("cmd.exe")
+        .raw_arg(raw)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("Failed to launch updater script: {}", e))?;
-    Ok(())
+    Ok(bat_path)
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn spawn_windows_self_update(_downloaded_exe: &Path, _db_path: &str) -> Result<(), String> {
+pub fn spawn_windows_self_update(_downloaded_exe: &Path, _db_path: &str) -> Result<PathBuf, String> {
     Err("Automatic in-place restart is supported on Windows builds only.".to_string())
 }
 
@@ -507,5 +604,25 @@ mod tests {
         assert!(!is_safe_release_url("https://evil.example.com/payload.exe"));
         assert!(!is_safe_release_url("http://github.com/a/b"));
         assert!(!is_safe_release_url("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn windows_update_script_includes_logging_retries_and_rollback() {
+        let s = build_windows_update_script(
+            4242,
+            Path::new(r"C:\Users\Shop Owner\Desktop\TilvoSmartBills.exe"),
+            Path::new(r"C:\Users\Shop Owner\AppData\Local\TilvoSmartBills\updates\TilvoSmartBills-1.0.2.exe"),
+            r"C:\Users\Shop Owner\AppData\Local\TilvoSmartBills\retail_pos.db.enc",
+        );
+        assert!(s.is_ascii());
+        assert!(s.contains("old_pid=4242"));
+        assert!(s.contains("tilvosmartbills.log"));
+        assert!(s.contains(".instance"));
+        assert!(s.contains("--refresh-shortcut"));
+        assert!(s.contains("Rolled back old executable"));
+        assert!(s.contains("keeping downloaded file at"));
+        assert!(s.contains("call :log INFO"));
+        assert!(s.contains("call :log WARN"));
+        assert!(s.contains("call :log ERROR"));
     }
 }

@@ -18,6 +18,7 @@ pub fn app_description() -> &'static str {
     }
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn canonical_exe_name() -> &'static str {
     if cfg!(feature = "demo") {
         "TilvoSmartBills-Demo.exe"
