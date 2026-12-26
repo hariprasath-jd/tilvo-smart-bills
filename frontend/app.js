@@ -16,7 +16,7 @@
     user: null,
     settings: null,
     dbPath: '',
-    appVersion: '1.0.2',
+    appVersion: '1.0.3',
     appEdition: 'retail',
     appArch: 'x64',
     bootId: '',
@@ -2958,7 +2958,7 @@
           title: $('fb-title').value,
           description: $('fb-desc').value,
           page_context: state.activeView || 'feedback',
-          app_version: state.appVersion || '1.0.2'
+          app_version: state.appVersion || '1.0.3'
         }).then(function () {
           $('fb-title').value = '';
           $('fb-desc').value = '';

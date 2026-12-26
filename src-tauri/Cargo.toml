@@ -1,6 +1,6 @@
 [package]
 name = "tilvo-smart-bills"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
 rust-version = "1.77"
 description = "Windows 7 SP1 compatible offline-first retail POS built with Rust + Tauri v1"

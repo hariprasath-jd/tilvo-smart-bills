@@ -7,3 +7,9 @@ rustflags = ["-C", "link-arg=-Wl,--subsystem,windows"]
 linker = "i686-w64-mingw32-gcc"
 ar = "i686-w64-mingw32-ar"
 rustflags = ["-C", "link-arg=-Wl,--subsystem,windows"]
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.i686-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
