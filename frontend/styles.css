@@ -539,12 +539,17 @@ table.data-table th.text-right, table.data-table td.text-right { text-align: rig
   transition: border-color 0.12s ease, box-shadow 0.12s ease, transform 0.06s ease;
   min-height: 112px;
 }
-.prod-card:hover {
+.prod-card:hover:not(:disabled) {
   border-color: var(--accent);
   box-shadow: 0 3px 10px rgba(13, 122, 95, 0.10);
 }
-.prod-card:active { transform: scale(0.985); }
+.prod-card:active:not(:disabled) { transform: scale(0.985); }
 .prod-card.out-of-stock { opacity: 0.62; }
+.prod-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+  background: var(--surface-alt);
+}
 .prod-top {
   display: flex;
   justify-content: space-between;
