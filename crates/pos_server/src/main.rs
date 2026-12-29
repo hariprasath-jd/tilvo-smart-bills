@@ -6,7 +6,8 @@ mod updater;
 use pos_core::{
     CheckoutRequest, CloseDayRequest, CloseShiftRequest, CreateErrorReportRequest,
     CreateRefundRequestPayload, CreateStockPurchaseRequest, CreateUserRequest, ErrorReportEntry,
-    HoldBillRequest, InitialSetupRequest, OpenShiftRequest, PartialReturnRequest, PosError,
+    HoldBillRequest, InitialSetupRequest, LinkSupplierProductRequest, OpenShiftRequest,
+    PartialReturnRequest, PosError,
     PosService, QuoteRequest, RecordExpensePaymentRequest, RecordSalePaymentRequest,
     RecordStockPurchasePaymentRequest, RepurchaseSaleRequest, RestoreBackupRequest,
     ReviewRefundRequestPayload, SaveBackupConfigRequest, SaveUpdateConfigRequest,
@@ -970,6 +971,34 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Post, "/api/suppliers/delete") => read_json::<IdReq>(&mut req)
             .and_then(|b| svc.delete_supplier(&token, b.id))
             .map(|_| json!({"ok": true})),
+        (Method::Get, "/api/suppliers/detail") => {
+            let id = query.get("id").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            svc.get_supplier_detail(&token, id)
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Post, "/api/suppliers/products/link") => {
+            read_json::<LinkSupplierProductRequest>(&mut req)
+                .and_then(|b| svc.link_supplier_product(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Post, "/api/suppliers/products/unlink") => {
+            #[derive(Deserialize)]
+            struct UnlinkReq {
+                supplier_id: i64,
+                product_id: i64,
+            }
+            read_json::<UnlinkReq>(&mut req)
+                .and_then(|b| svc.unlink_supplier_product(&token, b.supplier_id, b.product_id))
+                .map(|_| json!({"ok": true}))
+        }
+        (Method::Get, "/api/products/suppliers") => {
+            let pid = query
+                .get("product_id")
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0);
+            svc.list_product_suppliers(&token, pid)
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
         (Method::Get, "/api/stock-purchases") => svc
             .list_stock_purchases(
                 &token,

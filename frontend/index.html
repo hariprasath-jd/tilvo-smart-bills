@@ -135,6 +135,13 @@
           </span>
         </button>
 
+        <button type="button" class="nav-btn admin-only" data-view="suppliers" title="Suppliers">
+          <span class="nav-btn-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+            <span class="nav-label">Suppliers</span>
+          </span>
+        </button>
+
         <button type="button" class="nav-btn admin-only" data-view="reports" title="Reports">
           <span class="nav-btn-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 16v-5M12 16V8M17 16v-3"/></svg>
@@ -526,6 +533,110 @@
               </tr>
             </thead>
             <tbody id="cd-payments-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== SUPPLIERS VIEW (ADMIN ONLY) ==================== -->
+      <section id="view-suppliers" class="view-panel hidden">
+        <div class="page-header">
+          <div>
+            <h2>Suppliers &amp; Receivers</h2>
+            <p>Manage suppliers, linked products (many-to-many), stock-in bills, and pending dues.</p>
+          </div>
+          <div class="toolbar">
+            <input id="sup-page-search" class="input" style="width:230px;" placeholder="Search name, phone, GSTIN..." />
+            <button id="btn-sup-page-add" type="button" class="btn btn-primary"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>Add Supplier</button>
+          </div>
+        </div>
+        <div id="sup-kpis" class="kpi-grid" style="margin-bottom:14px;"></div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Phone</th>
+                <th>GSTIN</th>
+                <th class="text-right">Products</th>
+                <th class="text-right">Bills</th>
+                <th class="text-right">Total Billed</th>
+                <th class="text-right">Balance Due</th>
+                <th class="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="suppliers-page-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== SUPPLIER DETAIL VIEW (ADMIN ONLY) ==================== -->
+      <section id="view-supplier-detail" class="view-panel hidden">
+        <div class="page-header">
+          <div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px;">
+              <button id="btn-sup-detail-back" type="button" class="btn btn-sm"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="13" y1="8" x2="3" y2="8"/><polyline points="7 4 3 8 7 12"/></svg>Back to Suppliers</button>
+              <h2 id="sd-name" style="margin:0;">Supplier</h2>
+            </div>
+            <p id="sd-meta" class="muted">-</p>
+          </div>
+          <div class="toolbar">
+            <button id="btn-sd-link-prod" type="button" class="btn"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>Link Product</button>
+            <button id="btn-sd-edit" type="button" class="btn">Edit</button>
+            <button id="btn-sd-stockin" type="button" class="btn btn-primary"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>New Stock-In</button>
+          </div>
+        </div>
+        <div id="sd-kpis" class="kpi-grid" style="margin-bottom:14px;"></div>
+        <div class="sub-tabs" role="tablist" aria-label="Supplier detail sections">
+          <button type="button" class="sub-tab active" data-sd-tab="products">Supplied Products</button>
+          <button type="button" class="sub-tab" data-sd-tab="bills">Stock-In Bills</button>
+          <button type="button" class="sub-tab" data-sd-tab="payments">Payment History</button>
+        </div>
+        <div id="sd-products-wrap" class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>Product</th>
+                <th>Category</th>
+                <th class="text-right">Current Stock</th>
+                <th class="text-right">Last Cost</th>
+                <th>Supplier SKU</th>
+                <th class="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="sd-products-tbody"></tbody>
+          </table>
+        </div>
+        <div id="sd-bills-wrap" class="table-wrap hidden">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Bill #</th>
+                <th class="text-right">Items</th>
+                <th class="text-right">Total</th>
+                <th class="text-right">Paid</th>
+                <th class="text-right">Balance Due</th>
+                <th>Status</th>
+                <th class="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="sd-bills-tbody"></tbody>
+          </table>
+        </div>
+        <div id="sd-payments-wrap" class="table-wrap hidden">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Bill ID</th>
+                <th>Method</th>
+                <th class="text-right">Amount</th>
+                <th>Notes</th>
+                <th>Recorded By</th>
+              </tr>
+            </thead>
+            <tbody id="sd-payments-tbody"></tbody>
           </table>
         </div>
       </section>

@@ -368,6 +368,31 @@
       if (isTauri()) return tauriInvoke('api_delete_supplier', { token: getToken(), id: id });
       return httpJson('POST', '/api/suppliers/delete', { id: id });
     },
+    getSupplierDetail: function (id) {
+      if (isTauri()) return tauriInvoke('api_get_supplier_detail', { token: getToken(), id: id });
+      return httpJson('GET', '/api/suppliers/detail' + qs({ id: id }));
+    },
+    linkSupplierProduct: function (payload) {
+      if (isTauri()) return tauriInvoke('api_link_supplier_product', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/suppliers/products/link', payload);
+    },
+    unlinkSupplierProduct: function (supplierId, productId) {
+      if (isTauri()) {
+        return tauriInvoke('api_unlink_supplier_product', {
+          token: getToken(),
+          supplierId: supplierId,
+          productId: productId
+        });
+      }
+      return httpJson('POST', '/api/suppliers/products/unlink', {
+        supplier_id: supplierId,
+        product_id: productId
+      });
+    },
+    listProductSuppliers: function (productId) {
+      if (isTauri()) return tauriInvoke('api_list_product_suppliers', { token: getToken(), productId: productId });
+      return httpJson('GET', '/api/products/suppliers' + qs({ product_id: productId }));
+    },
     listStockPurchases: function (opts) {
       opts = opts || {};
       if (isTauri()) {

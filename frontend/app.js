@@ -50,6 +50,9 @@
     invoiceDate: null,
     selectedCustomerId: null,
     cdTab: 'purchases',
+    selectedSupplierId: null,
+    sdTab: 'products',
+    currentSupplierDetail: null,
     logsTab: 'system',
     invTab: 'all',
     salesTab: 'invoices',
@@ -125,6 +128,8 @@
     inventory: 'Inventory',
     customers: 'Customers',
     'customer-detail': 'Customer Account',
+    suppliers: 'Suppliers',
+    'supplier-detail': 'Supplier Account',
     reports: 'Reports',
     expenses: 'Expenses',
     feedback: 'Bug Report & Feedback',
@@ -854,7 +859,7 @@
       state.setTab = 'feedback';
       view = 'settings';
     }
-    if ((view === 'expenses' || view === 'reports') && !isAdmin()) {
+    if ((view === 'expenses' || view === 'reports' || view === 'suppliers' || view === 'supplier-detail') && !isAdmin()) {
       toast('Administrator access required', 'warn');
       view = 'pos';
     }
@@ -862,7 +867,9 @@
     if ($('app-page-title')) $('app-page-title').textContent = VIEW_TITLES[view] || 'Tilvo Smart Bills';
     document.querySelectorAll('.nav-btn').forEach(function (btn) {
       var navView = btn.getAttribute('data-view');
-      var isActive = navView === view || (view === 'customer-detail' && navView === 'customers');
+      var isActive = navView === view ||
+        (view === 'customer-detail' && navView === 'customers') ||
+        (view === 'supplier-detail' && navView === 'suppliers');
       btn.classList.toggle('active', isActive);
       if (isActive) btn.setAttribute('aria-current', 'page');
       else btn.removeAttribute('aria-current');
@@ -888,6 +895,10 @@
       loadCustomersView();
     } else if (view === 'customer-detail') {
       loadCustomerDetailView(state.selectedCustomerId);
+    } else if (view === 'suppliers') {
+      loadSuppliersPage();
+    } else if (view === 'supplier-detail') {
+      loadSupplierDetailView(state.selectedSupplierId);
     } else if (view === 'reports') {
       renderReportSubTabs();
       if (state.repTab === 'day-end') loadDayEndView();
@@ -2809,6 +2820,285 @@
     }).catch(function (err) { toast(err.message, 'err'); });
   }
 
+  function openSupplierFormModal(s, onSaved) {
+    var editing = Boolean(s);
+    openModal(
+      '<div class="modal-head"><h3>' + (editing ? 'Edit Supplier' : 'Add Supplier / Receiver') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
+      '<div class="modal-body">' +
+        '<div class="form-grid">' +
+          '<div class="field span-2"><label for="ms-name">Supplier / Receiver Name *</label><input id="ms-name" class="input" value="' + esc(s ? s.name : '') + '" placeholder="e.g. Metro Wholesale Traders" /></div>' +
+          '<div class="field"><label for="ms-phone">Phone</label><input id="ms-phone" class="input" value="' + esc(s ? s.phone : '') + '" placeholder="Phone number" /></div>' +
+          '<div class="field"><label for="ms-gstin">GSTIN</label><input id="ms-gstin" class="input mono" value="' + esc(s ? s.gstin : '') + '" placeholder="Optional GSTIN" /></div>' +
+          '<div class="field span-2"><label for="ms-addr">Address</label><input id="ms-addr" class="input" value="' + esc(s ? s.address : '') + '" placeholder="City / address" /></div>' +
+          '<div class="field span-2"><label for="ms-notes">Notes</label><input id="ms-notes" class="input" value="' + esc(s ? s.notes : '') + '" placeholder="Payment terms, contact person..." /></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        (editing ? '<button type="button" class="btn" style="margin-right:auto;color:var(--danger);" id="ms-del">Delete</button>' : '') +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-primary" id="ms-save">Save Supplier</button>' +
+      '</div>'
+    );
+    setTimeout(function () { if ($('ms-name')) $('ms-name').focus(); }, 40);
+    $('ms-save').addEventListener('click', function () {
+      var name = ($('ms-name').value || '').trim();
+      if (!name) return toast('Supplier / receiver name is required', 'warn');
+      var btn = $('ms-save');
+      btn.disabled = true;
+      api.upsertSupplier({
+        id: s ? s.id : null,
+        name: name,
+        phone: $('ms-phone').value || '',
+        gstin: $('ms-gstin').value || '',
+        address: $('ms-addr').value || '',
+        notes: $('ms-notes').value || ''
+      }).then(function (saved) {
+        closeModal();
+        toast(editing ? 'Supplier updated' : 'Supplier added', 'ok');
+        if (typeof onSaved === 'function') onSaved(saved);
+        else loadSuppliersPage();
+      }).catch(function (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      });
+    });
+    if (editing) {
+      $('ms-del').addEventListener('click', function () {
+        if (!window.confirm('Delete supplier "' + s.name + '"? Past stock-in bills keep their saved copy.')) return;
+        api.deleteSupplier(s.id).then(function () {
+          closeModal();
+          toast('Supplier deleted');
+          switchView('suppliers');
+        }).catch(function (err) { toast(err.message, 'err'); });
+      });
+    }
+  }
+
+  function loadSuppliersPage() {
+    if (!isAdmin()) return;
+    api.listSuppliers($('sup-page-search') ? $('sup-page-search').value : '').then(function (rows) {
+      var list = rows || [];
+      var totalBilled = 0;
+      var totalDue = 0;
+      var totalLinks = 0;
+      list.forEach(function (s) {
+        totalBilled += s.total_billed_paise || 0;
+        totalDue += s.total_due_paise || 0;
+        totalLinks += s.product_count || 0;
+      });
+      if ($('sup-kpis')) {
+        $('sup-kpis').innerHTML =
+          '<div class="kpi-card"><div class="kpi-label">Suppliers</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Active supplier / receiver profiles</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Linked Products</div><div class="kpi-value">' + totalLinks + '</div><div class="kpi-sub">Product-supplier mappings</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Total Purchased</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">All stock-in bills</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Pending supplier payouts</div></div>';
+      }
+      var tb = $('suppliers-page-tbody');
+      if (!tb) return;
+      if (!list.length) {
+        tb.innerHTML = '<tr><td colspan="8" class="text-center muted" style="padding:26px;">No suppliers found. Click "+ Add Supplier" to create one.</td></tr>';
+        return;
+      }
+      tb.innerHTML = list.map(function (s) {
+        var due = s.total_due_paise || 0;
+        return (
+          '<tr class="clickable-row" data-open-sup="' + s.id + '">' +
+            '<td><a href="#" class="cust-link" data-open-sup="' + s.id + '">' + esc(s.name) + '</a>' + (s.address ? '<div class="small muted">' + esc(s.address) + '</div>' : '') + '</td>' +
+            '<td class="small">' + esc(s.phone || '-') + '</td>' +
+            '<td class="mono small">' + esc(s.gstin || '-') + '</td>' +
+            '<td class="text-right tabular"><span class="badge badge-blue">' + (s.product_count || 0) + '</span></td>' +
+            '<td class="text-right tabular">' + (s.bill_count || 0) + '</td>' +
+            '<td class="text-right tabular"><strong>' + money(s.total_billed_paise) + '</strong></td>' +
+            '<td class="text-right tabular">' + (due > 0 ? '<span class="badge badge-red">' + money(due) + '</span>' : '<span class="badge badge-gray">Rs. 0.00</span>') + '</td>' +
+            '<td class="text-right" style="white-space:nowrap;">' +
+              '<button type="button" class="btn btn-sm btn-primary" data-open-sup="' + s.id + '">View</button> ' +
+              '<button type="button" class="btn btn-sm" data-edit-sup="' + s.id + '">Edit</button>' +
+            '</td>' +
+          '</tr>'
+        );
+      }).join('');
+      tb.querySelectorAll('[data-open-sup]').forEach(function (el) {
+        el.addEventListener('click', function (ev) {
+          if (ev.target && ev.target.hasAttribute('data-edit-sup')) return;
+          ev.preventDefault();
+          state.selectedSupplierId = Number(el.getAttribute('data-open-sup'));
+          state.sdTab = 'products';
+          switchView('supplier-detail');
+        });
+      });
+      tb.querySelectorAll('[data-edit-sup]').forEach(function (b) {
+        b.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          var id = Number(b.getAttribute('data-edit-sup'));
+          var row = list.filter(function (x) { return x.id === id; })[0];
+          if (row) openSupplierFormModal(row, loadSuppliersPage);
+        });
+      });
+    }).catch(function (err) {
+      toast(err.message || 'Failed to load suppliers', 'err');
+    });
+  }
+
+  function renderSupplierDetailTabs() {
+    document.querySelectorAll('[data-sd-tab]').forEach(function (t) {
+      t.classList.toggle('active', t.getAttribute('data-sd-tab') === state.sdTab);
+    });
+    if ($('sd-products-wrap')) $('sd-products-wrap').classList.toggle('hidden', state.sdTab !== 'products');
+    if ($('sd-bills-wrap')) $('sd-bills-wrap').classList.toggle('hidden', state.sdTab !== 'bills');
+    if ($('sd-payments-wrap')) $('sd-payments-wrap').classList.toggle('hidden', state.sdTab !== 'payments');
+  }
+
+  function openLinkSupplierProductModal(supplierId) {
+    api.listProducts({}).then(function (products) {
+      if (!products.length) {
+        toast('Add a product first before linking', 'warn');
+        return;
+      }
+      var opts = products.map(function (p) {
+        return '<option value="' + p.id + '" data-cost="' + (p.cost_paise || 0) + '">' + esc(p.sku) + ' - ' + esc(p.name) + '</option>';
+      }).join('');
+      openModal(
+        '<div class="modal-head"><h3>Link Product to Supplier</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
+        '<div class="modal-body">' +
+          '<div class="form-grid">' +
+            '<div class="field span-2"><label for="lsp-prod">Product *</label><select id="lsp-prod" class="select">' + opts + '</select></div>' +
+            '<div class="field"><label for="lsp-cost">Last Purchase Cost (Rs.)</label><input id="lsp-cost" class="input tabular" type="number" min="0" step="0.01" value="0.00" /></div>' +
+            '<div class="field"><label for="lsp-sku">Supplier SKU / Code (optional)</label><input id="lsp-sku" class="input mono" placeholder="Supplier reference code" /></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="modal-foot"><button type="button" class="btn" data-close-modal>Cancel</button><button type="button" class="btn btn-primary" id="btn-lsp-save">Link Product</button></div>'
+      );
+      function syncCost() {
+        var sel = $('lsp-prod');
+        var opt = sel && sel.options[sel.selectedIndex];
+        var cp = opt ? Number(opt.getAttribute('data-cost') || 0) : 0;
+        if ($('lsp-cost')) $('lsp-cost').value = (cp / 100).toFixed(2);
+      }
+      $('lsp-prod').addEventListener('change', syncCost);
+      syncCost();
+      $('btn-lsp-save').addEventListener('click', function () {
+        var btn = $('btn-lsp-save');
+        btn.disabled = true;
+        api.linkSupplierProduct({
+          supplier_id: supplierId,
+          product_id: Number($('lsp-prod').value),
+          last_cost_paise: parsePaiseExact($('lsp-cost').value || '0'),
+          supplier_sku: $('lsp-sku').value || ''
+        }).then(function () {
+          closeModal();
+          toast('Product linked to supplier', 'ok');
+          loadSupplierDetailView(supplierId);
+        }).catch(function (err) {
+          btn.disabled = false;
+          toast(err.message, 'err');
+        });
+      });
+    }).catch(function (err) { toast(err.message, 'err'); });
+  }
+
+  function loadSupplierDetailView(supplierId) {
+    if (!supplierId) return switchView('suppliers');
+    renderSupplierDetailTabs();
+    api.getSupplierDetail(supplierId).then(function (d) {
+      var s = d.supplier;
+      state.currentSupplierDetail = d;
+      if ($('sd-name')) $('sd-name').textContent = s.name;
+      if ($('sd-meta')) {
+        var meta = [];
+        if (s.phone) meta.push('Phone: ' + s.phone);
+        if (s.gstin) meta.push('GSTIN: ' + s.gstin);
+        if (s.address) meta.push(s.address);
+        $('sd-meta').textContent = meta.length ? meta.join(' | ') : 'No contact details saved';
+      }
+      if ($('sd-kpis')) {
+        $('sd-kpis').innerHTML =
+          '<div class="kpi-card"><div class="kpi-label">Supplied Products</div><div class="kpi-value">' + (d.products || []).length + '</div><div class="kpi-sub">Linked SKUs</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Stock-In Bills</div><div class="kpi-value">' + (d.purchases || []).length + '</div><div class="kpi-sub">Purchase entries</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(s.total_billed_paise) + '</div><div class="kpi-sub">Lifetime purchases</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (s.total_due_paise > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(s.total_due_paise) + '</div><div class="kpi-sub">Pending payouts</div></div>';
+      }
+      var ptb = $('sd-products-tbody');
+      var prods = d.products || [];
+      if (ptb) {
+        ptb.innerHTML = prods.length
+          ? prods.map(function (pr) {
+              return '<tr>' +
+                '<td class="mono"><strong>' + esc(pr.sku) + '</strong></td>' +
+                '<td><strong>' + esc(pr.name) + '</strong></td>' +
+                '<td>' + esc(pr.category || '-') + '</td>' +
+                '<td class="text-right tabular">' + printer.fmtQty(pr.current_stock_qty) + ' ' + esc(pr.unit) + '</td>' +
+                '<td class="text-right tabular">' + money(pr.last_cost_paise) + '</td>' +
+                '<td class="mono small">' + esc(pr.supplier_sku || '-') + '</td>' +
+                '<td class="text-right"><button type="button" class="btn btn-sm" style="color:var(--danger);" data-sd-unlink="' + pr.product_id + '">Unlink</button></td>' +
+              '</tr>';
+            }).join('')
+          : '<tr><td colspan="7" class="text-center muted" style="padding:20px;">No products linked to this supplier yet. Click "Link Product" or create a Stock-In bill.</td></tr>';
+        ptb.querySelectorAll('[data-sd-unlink]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            if (!window.confirm('Unlink this product from ' + s.name + '? Past stock-in bills are preserved.')) return;
+            api.unlinkSupplierProduct(s.id, Number(b.getAttribute('data-sd-unlink'))).then(function () {
+              toast('Product unlinked');
+              loadSupplierDetailView(s.id);
+            }).catch(function (err) { toast(err.message, 'err'); });
+          });
+        });
+      }
+      var btb = $('sd-bills-tbody');
+      var bills = d.purchases || [];
+      if (btb) {
+        btb.innerHTML = bills.length
+          ? bills.map(function (b) {
+              var stBadge = b.status === 'paid' ? '<span class="badge badge-green">Paid</span>'
+                : (b.status === 'partial' ? '<span class="badge badge-amber">Partial</span>' : '<span class="badge badge-red">Unpaid</span>');
+              return '<tr>' +
+                '<td class="small">' + esc(b.purchase_date) + '</td>' +
+                '<td class="mono"><strong>' + esc(b.bill_no) + '</strong></td>' +
+                '<td class="text-right tabular">' + b.item_count + '</td>' +
+                '<td class="text-right tabular"><strong>' + money(b.total_paise) + '</strong></td>' +
+                '<td class="text-right tabular">' + money(b.paid_amount_paise) + '</td>' +
+                '<td class="text-right tabular">' + money(b.balance_due_paise) + '</td>' +
+                '<td>' + stBadge + '</td>' +
+                '<td class="text-right"><button type="button" class="btn btn-sm" data-sd-bill="' + b.id + '">Details</button>' +
+                (b.balance_due_paise > 0 ? ' <button type="button" class="btn btn-sm btn-amber" data-sd-pay="' + b.id + '">Pay Due</button>' : '') +
+                '</td>' +
+              '</tr>';
+            }).join('')
+          : '<tr><td colspan="8" class="text-center muted" style="padding:20px;">No stock-in bills recorded for this supplier yet.</td></tr>';
+        btb.querySelectorAll('[data-sd-bill]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            openStockPurchaseDetailModal(Number(btn.getAttribute('data-sd-bill')));
+          });
+        });
+        btb.querySelectorAll('[data-sd-pay]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var id = Number(btn.getAttribute('data-sd-pay'));
+            var row = bills.filter(function (x) { return x.id === id; })[0];
+            if (row) openStockPurchasePayModal(row);
+          });
+        });
+      }
+      var paytb = $('sd-payments-tbody');
+      var pays = d.payments || [];
+      if (paytb) {
+        paytb.innerHTML = pays.length
+          ? pays.map(function (pay) {
+              return '<tr>' +
+                '<td class="small mono">' + esc(pay.paid_at) + '</td>' +
+                '<td class="mono">#' + pay.purchase_id + '</td>' +
+                '<td><span class="badge badge-blue">' + esc((pay.payment_method || '').toUpperCase()) + '</span></td>' +
+                '<td class="text-right tabular"><strong>' + money(pay.amount_paise) + '</strong></td>' +
+                '<td class="small">' + esc(pay.notes || '-') + '</td>' +
+                '<td class="small">' + esc(pay.created_by || '-') + '</td>' +
+              '</tr>';
+            }).join('')
+          : '<tr><td colspan="6" class="text-center muted" style="padding:20px;">No payments recorded yet.</td></tr>';
+      }
+    }).catch(function (err) {
+      toast(err.message || 'Failed to load supplier details', 'err');
+      switchView('suppliers');
+    });
+  }
+
   function openNewStockPurchaseModal(draft) {
     Promise.all([
       api.listSuppliers(''),
@@ -3298,8 +3588,9 @@
             '</select>' +
           '</div>' +
           '<div class="field"><label>Unit</label><input id="mp-unit" class="input" value="' + esc(p ? p.unit : 'pcs') + '" /></div>' +
-          '<div class="field"><label>Stock Qty</label><input id="mp-stock" class="input tabular" type="number" step="0.01" value="' + (p ? p.stock_qty : 0) + '" /></div>' +
+          '<div class="field"><label>Stock Qty <span class="small muted">(via Stock-In)</span></label><input id="mp-stock" class="input tabular" type="number" step="0.01" value="' + (p ? p.stock_qty : 0) + '" readonly style="background:var(--bg-muted,#f3f4f6);cursor:not-allowed;" /><div class="small muted" style="margin-top:4px;">Stock is updated via <b>New Stock-In</b> mapped to a Supplier.</div></div>' +
           '<div class="field"><label>Low Stock Alert At</label><input id="mp-thresh" class="input tabular" type="number" step="0.01" min="0" value="' + (p ? p.low_stock_threshold : 5) + '" /></div>' +
+          (editing ? '<div class="field span-2"><label>Linked Suppliers</label><div id="mp-suppliers-list" class="small muted" style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-muted,#f9fafb);">Loading suppliers...</div></div>' : '') +
         '</div>' +
       '</div>' +
       '<div class="modal-foot">' +
@@ -3311,6 +3602,25 @@
     if (typeof onDone === 'function') {
       if ($('mp-cancel-x')) $('mp-cancel-x').addEventListener('click', function () { onDone(null); });
       if ($('mp-cancel-btn')) $('mp-cancel-btn').addEventListener('click', function () { onDone(null); });
+    }
+    if (editing && api.listProductSuppliers) {
+      api.listProductSuppliers(p.id).then(function (rows) {
+        var box = $('mp-suppliers-list');
+        if (!box) return;
+        if (!rows || !rows.length) {
+          box.innerHTML = 'No suppliers linked yet. Link this product on the <b>Suppliers</b> page or record a <b>New Stock-In</b> bill.';
+          return;
+        }
+        box.innerHTML = rows.map(function (r) {
+          return '<div style="display:flex;justify-content:space-between;align-items:center;padding:3px 0;border-bottom:1px solid var(--border);">' +
+            '<span><b>' + esc(r.supplier_name || ('Supplier #' + r.supplier_id)) + '</b>' + (r.supplier_sku ? ' <span class="mono muted">(' + esc(r.supplier_sku) + ')</span>' : '') + '</span>' +
+            '<span class="tabular">' + (r.last_cost_paise ? ('Last cost: ' + printer.fmtMoney(r.last_cost_paise)) : '') + '</span>' +
+          '</div>';
+        }).join('');
+      }).catch(function () {
+        var box = $('mp-suppliers-list');
+        if (box) box.textContent = 'Could not load linked suppliers.';
+      });
     }
     if (!editing) {
       var skuManuallyEdited = false;
@@ -3356,7 +3666,7 @@
         price_paise: Math.round(Number($('mp-price').value || 0) * 100),
         cost_paise: Math.round(Number($('mp-cost').value || 0) * 100),
         gst_rate_bps: Number($('mp-gst').value || 0),
-        stock_qty: Number($('mp-stock').value || 0),
+        stock_qty: p ? Number(p.stock_qty || 0) : 0,
         low_stock_threshold: Number($('mp-thresh').value || 5),
         active: true
       }).then(function (saved) {
@@ -5169,18 +5479,21 @@
         state.invoiceDate = null;
         state.selectedCustomerId = null;
         state.currentCustomerDetail = null;
+        state.selectedSupplierId = null;
+        state.sdTab = 'products';
+        state.currentSupplierDetail = null;
         state.lastLogsText = '';
         state.updateStatus = null;
         state.quoteSeq += 1;
         if ($('active-db-path')) $('active-db-path').textContent = '-';
         if ($('print-zone')) $('print-zone').innerHTML = '';
-        ['logs-viewer', 'logs-summary', 'backup-result', 'rep-kpis', 'exp-kpis', 'cust-kpis', 'cd-kpis', 'po-kpis', 'rep-pay-bar', 'rep-pay-legend', 'pos-categories', 'pos-product-grid', 'dayend-preview-body'].forEach(function (id) {
+        ['logs-viewer', 'logs-summary', 'backup-result', 'rep-kpis', 'exp-kpis', 'cust-kpis', 'cd-kpis', 'sup-kpis', 'sd-kpis', 'po-kpis', 'rep-pay-bar', 'rep-pay-legend', 'pos-categories', 'pos-product-grid', 'dayend-preview-body'].forEach(function (id) {
           if ($(id)) $(id).innerHTML = '';
         });
-        ['backups-tbody', 'users-tbody', 'expenses-tbody', 'invoices-tbody', 'refund-requests-tbody', 'feedback-tbody', 'held-bills-list', 'inventory-tbody', 'purchases-tbody', 'movements-tbody', 'customers-tbody', 'cd-sales-tbody', 'cd-payments-tbody', 'categories-tbody', 'rep-slabs-tbody', 'rep-hsn-tbody', 'rep-top-tbody', 'dayend-history-tbody', 'rep-shifts-tbody', 'activity-tbody', 'errors-tbody'].forEach(function (id) {
+        ['backups-tbody', 'users-tbody', 'expenses-tbody', 'invoices-tbody', 'refund-requests-tbody', 'feedback-tbody', 'held-bills-list', 'inventory-tbody', 'purchases-tbody', 'movements-tbody', 'customers-tbody', 'cd-sales-tbody', 'cd-payments-tbody', 'suppliers-page-tbody', 'sd-products-tbody', 'sd-bills-tbody', 'sd-payments-tbody', 'categories-tbody', 'rep-slabs-tbody', 'rep-hsn-tbody', 'rep-top-tbody', 'dayend-history-tbody', 'rep-shifts-tbody', 'activity-tbody', 'errors-tbody'].forEach(function (id) {
           if ($(id)) $(id).innerHTML = '';
         });
-        ['pos-search', 'inv-search', 'prod-search', 'cust-search', 'exp-search', 'fb-title', 'fb-desc', 'logs-filter', 'backup-dir', 'err-issue-token'].forEach(function (id) {
+        ['pos-search', 'inv-search', 'prod-search', 'cust-search', 'sup-page-search', 'exp-search', 'fb-title', 'fb-desc', 'logs-filter', 'backup-dir', 'err-issue-token'].forEach(function (id) {
           if ($(id)) $(id).value = '';
         });
         if ($('cart-customer')) $('cart-customer').innerHTML = '<option value="">Walk-in Customer (Intra-State)</option>';
@@ -5642,6 +5955,57 @@
       t.addEventListener('click', function () {
         state.cdTab = t.getAttribute('data-cd-tab');
         loadCustomerDetailView(state.selectedCustomerId);
+      });
+    });
+
+    // Suppliers & Supplier Detail view controls
+    if ($('sup-page-search')) {
+      $('sup-page-search').addEventListener('input', loadSuppliersPage);
+    }
+    if ($('btn-sup-page-add')) {
+      $('btn-sup-page-add').addEventListener('click', function () {
+        openSupplierFormModal(null, loadSuppliersPage);
+      });
+    }
+    if ($('btn-sup-detail-back')) {
+      $('btn-sup-detail-back').addEventListener('click', function () {
+        switchView('suppliers');
+      });
+    }
+    if ($('btn-sd-link-prod')) {
+      $('btn-sd-link-prod').addEventListener('click', function () {
+        if (state.selectedSupplierId) openLinkSupplierProductModal(state.selectedSupplierId);
+      });
+    }
+    if ($('btn-sd-edit')) {
+      $('btn-sd-edit').addEventListener('click', function () {
+        var s = state.currentSupplierDetail && state.currentSupplierDetail.supplier;
+        if (s) openSupplierFormModal(s, function () { loadSupplierDetailView(s.id); });
+      });
+    }
+    if ($('btn-sd-stockin')) {
+      $('btn-sd-stockin').addEventListener('click', function () {
+        var s = state.currentSupplierDetail && state.currentSupplierDetail.supplier;
+        if (!s) return;
+        openNewStockPurchaseModal({
+          supplier_id: s.id,
+          supplier_name: s.name || '',
+          supplier_phone: s.phone || '',
+          supplier_gstin: s.gstin || '',
+          supplier_address: s.address || '',
+          invoice_no: '',
+          notes: '',
+          payment_mode: 'Cash',
+          paid_rupees: '',
+          save_supplier: false,
+          items: []
+        });
+      });
+    }
+    document.querySelectorAll('[data-sd-tab]').forEach(function (t) {
+      t.addEventListener('click', function () {
+        state.sdTab = t.getAttribute('data-sd-tab');
+        renderSupplierDetailTabs();
       });
     });
 

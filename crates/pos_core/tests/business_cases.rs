@@ -2416,5 +2416,128 @@ fn v5_suppliers_and_bulk_stock_in_purchase_bills() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn v6_many_to_many_supplier_products_and_detail() {
+    use pos_core::models::{
+        CreateStockPurchaseRequest, LinkSupplierProductRequest, StockPurchaseItemInput,
+        UpsertSupplierRequest,
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "tilvo_v6_sup_m2m_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let svc = PosService::open_with_mode(dir.join("pos.db"), true).unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+    let cashier = svc.login("cashier", "cashier123").unwrap();
 
+    let all_prods = svc.list_products(&admin.token, None, None, false, true).unwrap();
+    let p1 = all_prods[0].clone();
+    let p2 = all_prods[1].clone();
 
+    // Create Supplier A manually and link both p1 and p2
+    let sup_a = svc
+        .upsert_supplier(
+            &admin.token,
+            UpsertSupplierRequest {
+                id: None,
+                name: "Alpha Distributors".into(),
+                phone: "9876500001".into(),
+                gstin: String::new(),
+                address: "Chennai".into(),
+                notes: "Primary FMCG".into(),
+            },
+        )
+        .unwrap();
+
+    // Cashier cannot link products or view supplier detail
+    assert!(svc
+        .link_supplier_product(
+            &cashier.token,
+            LinkSupplierProductRequest {
+                supplier_id: sup_a.id,
+                product_id: p1.id,
+                last_cost_paise: 5000,
+                supplier_sku: "ALP-P1".into(),
+            },
+        )
+        .is_err());
+    assert!(svc.get_supplier_detail(&cashier.token, sup_a.id).is_err());
+
+    svc.link_supplier_product(
+        &admin.token,
+        LinkSupplierProductRequest {
+            supplier_id: sup_a.id,
+            product_id: p1.id,
+            last_cost_paise: 5000,
+            supplier_sku: "ALP-P1".into(),
+        },
+    )
+    .unwrap();
+    svc.link_supplier_product(
+        &admin.token,
+        LinkSupplierProductRequest {
+            supplier_id: sup_a.id,
+            product_id: p2.id,
+            last_cost_paise: 7500,
+            supplier_sku: "ALP-P2".into(),
+        },
+    )
+    .unwrap();
+
+    // Stock-in with supplier_id: None and save_supplier: false must STILL auto-create Supplier B & auto-link p1
+    let po_b = svc
+        .create_stock_purchase(
+            &admin.token,
+            CreateStockPurchaseRequest {
+                bill_no: "BETA-101".into(),
+                purchase_date: String::new(),
+                due_date: String::new(),
+                supplier_id: None,
+                supplier_name: "Beta Wholesale".into(),
+                supplier_phone: "9876500002".into(),
+                supplier_gstin: String::new(),
+                supplier_address: "Coimbatore".into(),
+                save_supplier: false,
+                items: vec![StockPurchaseItemInput {
+                    product_id: p1.id,
+                    qty: 5.0,
+                    unit_cost_paise: 4800,
+                    update_product_cost: false,
+                }],
+                initial_paid_paise: Some(10000),
+                payment_method: "cash".into(),
+                notes: "Auto-linked supplier test".into(),
+            },
+        )
+        .unwrap();
+    let sup_b_id = po_b.supplier_id.expect("Stock-in must always anchor to a supplier_id");
+
+    // Verify 1 product -> 2 suppliers (p1 linked to both Alpha and Beta)
+    let p1_sups = svc.list_product_suppliers(&admin.token, p1.id).unwrap();
+    assert_eq!(p1_sups.len(), 2);
+
+    // Verify 1 supplier -> 2 products (Alpha has p1 and p2)
+    let alpha_detail = svc.get_supplier_detail(&admin.token, sup_a.id).unwrap();
+    assert_eq!(alpha_detail.products.len(), 2);
+    assert_eq!(alpha_detail.supplier.product_count, 2);
+
+    // Verify Beta detail has auto-linked product, 1 purchase bill, and 1 payment
+    let beta_detail = svc.get_supplier_detail(&admin.token, sup_b_id).unwrap();
+    assert_eq!(beta_detail.products.len(), 1);
+    assert_eq!(beta_detail.products[0].product_id, p1.id);
+    assert_eq!(beta_detail.products[0].last_cost_paise, 4800);
+    assert_eq!(beta_detail.purchases.len(), 1);
+    assert_eq!(beta_detail.payments.len(), 1);
+
+    // Unlink p2 from Alpha and verify
+    svc.unlink_supplier_product(&admin.token, sup_a.id, p2.id)
+        .unwrap();
+    let alpha_after = svc.get_supplier_detail(&admin.token, sup_a.id).unwrap();
+    assert_eq!(alpha_after.products.len(), 1);
+    assert_eq!(alpha_after.supplier.product_count, 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

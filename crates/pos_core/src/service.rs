@@ -7908,7 +7908,8 @@ impl PosService {
             "SELECT s.id, s.name, s.phone, s.gstin, s.address, s.notes, s.created_at,
                     COALESCE(SUM(p.total_paise), 0),
                     COALESCE(SUM(p.balance_due_paise), 0),
-                    COUNT(p.id)
+                    COUNT(p.id),
+                    (SELECT COUNT(*) FROM supplier_products sp WHERE sp.supplier_id = s.id)
              FROM suppliers s
              LEFT JOIN stock_purchases p ON p.supplier_id = s.id
              GROUP BY s.id
@@ -7926,6 +7927,7 @@ impl PosService {
                 total_billed_paise: r.get(7)?,
                 total_due_paise: r.get(8)?,
                 bill_count: r.get(9)?,
+                product_count: r.get(10)?,
             })
         })?;
         let mut out = Vec::new();
@@ -7989,7 +7991,8 @@ impl PosService {
             "SELECT s.id, s.name, s.phone, s.gstin, s.address, s.notes, s.created_at,
                     COALESCE(SUM(p.total_paise), 0),
                     COALESCE(SUM(p.balance_due_paise), 0),
-                    COUNT(p.id)
+                    COUNT(p.id),
+                    (SELECT COUNT(*) FROM supplier_products sp WHERE sp.supplier_id = s.id)
              FROM suppliers s
              LEFT JOIN stock_purchases p ON p.supplier_id = s.id
              WHERE s.id = ?1
@@ -8007,6 +8010,7 @@ impl PosService {
                     total_billed_paise: r.get(7)?,
                     total_due_paise: r.get(8)?,
                     bill_count: r.get(9)?,
+                    product_count: r.get(10)?,
                 })
             },
         )?;
@@ -8333,15 +8337,24 @@ impl PosService {
 
         let supplier_id = if let Some(sid) = req.supplier_id {
             Some(sid)
-        } else if req.save_supplier {
-            tx.execute(
-                "INSERT INTO suppliers (name, phone, gstin, address, notes, created_at)
-                 VALUES (?1, ?2, ?3, ?4, '', ?5)",
-                params![sup_name, sup_phone, sup_gstin, sup_addr, now],
-            )?;
-            Some(tx.last_insert_rowid())
         } else {
-            None
+            let existing_id: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM suppliers WHERE LOWER(name) = LOWER(?1) LIMIT 1",
+                    params![sup_name],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(eid) = existing_id {
+                Some(eid)
+            } else {
+                tx.execute(
+                    "INSERT INTO suppliers (name, phone, gstin, address, notes, created_at)
+                     VALUES (?1, ?2, ?3, ?4, '', ?5)",
+                    params![sup_name, sup_phone, sup_gstin, sup_addr, now],
+                )?;
+                Some(tx.last_insert_rowid())
+            }
         };
 
         let bill_no = if req.bill_no.trim().is_empty() {
@@ -8395,6 +8408,16 @@ impl PosService {
                     if ln.update_product_cost { 1 } else { 0 }
                 ],
             )?;
+            if let Some(sid) = supplier_id {
+                tx.execute(
+                    "INSERT INTO supplier_products (supplier_id, product_id, last_cost_paise, supplier_sku, updated_at)
+                     VALUES (?1, ?2, ?3, '', ?4)
+                     ON CONFLICT(supplier_id, product_id) DO UPDATE SET
+                       last_cost_paise = excluded.last_cost_paise,
+                       updated_at = excluded.updated_at",
+                    params![sid, ln.product_id, ln.unit_cost_paise, now],
+                )?;
+            }
             if ln.update_product_cost {
                 tx.execute(
                     "UPDATE products SET stock_qty = ROUND(stock_qty + ?1, 3), cost_paise = ?2, updated_at = ?3 WHERE id = ?4",
@@ -8534,6 +8557,260 @@ impl PosService {
                 paid_at: r.get(4)?,
                 notes: r.get(5)?,
                 created_by: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_supplier_detail(
+        &self,
+        token: &str,
+        id: i64,
+    ) -> PosResult<SupplierDetailRecord> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let supplier = conn
+            .query_row(
+                "SELECT s.id, s.name, s.phone, s.gstin, s.address, s.notes, s.created_at,
+                        COALESCE(SUM(p.total_paise), 0),
+                        COALESCE(SUM(p.balance_due_paise), 0),
+                        COUNT(p.id),
+                        (SELECT COUNT(*) FROM supplier_products sp WHERE sp.supplier_id = s.id)
+                 FROM suppliers s
+                 LEFT JOIN stock_purchases p ON p.supplier_id = s.id
+                 WHERE s.id = ?1
+                 GROUP BY s.id",
+                params![id],
+                |r| {
+                    Ok(SupplierRecord {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        phone: r.get(2)?,
+                        gstin: r.get(3)?,
+                        address: r.get(4)?,
+                        notes: r.get(5)?,
+                        created_at: r.get(6)?,
+                        total_billed_paise: r.get(7)?,
+                        total_due_paise: r.get(8)?,
+                        bill_count: r.get(9)?,
+                        product_count: r.get(10)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Supplier not found".into()))?;
+
+        let mut pstmt = conn.prepare(
+            "SELECT sp.supplier_id, s.name, sp.product_id, pr.sku, pr.name, pr.category, pr.unit,
+                    pr.stock_qty, sp.last_cost_paise, sp.supplier_sku, sp.updated_at
+             FROM supplier_products sp
+             JOIN suppliers s ON s.id = sp.supplier_id
+             JOIN products pr ON pr.id = sp.product_id
+             WHERE sp.supplier_id = ?1
+             ORDER BY LOWER(pr.name) ASC",
+        )?;
+        let products = pstmt
+            .query_map(params![id], |r| {
+                Ok(SupplierProductRecord {
+                    supplier_id: r.get(0)?,
+                    supplier_name: r.get(1)?,
+                    product_id: r.get(2)?,
+                    sku: r.get(3)?,
+                    name: r.get(4)?,
+                    category: r.get(5)?,
+                    unit: r.get(6)?,
+                    current_stock_qty: r.get(7)?,
+                    last_cost_paise: r.get(8)?,
+                    supplier_sku: r.get(9)?,
+                    updated_at: r.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut bstmt = conn.prepare(
+            "SELECT p.id, p.bill_no, p.purchase_date, p.due_date, p.supplier_id, p.supplier_name,
+                    p.supplier_phone, p.supplier_gstin, p.supplier_address, p.total_paise,
+                    p.paid_amount_paise, p.balance_due_paise, p.status, p.payment_method,
+                    p.notes, p.created_by, p.created_at,
+                    (SELECT COUNT(*) FROM stock_purchase_items i WHERE i.purchase_id = p.id)
+             FROM stock_purchases p
+             WHERE p.supplier_id = ?1
+             ORDER BY p.purchase_date DESC, p.id DESC LIMIT 200",
+        )?;
+        let purchases = bstmt
+            .query_map(params![id], |r| {
+                Ok(StockPurchaseRecord {
+                    id: r.get(0)?,
+                    bill_no: r.get(1)?,
+                    purchase_date: r.get(2)?,
+                    due_date: r.get(3)?,
+                    supplier_id: r.get(4)?,
+                    supplier_name: r.get(5)?,
+                    supplier_phone: r.get(6)?,
+                    supplier_gstin: r.get(7)?,
+                    supplier_address: r.get(8)?,
+                    total_paise: r.get(9)?,
+                    paid_amount_paise: r.get(10)?,
+                    balance_due_paise: r.get(11)?,
+                    status: r.get(12)?,
+                    payment_method: r.get(13)?,
+                    notes: r.get(14)?,
+                    created_by: r.get(15)?,
+                    created_at: r.get(16)?,
+                    item_count: r.get(17)?,
+                    items: Vec::new(),
+                    payments: Vec::new(),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut paystmt = conn.prepare(
+            "SELECT pp.id, pp.purchase_id, pp.amount_paise, pp.payment_method, pp.paid_at, pp.notes, pp.created_by
+             FROM stock_purchase_payments pp
+             JOIN stock_purchases p ON p.id = pp.purchase_id
+             WHERE p.supplier_id = ?1
+             ORDER BY pp.paid_at DESC, pp.id DESC LIMIT 200",
+        )?;
+        let payments = paystmt
+            .query_map(params![id], |r| {
+                Ok(StockPurchasePaymentRecord {
+                    id: r.get(0)?,
+                    purchase_id: r.get(1)?,
+                    amount_paise: r.get(2)?,
+                    payment_method: r.get(3)?,
+                    paid_at: r.get(4)?,
+                    notes: r.get(5)?,
+                    created_by: r.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(SupplierDetailRecord {
+            supplier,
+            products,
+            purchases,
+            payments,
+        })
+    }
+
+    pub fn link_supplier_product(
+        &self,
+        token: &str,
+        req: LinkSupplierProductRequest,
+    ) -> PosResult<SupplierProductRecord> {
+        let mut conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        if req.last_cost_paise < 0 {
+            return Err(PosError::Validation("Cost price cannot be negative".into()));
+        }
+        let now = Self::now_str();
+        let tx = conn.unchecked_transaction()?;
+        let sname: String = tx
+            .query_row("SELECT name FROM suppliers WHERE id = ?1", params![req.supplier_id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Supplier not found".into()))?;
+        let (sku, pname, cat, unit, stock_qty, default_cost): (String, String, String, String, f64, i64) = tx
+            .query_row(
+                "SELECT sku, name, category, unit, stock_qty, cost_paise FROM products WHERE id = ?1",
+                params![req.product_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Product not found".into()))?;
+        let cost = if req.last_cost_paise > 0 { req.last_cost_paise } else { default_cost };
+        tx.execute(
+            "INSERT INTO supplier_products (supplier_id, product_id, last_cost_paise, supplier_sku, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(supplier_id, product_id) DO UPDATE SET
+               last_cost_paise = excluded.last_cost_paise,
+               supplier_sku = excluded.supplier_sku,
+               updated_at = excluded.updated_at",
+            params![req.supplier_id, req.product_id, cost, req.supplier_sku.trim(), now],
+        )?;
+        Self::log_activity(
+            &tx,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            "SUPPLIER_LINK_PRODUCT",
+            "supplier",
+            &req.supplier_id.to_string(),
+            &format!("Linked {} to supplier {}", sku, sname),
+        );
+        tx.commit()?;
+        self.persist_or_reload(&mut conn)?;
+        Ok(SupplierProductRecord {
+            supplier_id: req.supplier_id,
+            supplier_name: sname,
+            product_id: req.product_id,
+            sku,
+            name: pname,
+            category: cat,
+            unit,
+            current_stock_qty: stock_qty,
+            last_cost_paise: cost,
+            supplier_sku: req.supplier_sku.trim().to_string(),
+            updated_at: now,
+        })
+    }
+
+    pub fn unlink_supplier_product(
+        &self,
+        token: &str,
+        supplier_id: i64,
+        product_id: i64,
+    ) -> PosResult<()> {
+        let mut conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM supplier_products WHERE supplier_id = ?1 AND product_id = ?2",
+            params![supplier_id, product_id],
+        )?;
+        Self::log_activity(
+            &tx,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            "SUPPLIER_UNLINK_PRODUCT",
+            "supplier",
+            &supplier_id.to_string(),
+            &format!("Unlinked product #{} from supplier #{}", product_id, supplier_id),
+        );
+        tx.commit()?;
+        self.persist_or_reload(&mut conn)?;
+        Ok(())
+    }
+
+    pub fn list_product_suppliers(
+        &self,
+        token: &str,
+        product_id: i64,
+    ) -> PosResult<Vec<SupplierProductRecord>> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let mut stmt = conn.prepare(
+            "SELECT sp.supplier_id, s.name, sp.product_id, pr.sku, pr.name, pr.category, pr.unit,
+                    pr.stock_qty, sp.last_cost_paise, sp.supplier_sku, sp.updated_at
+             FROM supplier_products sp
+             JOIN suppliers s ON s.id = sp.supplier_id
+             JOIN products pr ON pr.id = sp.product_id
+             WHERE sp.product_id = ?1
+             ORDER BY LOWER(s.name) ASC",
+        )?;
+        let rows = stmt.query_map(params![product_id], |r| {
+            Ok(SupplierProductRecord {
+                supplier_id: r.get(0)?,
+                supplier_name: r.get(1)?,
+                product_id: r.get(2)?,
+                sku: r.get(3)?,
+                name: r.get(4)?,
+                category: r.get(5)?,
+                unit: r.get(6)?,
+                current_stock_qty: r.get(7)?,
+                last_cost_paise: r.get(8)?,
+                supplier_sku: r.get(9)?,
+                updated_at: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)

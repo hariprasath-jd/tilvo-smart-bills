@@ -1325,6 +1325,8 @@ pub struct SupplierRecord {
     pub total_billed_paise: i64,
     pub total_due_paise: i64,
     pub bill_count: i64,
+    #[serde(default)]
+    pub product_count: i64,
     pub created_at: String,
 }
 
@@ -1443,4 +1445,38 @@ pub struct StockPurchaseRecord {
     #[serde(default)]
     pub payments: Vec<StockPurchasePaymentRecord>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupplierProductRecord {
+    pub supplier_id: i64,
+    pub supplier_name: String,
+    pub product_id: i64,
+    pub sku: String,
+    pub name: String,
+    pub category: String,
+    pub unit: String,
+    pub current_stock_qty: f64,
+    pub last_cost_paise: i64,
+    pub supplier_sku: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkSupplierProductRequest {
+    pub supplier_id: i64,
+    pub product_id: i64,
+    #[serde(default)]
+    pub last_cost_paise: i64,
+    #[serde(default)]
+    pub supplier_sku: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupplierDetailRecord {
+    pub supplier: SupplierRecord,
+    pub products: Vec<SupplierProductRecord>,
+    pub purchases: Vec<StockPurchaseRecord>,
+    pub payments: Vec<StockPurchasePaymentRecord>,
+}
+
 

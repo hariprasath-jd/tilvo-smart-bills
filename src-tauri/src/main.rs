@@ -507,6 +507,43 @@ fn api_delete_supplier(state: State<'_, AppState>, token: String, id: i64) -> Re
 }
 
 #[tauri::command]
+fn api_get_supplier_detail(
+    state: State<'_, AppState>,
+    token: String,
+    id: i64,
+) -> Result<SupplierDetailRecord, String> {
+    state.svc.get_supplier_detail(&token, id).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_link_supplier_product(
+    state: State<'_, AppState>,
+    token: String,
+    payload: LinkSupplierProductRequest,
+) -> Result<SupplierProductRecord, String> {
+    state.svc.link_supplier_product(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_unlink_supplier_product(
+    state: State<'_, AppState>,
+    token: String,
+    supplier_id: i64,
+    product_id: i64,
+) -> Result<(), String> {
+    state.svc.unlink_supplier_product(&token, supplier_id, product_id).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_list_product_suppliers(
+    state: State<'_, AppState>,
+    token: String,
+    product_id: i64,
+) -> Result<Vec<SupplierProductRecord>, String> {
+    state.svc.list_product_suppliers(&token, product_id).map_err(map_err)
+}
+
+#[tauri::command]
 fn api_list_stock_purchases(
     state: State<'_, AppState>,
     token: String,
@@ -649,6 +686,10 @@ fn main() {
             api_list_suppliers,
             api_upsert_supplier,
             api_delete_supplier,
+            api_get_supplier_detail,
+            api_link_supplier_product,
+            api_unlink_supplier_product,
+            api_list_product_suppliers,
             api_list_stock_purchases,
             api_get_stock_purchase,
             api_create_stock_purchase,

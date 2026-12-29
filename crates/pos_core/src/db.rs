@@ -481,6 +481,19 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
 
         CREATE INDEX IF NOT EXISTS idx_stock_purchase_payments_p ON stock_purchase_payments(purchase_id);
 
+        CREATE TABLE IF NOT EXISTS supplier_products (
+            supplier_id INTEGER NOT NULL,
+            product_id INTEGER NOT NULL,
+            last_cost_paise INTEGER NOT NULL DEFAULT 0 CHECK (last_cost_paise >= 0),
+            supplier_sku TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (supplier_id, product_id),
+            FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE CASCADE,
+            FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_supplier_products_prod ON supplier_products(product_id);
+
         CREATE TABLE IF NOT EXISTS refund_requests (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             sale_id INTEGER NOT NULL,
@@ -806,7 +819,7 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
     Ok(())
 }
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 fn ensure_build_su_admin(conn: &Connection, now: &str) -> PosResult<()> {
     let su_hash = option_env!("TILVO_BUILD_SU_HASH");
