@@ -2696,7 +2696,7 @@
       var tb = $('purchases-tbody');
       if (!tb) return;
       if (!list.length) {
-        tb.innerHTML = '<tr><td colspan="9" class="text-center muted" style="padding:26px;">No stock-in purchase bills yet. Click "+ New Stock-In Bill (Bulk)" to add stock from a supplier.</td></tr>';
+        tb.innerHTML = '<tr><td colspan="9" class="text-center muted" style="padding:26px;">No stock-in purchase bills yet. Click "+ New Stock-In" to add stock from a supplier.</td></tr>';
         return;
       }
       tb.innerHTML = list.map(function (p) {
@@ -2819,7 +2819,9 @@
       var suppliers = results[0] || [];
       var products = results[1] || [];
       if (!products.length) {
-        return toast('Add products in Inventory first before creating a stock-in bill', 'warn');
+        toast('Add your first product SKU to begin stocking in', 'warn');
+        openProductModal(null);
+        return;
       }
       var supOpts = '<option value="">-- New / Enter manually --</option>' +
         suppliers.map(function (s) {
@@ -2850,9 +2852,12 @@
             '<div class="field"><label for="po-date">Bill Date *</label><input id="po-date" class="input" type="date" value="' + todayIso() + '" /></div>' +
             '<div class="field"><label for="po-bill-no">Supplier Bill / Invoice #</label><input id="po-bill-no" class="input mono" placeholder="Auto if blank" /></div>' +
           '</div>' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">' +
             '<strong class="small">Products to Stock In (Bulk)</strong>' +
-            '<button type="button" class="btn btn-sm" id="btn-po-add-row">+ Add Product Row</button>' +
+            '<div style="display:flex;gap:6px;">' +
+              '<button type="button" class="btn btn-sm" id="btn-po-new-sku">+ New SKU</button>' +
+              '<button type="button" class="btn btn-sm" id="btn-po-add-row">+ Add Product Row</button>' +
+            '</div>' +
           '</div>' +
           '<div class="table-wrap" style="margin-bottom:12px;">' +
             '<table class="data-table"><thead><tr><th style="min-width:300px;">Product</th><th class="text-right" style="width:95px;">Qty</th><th class="text-right" style="width:120px;">Unit Cost (Rs.)</th><th class="text-center" style="width:95px;">Update Cost</th><th class="text-right" style="width:110px;">Line Total</th><th style="width:42px;"></th></tr></thead>' +
@@ -2916,6 +2921,11 @@
       }
 
       addPoRow(0);
+      if ($('btn-po-new-sku')) {
+        $('btn-po-new-sku').addEventListener('click', function () {
+          openProductModal(null);
+        });
+      }
       $('btn-po-add-row').addEventListener('click', function () {
         var idx = tbody.querySelectorAll('tr').length % products.length;
         addPoRow(idx);
@@ -3142,7 +3152,6 @@
             '<td>' + st + '</td>' +
             (isAdmin()
               ? '<td class="text-right">' +
-                  '<button type="button" class="btn btn-sm" data-adj-prod="' + p.id + '">Stock</button> ' +
                   '<button type="button" class="btn btn-sm" data-edit-prod="' + p.id + '">Edit</button>' +
                 '</td>'
               : '') +
@@ -3157,16 +3166,32 @@
           if (p) openProductModal(p);
         });
       });
-      tb.querySelectorAll('[data-adj-prod]').forEach(function (b) {
-        b.addEventListener('click', function () {
-          var id = Number(b.getAttribute('data-adj-prod'));
-          var p = rows.filter(function (x) { return x.id === id; })[0];
-          if (p) openStockAdjustModal(p);
-        });
-      });
     }).catch(function (err) {
       toast(err.message || 'Failed to load inventory', 'err');
     });
+  }
+
+  function suggestSkuFromName(name) {
+    var cleaned = String(name || '').toUpperCase().replace(/[^A-Z0-9\s]+/g, ' ').trim();
+    if (!cleaned) return '';
+    var words = cleaned.split(/\s+/).filter(Boolean);
+    var prefix;
+    if (words.length >= 2) {
+      prefix = words[0].slice(0, 3) + '-' + words[1].slice(0, 3);
+    } else {
+      prefix = words[0].slice(0, 4);
+    }
+    var existing = {};
+    (state.allProducts || []).forEach(function (prod) {
+      if (prod && prod.sku) existing[String(prod.sku).toUpperCase()] = true;
+    });
+    for (var n = 1; n <= 999; n += 1) {
+      var seq = String(n);
+      while (seq.length < 3) seq = '0' + seq;
+      var candidate = prefix + '-' + seq;
+      if (!existing[candidate]) return candidate;
+    }
+    return prefix + '-' + String(Date.now()).slice(-4);
   }
 
   function openProductModal(p) {
@@ -3180,9 +3205,14 @@
       '<div class="modal-head"><h3>' + (editing ? 'Edit Product' : 'Add Product') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
       '<div class="modal-body">' +
         '<div class="form-grid">' +
-          '<div class="field"><label>SKU *</label><input id="mp-sku" class="input" value="' + esc(p ? p.sku : '') + '" /></div>' +
+          '<div class="field span-2"><label for="mp-name">Product Name *</label><input id="mp-name" class="input" value="' + esc(p ? p.name : '') + '" placeholder="e.g. Amul Butter 500g" /></div>' +
+          '<div class="field"><label for="mp-sku">SKU *' + (!editing ? ' <span class="small muted">(auto-suggested)</span>' : '') + '</label>' +
+            '<div style="display:flex;gap:6px;">' +
+              '<input id="mp-sku" class="input mono" value="' + esc(p ? p.sku : '') + '" placeholder="e.g. AMU-BUT-001" style="flex:1;" />' +
+              (!editing ? '<button type="button" class="btn btn-sm" id="btn-mp-suggest-sku" title="Suggest SKU from product name">Suggest</button>' : '') +
+            '</div>' +
+          '</div>' +
           '<div class="field"><label>Barcode</label><input id="mp-bc" class="input" value="' + esc(p ? p.barcode : '') + '" /></div>' +
-          '<div class="field span-2"><label>Product Name *</label><input id="mp-name" class="input" value="' + esc(p ? p.name : '') + '" /></div>' +
           '<div class="field"><label for="mp-cat-select">Category</label>' +
             '<select id="mp-cat-select" class="select">' +
               catOpts.map(function (c) {
@@ -3213,6 +3243,26 @@
         '<button type="button" class="btn btn-primary" id="mp-save">Save Product</button>' +
       '</div>'
     );
+    if (!editing) {
+      var skuManuallyEdited = false;
+      $('mp-sku').addEventListener('input', function () {
+        skuManuallyEdited = ($('mp-sku').value || '').trim().length > 0;
+      });
+      $('mp-name').addEventListener('input', function () {
+        if (!skuManuallyEdited) {
+          $('mp-sku').value = suggestSkuFromName($('mp-name').value);
+        }
+      });
+      if ($('btn-mp-suggest-sku')) {
+        $('btn-mp-suggest-sku').addEventListener('click', function () {
+          var sug = suggestSkuFromName($('mp-name').value);
+          if (!sug) return toast('Enter a product name first to suggest a SKU', 'warn');
+          $('mp-sku').value = sug;
+          skuManuallyEdited = false;
+        });
+      }
+      setTimeout(function () { if ($('mp-name')) $('mp-name').focus(); }, 40);
+    }
     $('mp-cat-select').addEventListener('change', function () {
       var isNew = $('mp-cat-select').value === '__new__';
       $('mp-cat-new').classList.toggle('hidden', !isNew);
@@ -5337,7 +5387,7 @@
     });
     $('prod-search').addEventListener('input', loadInventory);
     $('prod-cat-filter').addEventListener('change', loadInventory);
-    $('btn-prod-add').addEventListener('click', function () { openProductModal(null); });
+    $('btn-prod-add').addEventListener('click', openNewStockPurchaseModal);
     $('btn-prod-import').addEventListener('click', openCsvImportModal);
     $('btn-prod-export').addEventListener('click', function () {
       api.exportProductsCsv().then(function (csv) {
@@ -5348,7 +5398,6 @@
     if ($('btn-po-filter')) $('btn-po-filter').addEventListener('click', loadStockPurchasesView);
     if ($('po-search')) $('po-search').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadStockPurchasesView(); });
     if ($('btn-po-suppliers')) $('btn-po-suppliers').addEventListener('click', openSuppliersModal);
-    if ($('btn-po-new')) $('btn-po-new').addEventListener('click', openNewStockPurchaseModal);
 
     // Customers
     $('cust-search').addEventListener('input', loadCustomersView);
