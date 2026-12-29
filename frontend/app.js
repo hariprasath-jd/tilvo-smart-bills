@@ -3614,7 +3614,7 @@
         box.innerHTML = rows.map(function (r) {
           return '<div style="display:flex;justify-content:space-between;align-items:center;padding:3px 0;border-bottom:1px solid var(--border);">' +
             '<span><b>' + esc(r.supplier_name || ('Supplier #' + r.supplier_id)) + '</b>' + (r.supplier_sku ? ' <span class="mono muted">(' + esc(r.supplier_sku) + ')</span>' : '') + '</span>' +
-            '<span class="tabular">' + (r.last_cost_paise ? ('Last cost: ' + printer.fmtMoney(r.last_cost_paise)) : '') + '</span>' +
+            '<span class="tabular">' + (r.last_cost_paise ? ('Last cost: ' + money(r.last_cost_paise)) : '') + '</span>' +
           '</div>';
         }).join('');
       }).catch(function () {
