@@ -999,6 +999,26 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             svc.list_product_suppliers(&token, pid)
                 .and_then(|r| Ok(serde_json::to_value(r)?))
         }
+        (Method::Post, "/api/stock-purchases/void") => {
+            read_json::<pos_core::models::VoidStockPurchaseRequest>(&mut req)
+                .and_then(|b| svc.void_stock_purchase(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Post, "/api/stock-purchases/payments/void") => {
+            read_json::<pos_core::models::VoidPaymentRequest>(&mut req)
+                .and_then(|b| svc.void_stock_purchase_payment(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Post, "/api/expenses/payments/void") => {
+            read_json::<pos_core::models::VoidPaymentRequest>(&mut req)
+                .and_then(|b| svc.void_expense_payment(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Post, "/api/sales/payments/void") => {
+            read_json::<pos_core::models::VoidPaymentRequest>(&mut req)
+                .and_then(|b| svc.void_sale_payment(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
         (Method::Get, "/api/stock-purchases") => svc
             .list_stock_purchases(
                 &token,

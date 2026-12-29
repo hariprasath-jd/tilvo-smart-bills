@@ -439,12 +439,15 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
             total_paise INTEGER NOT NULL CHECK (total_paise > 0),
             paid_amount_paise INTEGER NOT NULL DEFAULT 0 CHECK (paid_amount_paise >= 0),
             balance_due_paise INTEGER NOT NULL DEFAULT 0 CHECK (balance_due_paise >= 0),
-            status TEXT NOT NULL DEFAULT 'paid' CHECK (status IN ('paid', 'partial', 'unpaid')),
+            status TEXT NOT NULL DEFAULT 'paid' CHECK (status IN ('paid', 'partial', 'unpaid', 'voided')),
             payment_method TEXT NOT NULL DEFAULT 'cash',
             notes TEXT NOT NULL DEFAULT '',
             created_by TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
-            FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL
+            voided_at TEXT NOT NULL DEFAULT '',
+            void_reason TEXT NOT NULL DEFAULT '',
+            voided_by TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE RESTRICT
         );
 
         CREATE INDEX IF NOT EXISTS idx_stock_purchases_date ON stock_purchases(purchase_date);
@@ -757,6 +760,138 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         )?;
     }
 
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+    // Versioned schema migration ledger
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        );",
+    )?;
+
+    // Schema v7: rebuild stock_purchases if its CHECK constraint lacks 'voided' or lacks RESTRICT FK
+    let sp_sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'stock_purchases'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if !sp_sql.is_empty() && !sp_sql.contains("'voided'") {
+        let has_voided_at = table_has_col("stock_purchases", "voided_at")?;
+        let has_void_reason = table_has_col("stock_purchases", "void_reason")?;
+        let has_voided_by = table_has_col("stock_purchases", "voided_by")?;
+        let va_expr = if has_voided_at { "COALESCE(voided_at, '')" } else { "''" };
+        let vr_expr = if has_void_reason { "COALESCE(void_reason, '')" } else { "''" };
+        let vb_expr = if has_voided_by { "COALESCE(voided_by, '')" } else { "''" };
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+        let sp_mig = format!(
+            "BEGIN;
+             CREATE TABLE stock_purchases_new (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 bill_no TEXT NOT NULL DEFAULT '',
+                 purchase_date TEXT NOT NULL,
+                 due_date TEXT NOT NULL DEFAULT '',
+                 supplier_id INTEGER,
+                 supplier_name TEXT NOT NULL,
+                 supplier_phone TEXT NOT NULL DEFAULT '',
+                 supplier_gstin TEXT NOT NULL DEFAULT '',
+                 supplier_address TEXT NOT NULL DEFAULT '',
+                 total_paise INTEGER NOT NULL CHECK (total_paise > 0),
+                 paid_amount_paise INTEGER NOT NULL DEFAULT 0 CHECK (paid_amount_paise >= 0),
+                 balance_due_paise INTEGER NOT NULL DEFAULT 0 CHECK (balance_due_paise >= 0),
+                 status TEXT NOT NULL DEFAULT 'paid' CHECK (status IN ('paid', 'partial', 'unpaid', 'voided')),
+                 payment_method TEXT NOT NULL DEFAULT 'cash',
+                 notes TEXT NOT NULL DEFAULT '',
+                 created_by TEXT NOT NULL DEFAULT '',
+                 created_at TEXT NOT NULL,
+                 voided_at TEXT NOT NULL DEFAULT '',
+                 void_reason TEXT NOT NULL DEFAULT '',
+                 voided_by TEXT NOT NULL DEFAULT '',
+                 FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE RESTRICT
+             );
+             INSERT INTO stock_purchases_new (
+                 id, bill_no, purchase_date, due_date, supplier_id, supplier_name,
+                 supplier_phone, supplier_gstin, supplier_address, total_paise,
+                 paid_amount_paise, balance_due_paise, status, payment_method,
+                 notes, created_by, created_at, voided_at, void_reason, voided_by
+             )
+             SELECT
+                 id, bill_no, purchase_date, due_date, supplier_id, supplier_name,
+                 supplier_phone, supplier_gstin, supplier_address, total_paise,
+                 paid_amount_paise, balance_due_paise, status, payment_method,
+                 notes, created_by, created_at, {}, {}, {}
+             FROM stock_purchases;
+             DROP TABLE stock_purchases;
+             ALTER TABLE stock_purchases_new RENAME TO stock_purchases;
+             CREATE INDEX IF NOT EXISTS idx_stock_purchases_date ON stock_purchases(purchase_date);
+             CREATE INDEX IF NOT EXISTS idx_stock_purchases_supplier ON stock_purchases(supplier_id);
+             CREATE INDEX IF NOT EXISTS idx_stock_purchases_status ON stock_purchases(status);
+             COMMIT;",
+            va_expr, vr_expr, vb_expr
+        );
+        let res = conn.execute_batch(&sp_mig);
+        if res.is_err() {
+            let _ = conn.execute_batch("ROLLBACK;");
+        }
+        let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        res?;
+    }
+
+    // Schema v7: GST/ITC + batch/expiry on stock_purchase_items
+    for (col, ddl) in [
+        ("gst_rate_bps", "INTEGER NOT NULL DEFAULT 0"),
+        ("taxable_paise", "INTEGER NOT NULL DEFAULT 0"),
+        ("cgst_paise", "INTEGER NOT NULL DEFAULT 0"),
+        ("sgst_paise", "INTEGER NOT NULL DEFAULT 0"),
+        ("igst_paise", "INTEGER NOT NULL DEFAULT 0"),
+        ("batch_no", "TEXT NOT NULL DEFAULT ''"),
+        ("expiry_date", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        if !table_has_col("stock_purchase_items", col)? {
+            conn.execute(
+                &format!("ALTER TABLE stock_purchase_items ADD COLUMN {} {}", col, ddl),
+                [],
+            )?;
+        }
+    }
+
+    // Schema v7: soft-archive active flags
+    for tbl in ["suppliers", "customers", "expenses"] {
+        if !table_has_col(tbl, "active")? {
+            conn.execute(
+                &format!("ALTER TABLE {} ADD COLUMN active INTEGER NOT NULL DEFAULT 1", tbl),
+                [],
+            )?;
+        }
+    }
+
+    // Schema v7: payment void/reversal columns on all 3 payment tables
+    for tbl in ["sale_payments", "expense_payments", "stock_purchase_payments"] {
+        for col in ["voided_at", "void_reason", "voided_by"] {
+            if !table_has_col(tbl, col)? {
+                conn.execute(
+                    &format!("ALTER TABLE {} ADD COLUMN {} TEXT NOT NULL DEFAULT ''", tbl, col),
+                    [],
+                )?;
+            }
+        }
+    }
+
+    // Schema v7: products.category_id FK (backfilled from text category)
+    if !table_has_col("products", "category_id")? {
+        conn.execute(
+            "ALTER TABLE products ADD COLUMN category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL",
+            [],
+        )?;
+    }
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_products_category_id ON products(category_id)",
+        [],
+    )?;
+
     conn.execute("UPDATE settings SET value = 'Rs.' WHERE key = 'currency_symbol' AND value = '\u{20b9}'", [])?;
     let settings_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))?;
@@ -791,8 +926,6 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         params![edition_val],
     )?;
 
-    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-
     // Provision build-time owner superadmin profile when compiled with TILVO_SU_ADMIN_PASSWORD[_HASH]
     ensure_build_su_admin(conn, &now)?;
 
@@ -815,11 +948,80 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         "INSERT OR IGNORE INTO categories (name, created_at) VALUES ('General', ?1)",
         params![now],
     )?;
+    // Backfill products.category_id from categories
+    conn.execute(
+        "UPDATE products
+         SET category_id = (
+             SELECT c.id FROM categories c
+             WHERE LOWER(TRIM(c.name)) = LOWER(TRIM(products.category))
+             LIMIT 1
+         )
+         WHERE category_id IS NULL OR NOT EXISTS (
+             SELECT 1 FROM categories c WHERE c.id = products.category_id
+         )",
+        [],
+    )?;
+
+    // Schema v7: safely deduplicate any legacy duplicate supplier names before adding UNIQUE index
+    let dup_sups: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, name FROM suppliers ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut seen_sup_names = std::collections::HashSet::new();
+    for (sid, sname) in dup_sups {
+        let key = sname.trim().to_ascii_lowercase();
+        if !seen_sup_names.insert(key) {
+            let renamed = format!("{} (#{})", sname.trim(), sid);
+            conn.execute(
+                "UPDATE suppliers SET name = ?1 WHERE id = ?2",
+                params![renamed, sid],
+            )?;
+        }
+    }
+    // Safely clear duplicate non-empty GSTINs only on newer duplicate rows? No, leave unique check non-destructive by appending nothing if clean:
+    let dup_gstins: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, UPPER(TRIM(gstin)) FROM suppliers WHERE TRIM(gstin) != '' ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut seen_gstins = std::collections::HashSet::new();
+    let mut has_dup_gstin = false;
+    for (_sid, g) in dup_gstins {
+        if !seen_gstins.insert(g) {
+            has_dup_gstin = true;
+            break;
+        }
+    }
+    conn.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_suppliers_name_unique ON suppliers(LOWER(TRIM(name)));
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_purchases_sup_bill_unique
+             ON stock_purchases(supplier_id, LOWER(TRIM(bill_no)))
+             WHERE supplier_id IS NOT NULL AND TRIM(bill_no) != '' AND status != 'voided';
+         CREATE INDEX IF NOT EXISTS idx_customers_phone
+             ON customers(phone) WHERE TRIM(phone) != '';",
+    )?;
+    if !has_dup_gstin {
+        conn.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_suppliers_gstin_unique
+                 ON suppliers(UPPER(TRIM(gstin))) WHERE TRIM(gstin) != '';",
+        )?;
+    }
+
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at)
+         VALUES (?1, 'v7_itc_batch_uniqueness_soft_archive_payment_voids', ?2)",
+        params![CURRENT_SCHEMA_VERSION, now],
+    )?;
 
     Ok(())
 }
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_SCHEMA_VERSION: u32 = 7;
 
 fn ensure_build_su_admin(conn: &Connection, now: &str) -> PosResult<()> {
     let su_hash = option_env!("TILVO_BUILD_SU_HASH");

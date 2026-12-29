@@ -3049,7 +3049,8 @@
         btb.innerHTML = bills.length
           ? bills.map(function (b) {
               var stBadge = b.status === 'paid' ? '<span class="badge badge-green">Paid</span>'
-                : (b.status === 'partial' ? '<span class="badge badge-amber">Partial</span>' : '<span class="badge badge-red">Unpaid</span>');
+                : (b.status === 'partial' ? '<span class="badge badge-amber">Partial</span>'
+                  : (b.status === 'voided' ? '<span class="badge badge-gray">Voided</span>' : '<span class="badge badge-red">Unpaid</span>'));
               return '<tr>' +
                 '<td class="small">' + esc(b.purchase_date) + '</td>' +
                 '<td class="mono"><strong>' + esc(b.bill_no) + '</strong></td>' +
@@ -3059,7 +3060,7 @@
                 '<td class="text-right tabular">' + money(b.balance_due_paise) + '</td>' +
                 '<td>' + stBadge + '</td>' +
                 '<td class="text-right"><button type="button" class="btn btn-sm" data-sd-bill="' + b.id + '">Details</button>' +
-                (b.balance_due_paise > 0 ? ' <button type="button" class="btn btn-sm btn-amber" data-sd-pay="' + b.id + '">Pay Due</button>' : '') +
+                (b.status !== 'voided' && b.balance_due_paise > 0 ? ' <button type="button" class="btn btn-sm btn-amber" data-sd-pay="' + b.id + '">Pay Due</button>' : '') +
                 '</td>' +
               '</tr>';
             }).join('')
@@ -3082,12 +3083,13 @@
       if (paytb) {
         paytb.innerHTML = pays.length
           ? pays.map(function (pay) {
-              return '<tr>' +
+              var isVoid = Boolean(pay.voided_at);
+              return '<tr style="' + (isVoid ? 'opacity:0.6;text-decoration:line-through;' : '') + '">' +
                 '<td class="small mono">' + esc(pay.paid_at) + '</td>' +
-                '<td class="mono">#' + pay.purchase_id + '</td>' +
+                '<td class="mono"><strong>' + esc(pay.bill_no || ('#' + pay.purchase_id)) + '</strong>' + (isVoid ? ' <span class="badge badge-gray" style="text-decoration:none;">Voided</span>' : '') + '</td>' +
                 '<td><span class="badge badge-blue">' + esc((pay.payment_method || '').toUpperCase()) + '</span></td>' +
                 '<td class="text-right tabular"><strong>' + money(pay.amount_paise) + '</strong></td>' +
-                '<td class="small">' + esc(pay.notes || '-') + '</td>' +
+                '<td class="small">' + esc(isVoid ? (pay.void_reason || pay.notes || 'Voided') : (pay.notes || '-')) + '</td>' +
                 '<td class="small">' + esc(pay.created_by || '-') + '</td>' +
               '</tr>';
             }).join('')
@@ -3136,9 +3138,7 @@
               '<div class="field"><label for="po-sup-gstin">GSTIN</label><input id="po-sup-gstin" class="input mono" value="' + esc(d.supplier_gstin || '') + '" placeholder="Optional GSTIN" /></div>' +
               '<div class="field"><label for="po-sup-addr">Address</label><input id="po-sup-addr" class="input" value="' + esc(d.supplier_address || '') + '" placeholder="Optional address" /></div>' +
             '</div>' +
-            '<label style="display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;cursor:pointer;" id="po-save-sup-wrap"' + (d.supplier_id ? ' class="hidden"' : '') + '>' +
-              '<input type="checkbox" id="po-save-sup"' + (d.save_supplier === false ? '' : ' checked') + ' /> Save new supplier details for next time' +
-            '</label>' +
+            '<div class="small muted" style="margin-top:8px;" id="po-save-sup-wrap">Suppliers are saved automatically and linked to every product on this bill.</div>' +
           '</div>' +
           '<div class="form-grid" style="margin-bottom:12px;">' +
             '<div class="field"><label for="po-date">Bill Date *</label><input id="po-date" class="input" type="date" value="' + esc(d.purchase_date || todayIso()) + '" /></div>' +
@@ -3167,7 +3167,10 @@
           '</div>' +
         '</div>' +
         '<div class="modal-foot" style="justify-content:space-between;">' +
-          '<div><span class="small muted">Bill Total:</span> <strong id="po-grand-total" style="font-size:16px;">Rs. 0.00</strong></div>' +
+          '<div style="display:flex;gap:16px;align-items:baseline;flex-wrap:wrap;">' +
+            '<div><span class="small muted">Bill Total:</span> <strong id="po-grand-total" style="font-size:16px;">Rs. 0.00</strong></div>' +
+            '<div><span class="small muted">Balance Due:</span> <strong id="po-grand-due" style="font-size:14px;color:var(--accent-ink);">Rs. 0.00</strong></div>' +
+          '</div>' +
           '<div style="display:flex;gap:8px;"><button type="button" class="btn" data-close-modal>Cancel</button><button type="button" class="btn btn-primary" id="btn-po-save">Save &amp; Add Stock</button></div>' +
         '</div>',
         'xl'
@@ -3185,6 +3188,14 @@
           sum += lt;
         });
         $('po-grand-total').textContent = money(sum);
+        var rawInit = $('po-init-paid') ? String($('po-init-paid').value || '').trim() : '';
+        var paidNow = rawInit === '' ? sum : parsePaiseExact(rawInit);
+        if (!isFinite(paidNow) || paidNow < 0) paidNow = 0;
+        var due = Math.max(0, sum - paidNow);
+        if ($('po-grand-due')) {
+          $('po-grand-due').textContent = money(due);
+          $('po-grand-due').style.color = due > 0 ? 'var(--danger)' : 'var(--accent-ink)';
+        }
       }
 
       function addPoRow(defaultIdx, preset) {
@@ -3250,7 +3261,7 @@
           supplier_phone: $('po-sup-phone').value || '',
           supplier_gstin: $('po-sup-gstin').value || '',
           supplier_address: $('po-sup-addr').value || '',
-          save_supplier: $('po-save-sup').checked,
+          save_supplier: true,
           purchase_date: $('po-date').value || todayIso(),
           bill_no: $('po-bill-no').value || '',
           due_date: $('po-due').value || '',
@@ -3259,6 +3270,10 @@
           notes: $('po-notes').value || '',
           items: rows
         };
+      }
+
+      if ($('po-init-paid')) {
+        $('po-init-paid').addEventListener('input', recalcPoTotal);
       }
 
       if ($('btn-po-new-sku')) {
@@ -3285,7 +3300,6 @@
       $('po-sup-pick').addEventListener('change', function () {
         var sid = Number($('po-sup-pick').value || 0);
         if (!sid) {
-          $('po-save-sup-wrap').classList.remove('hidden');
           return;
         }
         var sup = suppliers.filter(function (s) { return s.id === sid; })[0];
@@ -3294,7 +3308,15 @@
           $('po-sup-phone').value = sup.phone || '';
           $('po-sup-gstin').value = sup.gstin || '';
           $('po-sup-addr').value = sup.address || '';
-          $('po-save-sup-wrap').classList.add('hidden');
+        }
+      });
+
+      $('po-sup-name').addEventListener('input', function () {
+        var sid = Number($('po-sup-pick').value || 0);
+        if (!sid) return;
+        var sup = suppliers.filter(function (s) { return s.id === sid; })[0];
+        if (sup && ($('po-sup-name').value || '').trim().toLowerCase() !== (sup.name || '').trim().toLowerCase()) {
+          $('po-sup-pick').value = '';
         }
       });
 
@@ -3336,7 +3358,7 @@
           supplier_phone: $('po-sup-phone').value || '',
           supplier_gstin: $('po-sup-gstin').value || '',
           supplier_address: $('po-sup-addr').value || '',
-          save_supplier: !sid && $('po-save-sup').checked,
+          save_supplier: true,
           items: items,
           initial_paid_paise: initPaid,
           payment_method: $('po-method').value,
@@ -3344,7 +3366,11 @@
         }).then(function (rec) {
           closeModal();
           loadCoreData();
-          loadStockPurchasesView();
+          if (state.view === 'supplier-detail' && state.selectedSupplierId) {
+            loadSupplierDetailView(state.selectedSupplierId);
+          } else {
+            loadStockPurchasesView();
+          }
           toast('Stock-in bill ' + rec.bill_no + ' saved (' + rec.item_count + ' item(s) added to stock)', 'ok');
         }).catch(function (err) {
           btn.disabled = false;
@@ -3416,7 +3442,11 @@
         notes: $('pop-notes').value || ''
       }).then(function () {
         closeModal();
-        loadStockPurchasesView();
+        if (state.view === 'supplier-detail' && state.selectedSupplierId) {
+          loadSupplierDetailView(state.selectedSupplierId);
+        } else {
+          loadStockPurchasesView();
+        }
         toast('Supplier payment recorded', 'ok');
       }).catch(function (err) {
         btn.disabled = false;
@@ -3613,10 +3643,20 @@
         }
         box.innerHTML = rows.map(function (r) {
           return '<div style="display:flex;justify-content:space-between;align-items:center;padding:3px 0;border-bottom:1px solid var(--border);">' +
-            '<span><b>' + esc(r.supplier_name || ('Supplier #' + r.supplier_id)) + '</b>' + (r.supplier_sku ? ' <span class="mono muted">(' + esc(r.supplier_sku) + ')</span>' : '') + '</span>' +
+            '<span><a href="#" class="cust-link" data-jump-sup="' + r.supplier_id + '"><b>' + esc(r.supplier_name || ('Supplier #' + r.supplier_id)) + '</b></a>' + (r.supplier_sku ? ' <span class="mono muted">(' + esc(r.supplier_sku) + ')</span>' : '') + '</span>' +
             '<span class="tabular">' + (r.last_cost_paise ? ('Last cost: ' + money(r.last_cost_paise)) : '') + '</span>' +
           '</div>';
         }).join('');
+        box.querySelectorAll('[data-jump-sup]').forEach(function (a) {
+          a.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            var sid = Number(a.getAttribute('data-jump-sup'));
+            closeModal();
+            state.selectedSupplierId = sid;
+            state.sdTab = 'products';
+            switchView('supplier-detail');
+          });
+        });
       }).catch(function () {
         var box = $('mp-suppliers-list');
         if (box) box.textContent = 'Could not load linked suppliers.';
@@ -5993,11 +6033,11 @@
           supplier_phone: s.phone || '',
           supplier_gstin: s.gstin || '',
           supplier_address: s.address || '',
-          invoice_no: '',
+          bill_no: '',
           notes: '',
           payment_mode: 'Cash',
-          paid_rupees: '',
-          save_supplier: false,
+          initial_paid: '',
+          save_supplier: true,
           items: []
         });
       });

@@ -544,6 +544,42 @@ fn api_list_product_suppliers(
 }
 
 #[tauri::command]
+fn api_void_stock_purchase(
+    state: State<'_, AppState>,
+    token: String,
+    payload: pos_core::models::VoidStockPurchaseRequest,
+) -> Result<StockPurchaseRecord, String> {
+    state.svc.void_stock_purchase(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_void_stock_purchase_payment(
+    state: State<'_, AppState>,
+    token: String,
+    payload: pos_core::models::VoidPaymentRequest,
+) -> Result<StockPurchaseRecord, String> {
+    state.svc.void_stock_purchase_payment(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_void_expense_payment(
+    state: State<'_, AppState>,
+    token: String,
+    payload: pos_core::models::VoidPaymentRequest,
+) -> Result<ExpenseRecord, String> {
+    state.svc.void_expense_payment(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_void_sale_payment(
+    state: State<'_, AppState>,
+    token: String,
+    payload: pos_core::models::VoidPaymentRequest,
+) -> Result<SaleRecord, String> {
+    state.svc.void_sale_payment(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
 fn api_list_stock_purchases(
     state: State<'_, AppState>,
     token: String,
@@ -690,6 +726,10 @@ fn main() {
             api_link_supplier_product,
             api_unlink_supplier_product,
             api_list_product_suppliers,
+            api_void_stock_purchase,
+            api_void_stock_purchase_payment,
+            api_void_expense_payment,
+            api_void_sale_payment,
             api_list_stock_purchases,
             api_get_stock_purchase,
             api_create_stock_purchase,

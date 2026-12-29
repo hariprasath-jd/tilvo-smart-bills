@@ -2541,3 +2541,307 @@ fn v6_many_to_many_supplier_products_and_detail() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v7_schema_guards_day_end_voids_and_integrity() {
+    use pos_core::models::{
+        CreateStockPurchaseRequest, StockPurchaseItemInput, UpsertExpenseRequest,
+        UpsertSupplierRequest, VoidPaymentRequest, VoidStockPurchaseRequest,
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "tilvo_v7_integrity_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let db_path = dir.join("pos.db");
+    let svc = PosService::open_with_mode(&db_path, true).unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+    let cashier = svc.login("cashier", "cashier123").unwrap();
+
+    // 1. upsert_product edit preserves server-side stock_qty (no stale overwrite)
+    let prod = svc.list_products(&admin.token, None, None, false, true).unwrap()[0].clone();
+    let orig_stock = prod.stock_qty;
+    let edited = svc
+        .upsert_product(
+            &admin.token,
+            UpsertProductRequest {
+                id: Some(prod.id),
+                sku: prod.sku.clone(),
+                barcode: prod.barcode.clone(),
+                name: format!("{} Updated", prod.name),
+                category: prod.category.clone(),
+                hsn_code: prod.hsn_code.clone(),
+                unit: prod.unit.clone(),
+                price_paise: prod.price_paise,
+                cost_paise: prod.cost_paise,
+                gst_rate_bps: prod.gst_rate_bps,
+                stock_qty: 9999.0, // stale/attempted override must be ignored
+                low_stock_threshold: prod.low_stock_threshold,
+                active: true,
+            },
+        )
+        .unwrap();
+    assert!((edited.stock_qty - orig_stock).abs() < 1e-6);
+
+    // 3. Supplier uniqueness & GSTIN validation
+    let sup = svc
+        .upsert_supplier(
+            &admin.token,
+            UpsertSupplierRequest {
+                id: None,
+                name: "Zenith Traders".into(),
+                phone: "9900112233".into(),
+                gstin: "29ABCDE1234F1Z5".into(),
+                address: "Bengaluru".into(),
+                notes: String::new(),
+            },
+        )
+        .unwrap();
+    assert!(svc
+        .upsert_supplier(
+            &admin.token,
+            UpsertSupplierRequest {
+                id: None,
+                name: "zenith traders".into(),
+                phone: String::new(),
+                gstin: String::new(),
+                address: String::new(),
+                notes: String::new(),
+            },
+        )
+        .is_err());
+    assert!(svc
+        .upsert_supplier(
+            &admin.token,
+            UpsertSupplierRequest {
+                id: None,
+                name: "Bad GSTIN Co".into(),
+                phone: String::new(),
+                gstin: "INVALID".into(),
+                address: String::new(),
+                notes: String::new(),
+            },
+        )
+        .is_err());
+
+    // 4. Stock-In guards: mismatch supplier_id/name, future date, duplicate bill_no
+    assert!(svc
+        .create_stock_purchase(
+            &admin.token,
+            CreateStockPurchaseRequest {
+                bill_no: "MISMATCH-1".into(),
+                purchase_date: String::new(),
+                due_date: String::new(),
+                supplier_id: Some(sup.id),
+                supplier_name: "Different Supplier".into(),
+                supplier_phone: String::new(),
+                supplier_gstin: String::new(),
+                supplier_address: String::new(),
+                save_supplier: true,
+                items: vec![StockPurchaseItemInput {
+                    product_id: prod.id,
+                    qty: 2.0,
+                    unit_cost_paise: 1000,
+                    update_product_cost: false,
+                }],
+                initial_paid_paise: None,
+                payment_method: "cash".into(),
+                notes: String::new(),
+            },
+        )
+        .is_err());
+    assert!(svc
+        .create_stock_purchase(
+            &admin.token,
+            CreateStockPurchaseRequest {
+                bill_no: "FUTURE-1".into(),
+                purchase_date: "2099-01-01".into(),
+                due_date: String::new(),
+                supplier_id: Some(sup.id),
+                supplier_name: "Zenith Traders".into(),
+                supplier_phone: String::new(),
+                supplier_gstin: String::new(),
+                supplier_address: String::new(),
+                save_supplier: true,
+                items: vec![StockPurchaseItemInput {
+                    product_id: prod.id,
+                    qty: 2.0,
+                    unit_cost_paise: 1000,
+                    update_product_cost: false,
+                }],
+                initial_paid_paise: None,
+                payment_method: "cash".into(),
+                notes: String::new(),
+            },
+        )
+        .is_err());
+
+    let po = svc
+        .create_stock_purchase(
+            &admin.token,
+            CreateStockPurchaseRequest {
+                bill_no: "ZEN-001".into(),
+                purchase_date: String::new(),
+                due_date: String::new(),
+                supplier_id: Some(sup.id),
+                supplier_name: "Zenith Traders".into(),
+                supplier_phone: String::new(),
+                supplier_gstin: String::new(),
+                supplier_address: String::new(),
+                save_supplier: true,
+                items: vec![StockPurchaseItemInput {
+                    product_id: prod.id,
+                    qty: 10.0,
+                    unit_cost_paise: 1000,
+                    update_product_cost: false,
+                }],
+                initial_paid_paise: Some(4000),
+                payment_method: "cash".into(),
+                notes: String::new(),
+            },
+        )
+        .unwrap();
+    // Duplicate bill_no rejected
+    assert!(svc
+        .create_stock_purchase(
+            &admin.token,
+            CreateStockPurchaseRequest {
+                bill_no: "zen-001".into(),
+                purchase_date: String::new(),
+                due_date: String::new(),
+                supplier_id: Some(sup.id),
+                supplier_name: "Zenith Traders".into(),
+                supplier_phone: String::new(),
+                supplier_gstin: String::new(),
+                supplier_address: String::new(),
+                save_supplier: true,
+                items: vec![StockPurchaseItemInput {
+                    product_id: prod.id,
+                    qty: 1.0,
+                    unit_cost_paise: 1000,
+                    update_product_cost: false,
+                }],
+                initial_paid_paise: None,
+                payment_method: "cash".into(),
+                notes: String::new(),
+            },
+        )
+        .is_err());
+
+    // 5. Cannot delete supplier with unpaid due
+    assert!(svc.delete_supplier(&admin.token, sup.id).is_err());
+
+    // 6. Void stock purchase payment reverses due, then void stock purchase reverses stock & archives cleanly
+    let pay_id = po.payments[0].id;
+    let po_after_pay_void = svc
+        .void_stock_purchase_payment(
+            &admin.token,
+            VoidPaymentRequest {
+                payment_id: pay_id,
+                reason: "Wrong amount entered".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(po_after_pay_void.paid_amount_paise, 0);
+    assert_eq!(po_after_pay_void.balance_due_paise, 10000);
+    assert_eq!(po_after_pay_void.status, "unpaid");
+
+    let po_voided = svc
+        .void_stock_purchase(
+            &admin.token,
+            VoidStockPurchaseRequest {
+                purchase_id: po.id,
+                reason: "Cancelled order".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(po_voided.status, "voided");
+    let prod_after = svc
+        .list_products(&admin.token, None, None, false, true)
+        .unwrap()
+        .into_iter()
+        .find(|x| x.id == prod.id)
+        .unwrap();
+    assert!((prod_after.stock_qty - orig_stock).abs() < 1e-6);
+
+    // Supplier now has 0 due and historical voided bill -> delete soft-archives instead of hard delete
+    svc.delete_supplier(&admin.token, sup.id).unwrap();
+    assert!(svc.list_suppliers(&admin.token, Some("zenith")).unwrap().is_empty());
+
+    // 7. Expense delete guard & payment void
+    let exp = svc
+        .upsert_expense(
+            &admin.token,
+            UpsertExpenseRequest {
+                id: None,
+                expense_date: String::new(),
+                category: "Utilities".into(),
+                description: "Internet Bill".into(),
+                amount_paise: 100000,
+                initial_paid_paise: Some(50000),
+                due_date: String::new(),
+                payment_method: "upi".into(),
+                vendor: "ISP".into(),
+                notes: String::new(),
+            },
+        )
+        .unwrap();
+    assert!(svc.delete_expense(&admin.token, exp.id).is_err());
+    let ep_id = svc.list_expense_payments(&admin.token, exp.id).unwrap()[0].id;
+    let exp_after_void = svc
+        .void_expense_payment(
+            &admin.token,
+            VoidPaymentRequest {
+                payment_id: ep_id,
+                reason: "Duplicate entry".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(exp_after_void.paid_amount_paise, 0);
+    assert_eq!(exp_after_void.status, "unpaid");
+    svc.delete_expense(&admin.token, exp.id).unwrap();
+
+    // 8. delete_customer guard against held_bills
+    let cust = svc
+        .upsert_customer(
+            &admin.token,
+            UpsertCustomerRequest {
+                id: None,
+                name: "Held Cust".into(),
+                phone: "9811223344".into(),
+                email: String::new(),
+                gstin: String::new(),
+                state_code: "29".into(),
+                address: String::new(),
+            },
+        )
+        .unwrap();
+    let hold = svc
+        .hold_bill(
+            &cashier.token,
+            HoldBillRequest {
+                label: "Park Test".into(),
+                customer_id: Some(cust.id),
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                supply_type: SupplyType::Intra,
+                tax_inclusive: Some(true),
+                notes: String::new(),
+            },
+        )
+        .unwrap();
+    assert!(svc.delete_customer(&admin.token, cust.id).is_err());
+    svc.delete_held_bill(&cashier.token, hold.id).unwrap();
+    svc.delete_customer(&admin.token, cust.id).unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

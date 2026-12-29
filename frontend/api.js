@@ -393,6 +393,22 @@
       if (isTauri()) return tauriInvoke('api_list_product_suppliers', { token: getToken(), productId: productId });
       return httpJson('GET', '/api/products/suppliers' + qs({ product_id: productId }));
     },
+    voidStockPurchase: function (payload) {
+      if (isTauri()) return tauriInvoke('api_void_stock_purchase', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/stock-purchases/void', payload);
+    },
+    voidStockPurchasePayment: function (payload) {
+      if (isTauri()) return tauriInvoke('api_void_stock_purchase_payment', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/stock-purchases/payments/void', payload);
+    },
+    voidExpensePayment: function (payload) {
+      if (isTauri()) return tauriInvoke('api_void_expense_payment', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/expenses/payments/void', payload);
+    },
+    voidSalePayment: function (payload) {
+      if (isTauri()) return tauriInvoke('api_void_sale_payment', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/sales/payments/void', payload);
+    },
     listStockPurchases: function (opts) {
       opts = opts || {};
       if (isTauri()) {

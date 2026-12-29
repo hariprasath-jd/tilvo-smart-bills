@@ -1401,11 +1401,19 @@ pub struct StockPurchaseItemRecord {
 pub struct StockPurchasePaymentRecord {
     pub id: i64,
     pub purchase_id: i64,
+    #[serde(default)]
+    pub bill_no: String,
     pub amount_paise: i64,
     pub payment_method: String,
     pub paid_at: String,
     pub notes: String,
     pub created_by: String,
+    #[serde(default)]
+    pub voided_at: String,
+    #[serde(default)]
+    pub void_reason: String,
+    #[serde(default)]
+    pub voided_by: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1418,6 +1426,20 @@ pub struct RecordStockPurchasePaymentRequest {
     pub paid_at: String,
     #[serde(default)]
     pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoidStockPurchaseRequest {
+    pub purchase_id: i64,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoidPaymentRequest {
+    pub payment_id: i64,
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1440,6 +1462,12 @@ pub struct StockPurchaseRecord {
     pub notes: String,
     pub created_by: String,
     pub created_at: String,
+    #[serde(default)]
+    pub voided_at: String,
+    #[serde(default)]
+    pub void_reason: String,
+    #[serde(default)]
+    pub voided_by: String,
     #[serde(default)]
     pub items: Vec<StockPurchaseItemRecord>,
     #[serde(default)]
