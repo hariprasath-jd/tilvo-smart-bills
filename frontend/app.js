@@ -280,6 +280,13 @@
     }, 3200);
   }
 
+  var ICONS = {
+    plus: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>',
+    minus: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="3" y1="8" x2="13" y2="8"/></svg>',
+    close: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>',
+    trash: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="2.5 4.5 13.5 4.5"/><path d="M5.5 4.5V3a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5"/><path d="M4 4.5l.8 9a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.8-9"/></svg>'
+  };
+
   function openModal(html, size) {
     var root = $('modal-root');
     var cls = size === 'xl' ? ' modal-xl' : (size ? ' modal-lg' : '');
@@ -617,7 +624,7 @@
     openModal(
       '<div class="modal-head">' +
         '<h3>Update Available: v' + esc(rel.version) + '</h3>' +
-        '<button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button>' +
       '</div>' +
       '<div class="modal-body" id="dlg-upd-body">' +
         '<p class="small" style="margin-top:0;">A newer version of <strong>Tilvo Smart Bills</strong> is available. ' +
@@ -1147,12 +1154,12 @@
     var strip = $('cart-tabs');
     if (!strip) return;
     var activeNew = !state.resumedHoldId && !state.editingSaleId;
-    var html = '<button type="button" class="bill-tab' + (activeNew ? ' active' : '') + '" data-tab-new="1">+ New Bill</button>';
+    var html = '<button type="button" class="bill-tab' + (activeNew ? ' active' : '') + '" data-tab-new="1">' + ICONS.plus + 'New Bill</button>';
     (state.heldBills || []).forEach(function (hb) {
       var isAct = state.resumedHoldId === hb.id;
       html += '<button type="button" class="bill-tab held' + (isAct ? ' active' : '') + '" data-tab-hold="' + hb.id + '" title="' + esc(hb.label) + '">' +
         '<span>' + esc(hb.hold_code) + ' | ' + money(hb.estimated_total_paise) + '</span>' +
-        '<span class="bill-tab-x" data-tab-discard="' + hb.id + '" title="Discard held bill">X</span>' +
+        '<span class="bill-tab-x" data-tab-discard="' + hb.id + '" title="Discard held bill">' + ICONS.close + '</span>' +
       '</button>';
     });
     strip.innerHTML = html;
@@ -1318,7 +1325,7 @@
             '</div>' +
             '<button type="button" class="wt-btn" data-qwt="' + idx + '" title="Enter custom weight / qty">Wt</button>' +
             '<span class="disc-inline">Disc Rs. <input type="number" min="0" step="1" value="' + ((line.line_discount_paise || 0) / 100) + '" data-ldisc="' + idx + '" aria-label="Line discount in rupees" /></span>' +
-            '<button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);padding:3px 6px;" data-qdel="' + idx + '" title="Remove item">X</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);padding:3px 6px;" data-qdel="' + idx + '" title="Remove item">' + ICONS.trash + '</button>' +
           '</div>' +
         '</div>'
       );
@@ -1354,7 +1361,7 @@
           : [['0.25', 0.25, p.unit || 'pcs'], ['0.5', 0.5, p.unit || 'pcs'], ['1', 1, p.unit || 'pcs'], ['1.5', 1.5, p.unit || 'pcs'], ['2', 2, p.unit || 'pcs']]);
 
     openModal(
-      '<div class="modal-head"><h3>Custom Weight / Quantity</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Custom Weight / Quantity</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<div style="margin-bottom:10px;"><strong>' + esc(p.name) + '</strong><div class="small muted">Base rate: ' + money(p.price_paise) + ' / ' + esc(p.unit) + ' | Available: ' + printer.fmtQty(availableStockFor(p)) + ' ' + esc(p.unit) + '</div></div>' +
         '<div class="form-grid">' +
@@ -1468,7 +1475,7 @@
       return toast('Cannot hold a bill while editing an existing invoice. Save or Clear first.', 'warn');
     }
     openModal(
-      '<div class="modal-head"><h3>Hold / Park Bill</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Hold / Park Bill</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<div class="field" style="margin-bottom:12px;"><label for="hold-label">Label (e.g. Customer Name / Counter)</label><input id="hold-label" class="input" placeholder="Waiting for UPI / Counter 1" /></div>' +
         '<div class="field"><label for="hold-notes">Notes (optional)</label><textarea id="hold-notes" class="textarea" placeholder="Add a quick reminder..."></textarea></div>' +
@@ -1541,7 +1548,7 @@
             '<button type="button" class="btn btn-sm' + (paper === '58mm' ? ' btn-primary' : '') + '" data-dp="58mm">58mm</button>' +
             '<button type="button" class="btn btn-sm' + (paper === '80mm' ? ' btn-primary' : '') + '" data-dp="80mm">80mm</button>' +
             '<button type="button" class="btn btn-sm' + (paper === 'a4' ? ' btn-primary' : '') + '" data-dp="a4">A4</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button>' +
           '</div>' +
         '</div>' +
         '<div class="modal-body">' +
@@ -1589,7 +1596,7 @@
       openModal(
         '<div class="modal-head">' +
           '<h3>' + payTitle + '</h3>' +
-          '<button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button>' +
         '</div>' +
         '<div class="modal-body">' +
           '<div class="checkout-total-banner">' +
@@ -1850,7 +1857,7 @@
           '<button type="button" class="btn btn-sm' + (paper === '58mm' ? ' btn-primary' : '') + '" data-rp="58mm">58mm</button>' +
           '<button type="button" class="btn btn-sm' + (paper === '80mm' ? ' btn-primary' : '') + '" data-rp="80mm">80mm</button>' +
           '<button type="button" class="btn btn-sm' + (paper === 'a4' ? ' btn-primary' : '') + '" data-rp="a4">A4</button>' +
-          '<button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button>' +
         '</div>' +
       '</div>' +
       '<div class="modal-body">' +
@@ -2061,7 +2068,7 @@
       );
     }).join('');
     openModal(
-      '<div class="modal-head"><h3>Request Refund: ' + esc(sale.invoice_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Request Refund: ' + esc(sale.invoice_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<p class="small muted" style="margin-top:0;">Submit a refund request for Administrator approval. Stock and credit notes are only updated if an Admin approves it.</p>' +
         '<div class="form-grid" style="margin-bottom:10px;">' +
@@ -2125,7 +2132,7 @@
       ? ('Partial return of ' + (reqRow.items ? reqRow.items.length : 0) + ' line item(s)')
       : 'Full invoice refund';
     openModal(
-      '<div class="modal-head"><h3>Review Refund Request #' + reqRow.id + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Review Refund Request #' + reqRow.id + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<div class="card" style="padding:10px 12px;margin-bottom:12px;background:var(--surface-alt);">' +
           '<div><strong>Invoice:</strong> <span class="mono">' + esc(reqRow.invoice_no) + '</span> &nbsp;|&nbsp; <strong>Type:</strong> ' + esc(itemsNote) + '</div>' +
@@ -2206,7 +2213,7 @@
       );
     }).join('');
     openModal(
-      '<div class="modal-head"><h3>Partial Return: ' + esc(sale.invoice_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Partial Return: ' + esc(sale.invoice_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<p class="small muted" style="margin-top:0;">Return selected item quantities, issue a credit note, and restore those units back to inventory.</p>' +
         '<table class="data-table" style="margin-bottom:12px;"><thead><tr><th>Item</th><th class="text-right">Remaining</th><th class="text-right">Return Qty</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>' +
@@ -2257,7 +2264,7 @@
   function openVoidModal(sale) {
     var needPw = !(state.settings && state.settings.require_refund_password === false);
     openModal(
-      '<div class="modal-head"><h3>Void Invoice ' + esc(sale.invoice_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Void Invoice ' + esc(sale.invoice_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<p class="small">Voiding cancels this <strong>same-day</strong> invoice without issuing a credit note, reverses collected payments, and restores stock. Use Refund / Partial Return for previous days.</p>' +
         '<div class="field" style="margin-bottom:10px;"><label for="vd-reason">Reason</label><input id="vd-reason" class="input" placeholder="e.g. Wrong bill created" /></div>' +
@@ -2473,7 +2480,7 @@
           var no = b.getAttribute('data-inv-no');
           var needPw = !(state.settings && state.settings.require_refund_password === false);
           openModal(
-            '<div class="modal-head"><h3>Refund ' + esc(no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+            '<div class="modal-head"><h3>Refund ' + esc(no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
             '<div class="modal-body">' +
               '<p class="small">This marks the invoice as <strong>Refunded</strong>, issues a sequential credit note, and restores remaining sold quantities back to inventory.</p>' +
               '<div class="field" style="margin-bottom:10px;"><label for="ref-method">Refund Payout Method</label>' +
@@ -2531,7 +2538,7 @@
     var totalRupees = (total / 100).toFixed(2);
     var method = 'cash';
     openModal(
-      '<div class="modal-head"><h3>Repurchase Refunded ' + esc(sale.invoice_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Repurchase Refunded ' + esc(sale.invoice_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<p class="small muted" style="margin-top:0;">Creates a new sequential invoice linked to <strong>' + esc(sale.invoice_no) + '</strong> preserving original line discounts, re-deducts stock, and keeps the original bill marked Refunded for audit history.</p>' +
         '<div class="checkout-total-banner">' +
@@ -2762,7 +2769,7 @@
           }).join('')
         : '<tr><td colspan="6" class="text-center muted" style="padding:18px;">No saved suppliers / receivers yet.</td></tr>';
       openModal(
-        '<div class="modal-head"><h3>Suppliers &amp; Receivers Directory</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+        '<div class="modal-head"><h3>Suppliers &amp; Receivers Directory</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
         '<div class="modal-body">' +
           '<div class="card" style="padding:10px 12px;margin-bottom:12px;background:var(--surface-alt);">' +
             '<div class="small" style="font-weight:600;margin-bottom:6px;">Add New Supplier / Receiver</div>' +
@@ -2833,7 +2840,7 @@
       }).join('');
 
       openModal(
-        '<div class="modal-head"><h3>New Stock-In Bill (Bulk Add)</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+        '<div class="modal-head"><h3>New Stock-In Bill (Bulk Add)</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
         '<div class="modal-body" style="max-height:72vh;overflow-y:auto;">' +
           '<div class="card" style="padding:10px 12px;margin-bottom:12px;background:var(--surface-alt);">' +
             '<div class="small" style="font-weight:600;margin-bottom:6px;">Supplier / Receiver Details</div>' +
@@ -2855,8 +2862,8 @@
           '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">' +
             '<strong class="small">Products to Stock In (Bulk)</strong>' +
             '<div style="display:flex;gap:6px;">' +
-              '<button type="button" class="btn btn-sm" id="btn-po-new-sku">+ New SKU</button>' +
-              '<button type="button" class="btn btn-sm" id="btn-po-add-row">+ Add Product Row</button>' +
+              '<button type="button" class="btn btn-sm" id="btn-po-new-sku">' + ICONS.plus + 'New SKU</button>' +
+              '<button type="button" class="btn btn-sm" id="btn-po-add-row">' + ICONS.plus + 'Add Product Row</button>' +
             '</div>' +
           '</div>' +
           '<div class="table-wrap" style="margin-bottom:12px;">' +
@@ -2899,7 +2906,7 @@
           '<td><input type="number" class="input tabular text-right po-row-cost" min="0" step="0.01" value="0.00" /></td>' +
           '<td class="text-center"><input type="checkbox" class="po-row-updcost" checked title="Update product cost price in inventory" /></td>' +
           '<td class="text-right tabular po-row-total"><strong>Rs. 0.00</strong></td>' +
-          '<td class="text-center"><button type="button" class="btn btn-sm btn-ghost po-row-del" title="Remove row">X</button></td>';
+          '<td class="text-center"><button type="button" class="btn btn-sm btn-ghost po-row-del" title="Remove row">' + ICONS.trash + '</button></td>';
         tbody.appendChild(tr);
         var sel = tr.querySelector('.po-row-prod');
         if (defaultIdx && sel.options[defaultIdx]) sel.selectedIndex = defaultIdx;
@@ -3018,7 +3025,7 @@
           }).join('')
         : '<tr><td colspan="4" class="text-center muted">No payments recorded yet.</td></tr>';
       openModal(
-        '<div class="modal-head"><h3>Stock-In Bill ' + esc(p.bill_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+        '<div class="modal-head"><h3>Stock-In Bill ' + esc(p.bill_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
         '<div class="modal-body">' +
           '<div class="card" style="padding:10px 12px;margin-bottom:12px;background:var(--surface-alt);">' +
             '<div><strong>Supplier / Receiver:</strong> ' + esc(p.supplier_name) + (p.supplier_phone ? ' | ' + esc(p.supplier_phone) : '') + '</div>' +
@@ -3038,7 +3045,7 @@
 
   function openStockPurchasePayModal(p) {
     openModal(
-      '<div class="modal-head"><h3>Pay Supplier Due: ' + esc(p.bill_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Pay Supplier Due: ' + esc(p.bill_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<div class="small" style="margin-bottom:10px;">Supplier: <strong>' + esc(p.supplier_name) + '</strong> | Remaining Due: <strong style="color:var(--danger);">' + money(p.balance_due_paise) + '</strong></div>' +
         '<div class="form-grid">' +
@@ -3202,7 +3209,7 @@
     catOpts.sort(function (a, b) { return a.toLowerCase().localeCompare(b.toLowerCase()); });
 
     openModal(
-      '<div class="modal-head"><h3>' + (editing ? 'Edit Product' : 'Add Product') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>' + (editing ? 'Edit Product' : 'Add Product') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<div class="form-grid">' +
           '<div class="field span-2"><label for="mp-name">Product Name *</label><input id="mp-name" class="input" value="' + esc(p ? p.name : '') + '" placeholder="e.g. Amul Butter 500g" /></div>' +
@@ -3318,7 +3325,7 @@
 
   function openStockAdjustModal(p) {
     openModal(
-      '<div class="modal-head"><h3>Adjust Stock - ' + esc(p.name) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Adjust Stock - ' + esc(p.name) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<p class="small muted">Current Stock: <strong>' + printer.fmtQty(p.stock_qty) + ' ' + esc(p.unit) + '</strong>. Use positive to add (restock) or negative to remove (damage/audit).</p>' +
         '<div class="form-grid">' +
@@ -3353,7 +3360,7 @@
 
   function openCsvImportModal() {
     openModal(
-      '<div class="modal-head"><h3>Import Products from CSV</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Import Products from CSV</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<p class="small muted">Required columns: <code>sku</code>, <code>name</code>, <code>price_inr</code>. Optional: <code>barcode, category, hsn_code, unit, cost_inr, gst_percent, stock_qty, low_stock_threshold, active</code>. Existing SKUs are updated while preserving omitted columns.</p>' +
         '<div class="field" style="margin-bottom:10px;"><label>Choose CSV File</label><input id="csv-file" type="file" accept=".csv,text/csv" /></div>' +
@@ -3383,7 +3390,7 @@
         var summary = 'CSV imported: ' + res.inserted + ' added, ' + res.updated + ' updated, ' + res.skipped + ' skipped';
         if (res.errors && res.errors.length) {
           openModal(
-            '<div class="modal-head"><h3>CSV Import Summary</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+            '<div class="modal-head"><h3>CSV Import Summary</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
             '<div class="modal-body">' +
               '<p class="small"><strong>' + esc(summary) + '</strong></p>' +
               '<p class="small muted">The following rows had issues and were skipped:</p>' +
@@ -3413,7 +3420,7 @@
     var minD = minusMonthsIso(3);
     var maxD = todayIso();
     openModal(
-      '<div class="modal-head"><h3>Create Backdated Invoice</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Create Backdated Invoice</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<p class="small muted" style="margin-top:0;">Choose an invoice date up to <strong>3 months</strong> earlier (<strong>' + esc(minD) + '</strong> to <strong>' + esc(maxD) + '</strong>). Future dates are not allowed.</p>' +
         '<div class="field"><label for="bd-date">Invoice Date *</label><input id="bd-date" class="input" type="date" min="' + esc(minD) + '" max="' + esc(maxD) + '" value="' + esc(state.invoiceDate || maxD) + '" /></div>' +
@@ -3439,7 +3446,7 @@
 
   function openSalePaymentModal(saleId, invoiceNo, balanceDuePaise, onDone) {
     openModal(
-      '<div class="modal-head"><h3>Record Installment Payment</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Record Installment Payment</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<p class="small" style="margin-top:0;">Invoice <strong class="mono">' + esc(invoiceNo) + '</strong> &mdash; Remaining Balance: <strong class="tabular" style="color:var(--danger);">' + money(balanceDuePaise) + '</strong></p>' +
         '<div class="form-grid">' +
@@ -3652,7 +3659,7 @@
   function openCustomerModal(c, onSaved) {
     var editing = Boolean(c);
     openModal(
-      '<div class="modal-head"><h3>' + (editing ? 'Edit Customer' : 'Add Customer') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>' + (editing ? 'Edit Customer' : 'Add Customer') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<div class="form-grid">' +
           '<div class="field span-2"><label>Customer Name *</label><input id="mc-name" class="input" value="' + esc(c ? c.name : '') + '" /></div>' +
@@ -3747,7 +3754,7 @@
       state.activeShift = sh || null;
       if (!sh) {
         openModal(
-          '<div class="modal-head"><h3>Open Cash Drawer Shift</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+          '<div class="modal-head"><h3>Open Cash Drawer Shift</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
           '<div class="modal-body">' +
             '<p class="small muted" style="margin-top:0;">Enter your starting cash float in the drawer to begin tracking sales, refunds, pay-ins, and drops.</p>' +
             '<div class="field" style="margin-bottom:10px;"><label for="sh-float">Opening Cash Float (' + esc(sym()) + ')</label><input id="sh-float" class="input tabular" type="number" min="0" step="0.01" value="0.00" /></div>' +
@@ -3779,7 +3786,7 @@
         return '<tr><td class="small mono">' + esc(m.created_at) + '</td><td>' + (m.kind === 'pay_in' ? '<span class="badge badge-green">Pay-In</span>' : '<span class="badge badge-amber">Drop</span>') + '</td><td class="text-right tabular"><strong>' + money(m.amount_paise) + '</strong></td><td class="small">' + esc(m.reason || '-') + '</td></tr>';
       }).join('');
       openModal(
-        '<div class="modal-head"><h3>Active Shift #' + sh.id + ' (X-Report)</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+        '<div class="modal-head"><h3>Active Shift #' + sh.id + ' (X-Report)</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
         '<div class="modal-body">' +
           '<div class="kpi-grid" style="margin-bottom:12px;">' +
             '<div class="kpi-card"><div class="kpi-label">Opening Float</div><div class="kpi-value">' + money(sh.opening_float_paise) + '</div></div>' +
@@ -4151,7 +4158,7 @@
   function openExpensePaymentModal(exp) {
     var bal = exp.balance_due_paise || 0;
     openModal(
-      '<div class="modal-head"><h3>Pay Expense Installment</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Pay Expense Installment</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<p class="small" style="margin-top:0;"><strong>' + esc(exp.description) + '</strong>' + (exp.vendor ? ' (' + esc(exp.vendor) + ')' : '') + '<br/>Total: ' + money(exp.amount_paise) + ' | Paid: ' + money(exp.paid_amount_paise) + ' | Remaining: <strong style="color:var(--danger);">' + money(bal) + '</strong></p>' +
         '<div class="form-grid">' +
@@ -4198,7 +4205,7 @@
           }).join('')
         : '<tr><td colspan="5" class="text-center muted" style="padding:16px;">No installment payments recorded yet.</td></tr>';
       openModal(
-        '<div class="modal-head"><h3>Payment History</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+        '<div class="modal-head"><h3>Payment History</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
         '<div class="modal-body">' +
           '<p class="small" style="margin-top:0;"><strong>' + esc(exp.description) + '</strong> | Total: ' + money(exp.amount_paise) + ' | Paid: ' + money(exp.paid_amount_paise) + ' | Balance Due: <strong style="color:' + ((exp.balance_due_paise || 0) > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(exp.balance_due_paise) + '</strong></p>' +
           '<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Method</th><th class="text-right">Amount</th><th>Notes</th><th>By</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
@@ -4214,7 +4221,7 @@
     var catOpts = EXPENSE_CATEGORIES.slice();
     if (catOpts.indexOf(curCat) === -1) catOpts.push(curCat);
     openModal(
-      '<div class="modal-head"><h3>' + (editing ? 'Edit Expense / Bill' : 'Add Shop Expense / Bill') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>' + (editing ? 'Edit Expense / Bill' : 'Add Shop Expense / Bill') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<div class="form-grid">' +
           '<div class="field"><label for="me-date">Bill Date *</label><input id="me-date" class="input" type="date" value="' + esc(exp ? exp.expense_date : todayIso()) + '" /></div>' +
@@ -4378,7 +4385,7 @@
     var editing = Boolean(cat);
     var oldName = cat ? cat.name : '';
     openModal(
-      '<div class="modal-head"><h3>' + (editing ? 'Rename Category' : 'Add Category') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>' + (editing ? 'Rename Category' : 'Add Category') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<div class="field"><label for="mcat-name">Category Name *</label><input id="mcat-name" class="input" value="' + esc(oldName) + '" placeholder="e.g. Stationery" /></div>' +
         (editing ? '<p class="small muted" style="margin-top:8px;">Renaming will automatically update all ' + cat.product_count + ' product(s) in this category.</p>' : '') +
@@ -4457,7 +4464,7 @@
           var id = Number(b.getAttribute('data-del-user'));
           var uname = b.getAttribute('data-del-uname') || 'user';
           openModal(
-            '<div class="modal-head"><h3>Delete User</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+            '<div class="modal-head"><h3>Delete User</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
             '<div class="modal-body"><p class="small">Permanently delete user <strong class="mono">' + esc(uname) + '</strong>? Historical invoices and activity logs will keep the recorded username snapshot.</p></div>' +
             '<div class="modal-foot">' +
               '<button type="button" class="btn" data-close-modal>Cancel</button>' +
@@ -4485,7 +4492,7 @@
     var editing = Boolean(u);
     var fs = (u && u.font_size) ? u.font_size : 'normal';
     openModal(
-      '<div class="modal-head"><h3>' + (editing ? 'Edit User' : 'Add User') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>' + (editing ? 'Edit User' : 'Add User') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<div class="form-grid">' +
           '<div class="field"><label>Username</label><input id="mu-uname" class="input" autocomplete="off" data-lpignore="true" ' + (editing ? 'disabled' : '') + ' value="' + esc(u ? u.username : '') + '" /></div>' +
@@ -4594,7 +4601,7 @@
         btn.addEventListener('click', function () {
           var fname = btn.getAttribute('data-del-bk');
           openModal(
-            '<div class="modal-head"><h3>Delete Backup</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+            '<div class="modal-head"><h3>Delete Backup</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
             '<div class="modal-body"><p class="small">Permanently delete backup file <strong class="mono">' + esc(fname) + '</strong>?</p></div>' +
             '<div class="modal-foot">' +
               '<button type="button" class="btn" data-close-modal>Cancel</button>' +
@@ -4616,7 +4623,7 @@
   function openRestoreModal(filename) {
     if (!isSuperAdmin()) return;
     openModal(
-      '<div class="modal-head"><h3>Restore Database Backup</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>Restore Database Backup</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<p class="small" style="margin-top:0;">Restore live database from <strong class="mono">' + esc(filename) + '</strong>.</p>' +
         '<p class="small muted">The backup is decrypted and integrity-checked first. An automatic <strong>pre-restore safety backup</strong> of your current database is saved before swapping.</p>' +
@@ -4944,7 +4951,7 @@
       '\nApp Version: v' + (state.appVersion || '1.0.6') +
       '\nEdition: ' + (state.appEdition || 'retail') + ' (' + (state.appArch || 'x64') + ')';
     openModal(
-      '<div class="modal-head"><h3>Unexpected Error Occurred</h3><button type="button" class="btn btn-ghost btn-sm" id="btn-err-modal-close">X</button></div>' +
+      '<div class="modal-head"><h3>Unexpected Error Occurred</h3><button type="button" class="btn btn-ghost btn-sm" id="btn-err-modal-close">' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<p class="small" style="margin-top:0;">Tilvo Smart Bills encountered an unhandled error. Would you like to send a diagnostic report to GitHub Issues (with error details, system info, and recent logs)? If you are offline, it will be saved securely and retried automatically once internet returns.</p>' +
         '<div class="field" style="margin-bottom:8px;"><label>Summary</label><input id="ue-title" class="input" value="' + esc(title) + '" /></div>' +
@@ -5639,7 +5646,7 @@
       };
       if (wasProtected && !willProtect) {
         openModal(
-          '<div class="modal-head"><h3>Confirm Password</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+          '<div class="modal-head"><h3>Confirm Password</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
           '<div class="modal-body">' +
             '<p class="small">Enter your password to disable <strong>Require Admin Password for Refunds</strong>.</p>' +
             '<div class="field"><label for="set-confirm-pw">Administrator Password *</label><input id="set-confirm-pw" class="input" type="password" autocomplete="off" data-lpignore="true" /></div>' +
@@ -5804,7 +5811,7 @@
     if ($('btn-logs-clear')) {
       $('btn-logs-clear').addEventListener('click', function () {
         openModal(
-          '<div class="modal-head"><h3>Clear Application Log</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+          '<div class="modal-head"><h3>Clear Application Log</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
           '<div class="modal-body"><p class="small">Clear all existing lines from the application log file?</p></div>' +
           '<div class="modal-foot">' +
             '<button type="button" class="btn" data-close-modal>Cancel</button>' +

@@ -1230,6 +1230,24 @@ table.data-table th.text-right, table.data-table td.text-right { text-align: rig
 }
 .modal.modal-lg { max-width: 820px; }
 .modal.modal-xl { max-width: 1040px; width: 96vw; }
+.ico {
+  width: 14px;
+  height: 14px;
+  display: inline-block;
+  vertical-align: -2px;
+  flex-shrink: 0;
+}
+.btn .ico { margin-right: 4px; }
+[data-close-modal] .ico,
+[data-qdec] .ico,
+[data-qinc] .ico,
+[data-qdel] .ico,
+.po-row-del .ico,
+.bill-tab-x .ico {
+  margin-right: 0;
+}
+.bill-tab-x .ico { width: 11px; height: 11px; vertical-align: -1px; }
+.qty-step button { display: inline-flex; align-items: center; justify-content: center; }
 .modal-head {
   padding: 15px 18px;
   border-bottom: 1px solid var(--border);
