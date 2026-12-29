@@ -1236,6 +1236,7 @@ table.data-table th.text-right, table.data-table td.text-right { text-align: rig
   display: inline-block;
   vertical-align: -2px;
   flex-shrink: 0;
+  pointer-events: none;
 }
 .btn .ico { margin-right: 4px; }
 [data-close-modal] .ico,

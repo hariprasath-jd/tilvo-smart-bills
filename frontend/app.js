@@ -1176,7 +1176,7 @@
     }
     strip.querySelectorAll('[data-tab-hold]').forEach(function (btn) {
       btn.addEventListener('click', function (e) {
-        if (e.target && e.target.hasAttribute('data-tab-discard')) return;
+        if (e.target && e.target.closest && e.target.closest('[data-tab-discard]')) return;
         var id = Number(btn.getAttribute('data-tab-hold'));
         if (state.resumedHoldId === id) return;
         if (!confirmDiscardEditIfNeeded()) return;
@@ -5234,7 +5234,7 @@
 
     // Modal backdrop close (blocked during active update install)
     $('modal-root').addEventListener('click', function (e) {
-      if (e.target === $('modal-root') || e.target.hasAttribute('data-close-modal')) {
+      if (e.target === $('modal-root') || (e.target && e.target.closest && e.target.closest('[data-close-modal]'))) {
         if (state.updateInstalling) return;
         closeModal();
       }
