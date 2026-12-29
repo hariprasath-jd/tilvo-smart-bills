@@ -47,6 +47,10 @@
     editingSplitAmounts: null,
     editingOriginalQtyByProduct: {},
     lastQuote: null,
+    invoiceDate: null,
+    selectedCustomerId: null,
+    cdTab: 'purchases',
+    logsTab: 'system',
     invTab: 'all',
     setTab: 'store',
     activeView: 'pos',
@@ -82,12 +86,25 @@
     return d.getFullYear() + '-' + m + '-' + day;
   }
 
+  function minusMonthsIso(months) {
+    var d = new Date();
+    var origDay = d.getDate();
+    d.setDate(1);
+    d.setMonth(d.getMonth() - months);
+    var lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    d.setDate(Math.min(origDay, lastDay));
+    var m = String(d.getMonth() + 1).padStart(2, '0');
+    var day = String(d.getDate()).padStart(2, '0');
+    return d.getFullYear() + '-' + m + '-' + day;
+  }
+
   var VIEW_TITLES = {
     pos: 'Billing',
     held: 'Held Bills',
     invoices: 'Invoices',
     inventory: 'Inventory',
     customers: 'Customers',
+    'customer-detail': 'Customer Account',
     reports: 'Reports',
     expenses: 'Expenses',
     feedback: 'Bug Report & Feedback',
@@ -320,23 +337,11 @@
   }
 
   function showOpeningBannerIfFirstOpen() {
-    var banner = $('opening-banner');
-    if (!banner) return;
-    var boot = state.bootId || 'session';
-    if (storageGet(BANNER_KEY) === boot) {
-      banner.classList.add('hidden');
-      return;
-    }
-    var storeName = (state.settings && state.settings.store_name) || 'Tilvo Smart Bills';
-    if ($('ob-title')) $('ob-title').textContent = 'Welcome to ' + storeName;
-    if ($('ob-version')) $('ob-version').textContent = 'v' + state.appVersion;
-    banner.classList.remove('hidden');
+    // Removed per user request (Task 12)
   }
 
   function dismissOpeningBanner() {
-    var banner = $('opening-banner');
-    if (banner) banner.classList.add('hidden');
-    storageSet(BANNER_KEY, state.bootId || 'session');
+    // Removed per user request (Task 12)
   }
 
   function formatBytes(n) {
@@ -814,6 +819,10 @@
   // ---------------------------------------------------------------------------
 
   function switchView(view) {
+    if (view === 'feedback') {
+      state.setTab = 'feedback';
+      view = 'settings';
+    }
     if ((view === 'expenses' || view === 'reports') && !isAdmin()) {
       toast('Administrator access required', 'warn');
       view = 'pos';
@@ -821,7 +830,8 @@
     state.activeView = view;
     if ($('app-page-title')) $('app-page-title').textContent = VIEW_TITLES[view] || 'Tilvo Smart Bills';
     document.querySelectorAll('.nav-btn').forEach(function (btn) {
-      var isActive = btn.getAttribute('data-view') === view;
+      var navView = btn.getAttribute('data-view');
+      var isActive = navView === view || (view === 'customer-detail' && navView === 'customers');
       btn.classList.toggle('active', isActive);
       if (isActive) btn.setAttribute('aria-current', 'page');
       else btn.removeAttribute('aria-current');
@@ -832,6 +842,7 @@
     if (view === 'pos') {
       refreshBadges();
       renderProductGrid();
+      updateBackdateBanner();
       $('pos-search').focus();
     } else if (view === 'held') {
       loadHeldBills();
@@ -841,31 +852,32 @@
       loadInventory();
     } else if (view === 'customers') {
       loadCustomersView();
+    } else if (view === 'customer-detail') {
+      loadCustomerDetailView(state.selectedCustomerId);
     } else if (view === 'reports') {
       loadReport();
     } else if (view === 'expenses') {
       loadExpensesView();
-    } else if (view === 'feedback') {
-      loadFeedbackView();
     } else if (view === 'settings') {
-      if (!isAdmin()) {
+      if (!isAdmin() && state.setTab !== 'feedback' && state.setTab !== 'appearance') {
         state.setTab = 'appearance';
       } else if (!isSuperAdmin() && (state.setTab === 'users' || state.setTab === 'backup' || state.setTab === 'logs')) {
         state.setTab = 'store';
       }
       if ($('settings-page-sub')) {
         $('settings-page-sub').textContent = isAdmin()
-          ? 'Customize appearance, and configure store GST details, categories, updates, and administration.'
-          : 'Customize your personal text size and display scale.';
+          ? 'Customize appearance, send feedback, and configure store GST details, categories, updates, and administration.'
+          : 'Customize your personal text size, display scale, and submit bug reports or feedback.';
       }
       applySettingsTabVisibility();
       applyAppSize(state.appSize || loadSavedAppSize(state.user), false);
       applyFontSize((state.user && state.user.font_size) || 'normal');
       if (isAdmin()) fillSettingsForm();
+      if (state.setTab === 'feedback') loadFeedbackView();
       if (state.setTab === 'categories' && isAdmin()) loadCategoriesManage();
       if (state.setTab === 'users' && isSuperAdmin()) loadUsers();
       if (state.setTab === 'backup' && isSuperAdmin()) loadBackupsView();
-      if (state.setTab === 'logs' && isSuperAdmin()) loadLogsView();
+      if (state.setTab === 'logs' && isSuperAdmin()) loadLogsSubTab();
       if (state.setTab === 'updates' && isAdmin()) refreshUpdateStatus(false);
     }
   }
@@ -995,6 +1007,17 @@
     return true;
   }
 
+  function updateBackdateBanner() {
+    var b = $('pos-backdate-banner');
+    if (!b) return;
+    if (state.invoiceDate && !state.editingSaleId) {
+      if ($('pos-backdate-label')) $('pos-backdate-label').textContent = state.invoiceDate;
+      b.classList.remove('hidden');
+    } else {
+      b.classList.add('hidden');
+    }
+  }
+
   function clearCart(keepHoldId) {
     state.cart = [];
     state.discountType = 'none';
@@ -1007,6 +1030,7 @@
     state.editingPaymentMethod = 'cash';
     state.editingSplitAmounts = null;
     state.editingOriginalQtyByProduct = {};
+    state.invoiceDate = null;
     state.cartCustomerId = null;
     state.supplyType = 'intra';
     state.taxInclusive = state.settings ? Boolean(state.settings.tax_inclusive) : true;
@@ -1014,6 +1038,7 @@
     $('cart-disc-type').value = 'none';
     $('cart-disc-value').value = '0';
     $('cart-disc-value').disabled = true;
+    updateBackdateBanner();
     updateToggleButtons();
     renderCartTabs();
     renderCartItems();
@@ -1258,15 +1283,116 @@
           '<div class="cart-line-ctrl">' +
             '<div class="qty-stepper">' +
               '<button type="button" data-qdec="' + idx + '">-</button>' +
-              '<input type="number" step="0.1" min="0.1" value="' + printer.fmtQty(line.qty) + '" data-qinp="' + idx + '" aria-label="Quantity" />' +
+              '<input type="number" step="0.001" min="0.001" value="' + printer.fmtQty(line.qty) + '" data-qinp="' + idx + '" aria-label="Quantity or weight" />' +
               '<button type="button" data-qinc="' + idx + '">+</button>' +
             '</div>' +
+            '<button type="button" class="wt-btn" data-qwt="' + idx + '" title="Enter custom weight / qty">Wt</button>' +
             '<span class="disc-inline">Disc Rs. <input type="number" min="0" step="1" value="' + ((line.line_discount_paise || 0) / 100) + '" data-ldisc="' + idx + '" aria-label="Line discount in rupees" /></span>' +
             '<button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);padding:3px 6px;" data-qdel="' + idx + '" title="Remove item">X</button>' +
           '</div>' +
         '</div>'
       );
     }).join('');
+  }
+
+  function openWeightModal(idx) {
+    var line = state.cart[idx];
+    if (!line) return;
+    var p = line.product;
+    var prodUnit = (p.unit || 'pcs').toLowerCase();
+    var isMass = prodUnit === 'kg' || prodUnit === 'g' || prodUnit === 'gm' || prodUnit === 'gms';
+    var isVol = prodUnit === 'l' || prodUnit === 'ltr' || prodUnit === 'ml';
+    var defaultEntryUnit = (prodUnit === 'kg' || prodUnit === 'l' || prodUnit === 'ltr') ? prodUnit : prodUnit;
+    var unitOptions = [];
+    if (isMass) {
+      unitOptions = ['kg', 'g'];
+      defaultEntryUnit = 'g';
+    } else if (isVol) {
+      unitOptions = ['L', 'ml'];
+      defaultEntryUnit = 'ml';
+    } else {
+      unitOptions = [p.unit || 'pcs', 'kg', 'g', 'L', 'ml'];
+    }
+    var curVal = (isMass && prodUnit === 'kg')
+      ? Math.round(line.qty * 1000)
+      : ((isVol && (prodUnit === 'l' || prodUnit === 'ltr')) ? Math.round(line.qty * 1000) : line.qty);
+    var presets = isMass
+      ? [['100g', 100, 'g'], ['250g', 250, 'g'], ['500g', 500, 'g'], ['750g', 750, 'g'], ['1 kg', 1, 'kg'], ['2 kg', 2, 'kg']]
+      : (isVol
+          ? [['100ml', 100, 'ml'], ['250ml', 250, 'ml'], ['500ml', 500, 'ml'], ['1 L', 1, 'L']]
+          : [['0.25', 0.25, p.unit || 'pcs'], ['0.5', 0.5, p.unit || 'pcs'], ['1', 1, p.unit || 'pcs'], ['1.5', 1.5, p.unit || 'pcs'], ['2', 2, p.unit || 'pcs']]);
+
+    openModal(
+      '<div class="modal-head"><h3>Custom Weight / Quantity</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-body">' +
+        '<div style="margin-bottom:10px;"><strong>' + esc(p.name) + '</strong><div class="small muted">Base rate: ' + money(p.price_paise) + ' / ' + esc(p.unit) + ' | Available: ' + printer.fmtQty(availableStockFor(p)) + ' ' + esc(p.unit) + '</div></div>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label for="wt-val">Weight / Qty</label><input id="wt-val" class="input tabular" type="number" min="0.001" step="0.001" value="' + esc(curVal) + '" /></div>' +
+          '<div class="field"><label for="wt-unit">Entry Unit</label><select id="wt-unit" class="select">' +
+            unitOptions.map(function (u) { return '<option value="' + esc(u) + '"' + (u === defaultEntryUnit ? ' selected' : '') + '>' + esc(u) + '</option>'; }).join('') +
+          '</select></div>' +
+        '</div>' +
+        '<div class="wt-presets">' +
+          presets.map(function (pr) {
+            return '<button type="button" class="btn btn-sm" data-wt-preset="' + pr[1] + '" data-wt-pu="' + esc(pr[2]) + '">' + esc(pr[0]) + '</button>';
+          }).join('') +
+        '</div>' +
+        '<div class="change-box" style="margin-top:12px;"><span>Calculated (' + esc(p.unit) + ')</span><strong id="wt-calc-out" class="tabular">-</strong></div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-primary" id="wt-apply-btn">Apply to Bill</button>' +
+      '</div>'
+    );
+
+    function toProductQty(val, entryUnit) {
+      var eu = (entryUnit || '').toLowerCase();
+      var pu = prodUnit;
+      if (eu === 'g' && pu === 'kg') return val / 1000.0;
+      if (eu === 'kg' && (pu === 'g' || pu === 'gm' || pu === 'gms')) return val * 1000.0;
+      if (eu === 'ml' && (pu === 'l' || pu === 'ltr')) return val / 1000.0;
+      if (eu === 'l' && pu === 'ml') return val * 1000.0;
+      if (eu === 'g' && pu !== 'g' && pu !== 'gm' && pu !== 'gms') return val / 1000.0;
+      if (eu === 'ml' && pu !== 'ml') return val / 1000.0;
+      return val;
+    }
+
+    function updateWtPreview() {
+      var v = Number($('wt-val').value || 0);
+      var u = $('wt-unit').value;
+      if (!isFinite(v) || v <= 0) {
+        $('wt-calc-out').textContent = 'Invalid';
+        return NaN;
+      }
+      var q = Math.round(toProductQty(v, u) * 1000) / 1000;
+      var lineAmt = Math.round(p.price_paise * q);
+      $('wt-calc-out').textContent = printer.fmtQty(q) + ' ' + p.unit + ' = ' + money(lineAmt);
+      return q;
+    }
+
+    updateWtPreview();
+    $('wt-val').addEventListener('input', updateWtPreview);
+    $('wt-unit').addEventListener('change', updateWtPreview);
+    document.querySelectorAll('[data-wt-preset]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        $('wt-val').value = b.getAttribute('data-wt-preset');
+        $('wt-unit').value = b.getAttribute('data-wt-pu');
+        updateWtPreview();
+      });
+    });
+    setTimeout(function () { if ($('wt-val')) { $('wt-val').focus(); $('wt-val').select(); } }, 40);
+    $('wt-apply-btn').addEventListener('click', function () {
+      var q = updateWtPreview();
+      if (!isFinite(q) || q < 0.001) return toast('Enter a valid weight/quantity (min 0.001)', 'warn');
+      var avail = availableStockFor(p);
+      if (!allowNegativeStock() && q > avail + 1e-6) {
+        return toast('Only ' + printer.fmtQty(avail) + ' ' + p.unit + ' in stock', 'warn');
+      }
+      line.qty = q;
+      closeModal();
+      refreshCartQuote();
+      toast('Updated ' + p.name + ' to ' + printer.fmtQty(q) + ' ' + p.unit, 'ok');
+    });
   }
 
   function renderQuoteSummary(q) {
@@ -1434,11 +1560,13 @@
             '<div><div class="small muted">Amount Payable (' + state.cart.length + ' items)</div><div class="small">GST: ' + money(quote.total_tax_paise) + '</div></div>' +
             '<div class="amt">' + money(total) + '</div>' +
           '</div>' +
-          '<div class="pay-method-tabs">' +
+          '<div class="pay-method-tabs" style="grid-template-columns:repeat(6,1fr);">' +
             '<button type="button" class="pay-tab' + (method === 'cash' ? ' active' : '') + '" data-pm="cash">Cash</button>' +
             '<button type="button" class="pay-tab' + (method === 'upi' ? ' active' : '') + '" data-pm="upi">UPI</button>' +
             '<button type="button" class="pay-tab' + (method === 'card' ? ' active' : '') + '" data-pm="card">Card</button>' +
             '<button type="button" class="pay-tab' + (method === 'split' ? ' active' : '') + '" data-pm="split">Split</button>' +
+            '<button type="button" class="pay-tab' + (method === 'partial' ? ' active' : '') + '" data-pm="partial">Partial</button>' +
+            '<button type="button" class="pay-tab' + (method === 'credit' ? ' active' : '') + '" data-pm="credit">Pay Later</button>' +
           '</div>' +
           '<div id="pm-cash-pane"' + (method !== 'cash' ? ' class="hidden"' : '') + '>' +
             '<div class="field"><label for="chk-tendered">Cash Tendered (' + esc(sym()) + ')</label><input id="chk-tendered" class="input tabular" type="number" step="0.01" min="0" value="' + esc(savedTendered) + '" style="font-size:17px;font-weight:700;" /></div>' +
@@ -1466,6 +1594,20 @@
               '<div class="field" style="justify-content:center;"><div class="small muted">Remaining</div><strong id="sp-rem" class="tabular">' + money(0) + '</strong></div>' +
             '</div>' +
           '</div>' +
+          '<div id="pm-partial-pane"' + (method !== 'partial' ? ' class="hidden"' : '') + '>' +
+            (!customer ? '<div class="small" style="color:var(--danger);margin-bottom:8px;"><strong>Customer required:</strong> Select or add a customer in the cart before saving a partial payment bill.</div>' : '<div class="small muted" style="margin-bottom:8px;">Customer: <strong>' + esc(customer.name) + '</strong>. Track balance installments on their Customer page.</div>') +
+            '<div class="form-grid">' +
+              '<div class="field"><label>Paid Now - Method</label><select id="pt-method" class="select"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option></select></div>' +
+              '<div class="field"><label>Paid Now (' + esc(sym()) + ')</label><input id="pt-paid" class="input tabular" type="number" min="0.01" step="0.01" value="0" /></div>' +
+            '</div>' +
+            '<div class="change-box" style="margin-top:8px;"><span>Balance Due Later</span><strong id="pt-due" class="tabular">' + money(total) + '</strong></div>' +
+          '</div>' +
+          '<div id="pm-credit-pane"' + (method !== 'credit' ? ' class="hidden"' : '') + ' style="padding:10px 12px;background:#fffbeb;border:1px solid #f5d08a;border-radius:var(--radius-sm);font-size:13px;">' +
+            (!customer
+              ? '<span style="color:#92400e;"><strong>Customer required:</strong> Select or add a customer in the cart before creating an unpaid / Pay Later bill.</span>'
+              : '<span style="color:#92400e;">Full amount <strong>' + money(total) + '</strong> will be recorded as <strong>Unpaid Balance</strong> under <strong>' + esc(customer.name) + '</strong>. Collect installments anytime from Customers.</span>') +
+          '</div>' +
+          (state.invoiceDate && !isEdit ? '<div class="backdate-banner" style="margin-top:10px;margin-bottom:0;"><span><strong>Invoice Date:</strong> ' + esc(state.invoiceDate) + ' (Backdated)</span></div>' : '') +
           '<div class="form-grid" style="margin-top:12px;">' +
             '<div class="field"><label for="chk-paper">Receipt Format</label>' +
               '<select id="chk-paper" class="select">' +
@@ -1526,8 +1668,19 @@
         $('sp-rem').style.color = rem === 0 ? 'var(--accent-ink)' : 'var(--danger)';
       }
 
+      function updatePartialDue() {
+        if (!$('pt-paid') || !$('pt-due')) return;
+        var p = parsePaiseStrict($('pt-paid').value || '0');
+        if (isNaN(p) || p < 0) {
+          $('pt-due').textContent = 'Invalid';
+          return;
+        }
+        $('pt-due').textContent = money(Math.max(0, total - p));
+      }
+
       updateCashChange();
       updateSplitRem();
+      updatePartialDue();
 
       document.querySelectorAll('.pay-tab').forEach(function (tab) {
         tab.addEventListener('click', function () {
@@ -1537,6 +1690,8 @@
           $('pm-upi-pane').classList.toggle('hidden', method !== 'upi');
           $('pm-card-pane').classList.toggle('hidden', method !== 'card');
           $('pm-split-pane').classList.toggle('hidden', method !== 'split');
+          if ($('pm-partial-pane')) $('pm-partial-pane').classList.toggle('hidden', method !== 'partial');
+          if ($('pm-credit-pane')) $('pm-credit-pane').classList.toggle('hidden', method !== 'credit');
         });
       });
 
@@ -1551,6 +1706,7 @@
       ['sp-cash', 'sp-upi', 'sp-card'].forEach(function (id) {
         $(id).addEventListener('input', updateSplitRem);
       });
+      if ($('pt-paid')) $('pt-paid').addEventListener('input', updatePartialDue);
       $('btn-back-preview').addEventListener('click', function () {
         paper = $('chk-paper').value;
         savedTendered = $('chk-tendered').value;
@@ -1588,6 +1744,24 @@
           if (cPaise + uPaise + kPaise !== total) {
             return toast('Split payment amounts must equal ' + money(total), 'warn');
           }
+        } else if (method === 'partial') {
+          if (!state.cartCustomerId) {
+            return toast('Please select or add a customer for partial payment bills', 'warn');
+          }
+          var ptAmt = parsePaiseStrict($('pt-paid').value || '0');
+          if (isNaN(ptAmt) || ptAmt <= 0 || ptAmt >= total) {
+            return toast('Enter an initial paid amount between 0 and ' + money(total), 'warn');
+          }
+          var ptM = $('pt-method').value;
+          if (ptM === 'upi') uPaise = ptAmt;
+          else if (ptM === 'card') kPaise = ptAmt;
+          else cPaise = ptAmt;
+          tendPaise = ptAmt;
+        } else if (method === 'credit') {
+          if (!state.cartCustomerId) {
+            return toast('Please select or add a customer for Pay Later / Unpaid bills', 'warn');
+          }
+          tendPaise = 0;
         }
         var basePayload = {
           items: cartToInputs(),
@@ -1606,7 +1780,7 @@
         $('confirm-pay-btn').disabled = true;
         var reqPromise = isEdit
           ? api.updateSale(Object.assign({ id: state.editingSaleId }, basePayload))
-          : api.checkout(Object.assign({ held_bill_id: state.resumedHoldId }, basePayload));
+          : api.checkout(Object.assign({ held_bill_id: state.resumedHoldId, invoice_date: state.invoiceDate || null }, basePayload));
 
         reqPromise.then(function (sale) {
           clearCart(false);
@@ -1760,9 +1934,16 @@
         return;
       }
       tb.innerHTML = rows.map(function (s) {
-        var stBadge = s.status === 'refunded'
-          ? '<span class="badge badge-red">Refunded</span>'
-          : '<span class="badge badge-green">Paid</span>';
+        var stBadge;
+        if (s.status === 'refunded') {
+          stBadge = '<span class="badge badge-red">Refunded</span>';
+        } else if ((s.balance_due_paise || 0) > 0) {
+          stBadge = s.payment_status === 'unpaid'
+            ? '<span class="badge badge-red">Unpaid (' + money(s.balance_due_paise) + ')</span>'
+            : '<span class="badge badge-amber">Partial (Due ' + money(s.balance_due_paise) + ')</span>';
+        } else {
+          stBadge = '<span class="badge badge-green">Paid</span>';
+        }
         return (
           '<tr>' +
             '<td class="mono" style="white-space:nowrap;"><strong>' + esc(s.invoice_no) + '</strong></td>' +
@@ -1776,6 +1957,9 @@
             '<td class="text-right" style="white-space:nowrap;">' +
               '<span style="display:inline-flex;gap:5px;">' +
               '<button type="button" class="btn btn-sm" data-view-sale="' + s.id + '">Receipt</button>' +
+              ((s.status === 'completed' && (s.balance_due_paise || 0) > 0)
+                ? '<button type="button" class="btn btn-sm btn-amber" data-pay-sale="' + s.id + '" data-inv-no="' + esc(s.invoice_no) + '" data-due="' + (s.balance_due_paise || 0) + '">Pay Due</button>'
+                : '') +
               (s.editable
                 ? '<button type="button" class="btn btn-sm" data-edit-sale="' + s.id + '">Edit</button>'
                 : '') +
@@ -1798,6 +1982,17 @@
           api.getSale(Number(b.getAttribute('data-view-sale'))).then(function (sale) {
             openReceiptModal(sale);
           }).catch(function (err) { toast(err.message, 'err'); });
+        });
+      });
+
+      tb.querySelectorAll('[data-pay-sale]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          openSalePaymentModal(
+            Number(b.getAttribute('data-pay-sale')),
+            b.getAttribute('data-inv-no'),
+            Number(b.getAttribute('data-due') || 0),
+            function () { loadInvoices(); }
+          );
         });
       });
 
@@ -2342,35 +2537,245 @@
   // Customers View
   // ---------------------------------------------------------------------------
 
+  function openBackdateBillModal() {
+    if (!isAdmin()) return toast('Only Store Admin or Super Admin can create backdated invoices', 'warn');
+    var minD = minusMonthsIso(3);
+    var maxD = todayIso();
+    openModal(
+      '<div class="modal-head"><h3>Create Backdated Invoice</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-body">' +
+        '<p class="small muted" style="margin-top:0;">Choose an invoice date up to <strong>3 months</strong> earlier (<strong>' + esc(minD) + '</strong> to <strong>' + esc(maxD) + '</strong>). Future dates are not allowed.</p>' +
+        '<div class="field"><label for="bd-date">Invoice Date *</label><input id="bd-date" class="input" type="date" min="' + esc(minD) + '" max="' + esc(maxD) + '" value="' + esc(state.invoiceDate || maxD) + '" /></div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-primary" id="btn-bd-start">Start Billing for Date</button>' +
+      '</div>'
+    );
+    setTimeout(function () { if ($('bd-date')) $('bd-date').focus(); }, 40);
+    $('btn-bd-start').addEventListener('click', function () {
+      var val = ($('bd-date').value || '').trim();
+      if (!val) return toast('Select an invoice date', 'warn');
+      if (val > maxD) return toast('Invoice date cannot be in the future', 'warn');
+      if (val < minD) return toast('Backdated date cannot be older than 3 months (min: ' + minD + ')', 'warn');
+      if (state.editingSaleId) clearCart(false);
+      state.invoiceDate = val === maxD ? null : val;
+      closeModal();
+      switchView('pos');
+      toast(state.invoiceDate ? ('Backdated billing active for ' + state.invoiceDate) : 'Billing set to today', 'ok');
+    });
+  }
+
+  function openSalePaymentModal(saleId, invoiceNo, balanceDuePaise, onDone) {
+    openModal(
+      '<div class="modal-head"><h3>Record Installment Payment</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-body">' +
+        '<p class="small" style="margin-top:0;">Invoice <strong class="mono">' + esc(invoiceNo) + '</strong> &mdash; Remaining Balance: <strong class="tabular" style="color:var(--danger);">' + money(balanceDuePaise) + '</strong></p>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label for="spay-amt">Amount Received (Rs.) *</label><input id="spay-amt" class="input tabular" type="number" step="0.01" min="0.01" max="' + (balanceDuePaise / 100).toFixed(2) + '" value="' + (balanceDuePaise / 100).toFixed(2) + '" /></div>' +
+          '<div class="field"><label for="spay-method">Payment Method</label><select id="spay-method" class="select"><option value="cash">CASH</option><option value="upi">UPI</option><option value="card">CARD</option><option value="bank">BANK</option></select></div>' +
+          '<div class="field"><label for="spay-date">Payment Date</label><input id="spay-date" class="input" type="date" value="' + esc(todayIso()) + '" /></div>' +
+          '<div class="field"><label for="spay-notes">Notes (optional)</label><input id="spay-notes" class="input" placeholder="e.g. 2nd installment / UPI ref" /></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-primary" id="btn-spay-save">Save Payment</button>' +
+      '</div>'
+    );
+    setTimeout(function () { if ($('spay-amt')) { $('spay-amt').focus(); $('spay-amt').select(); } }, 40);
+    $('btn-spay-save').addEventListener('click', function () {
+      var amtP = Math.round(Number($('spay-amt').value || 0) * 100);
+      if (!isFinite(amtP) || amtP <= 0) return toast('Enter a valid amount greater than zero', 'warn');
+      if (amtP > balanceDuePaise) return toast('Amount exceeds remaining balance of ' + money(balanceDuePaise), 'warn');
+      var btn = $('btn-spay-save');
+      btn.disabled = true;
+      api.recordSalePayment({
+        sale_id: saleId,
+        amount_paise: amtP,
+        payment_method: $('spay-method').value,
+        paid_at: $('spay-date').value || todayIso(),
+        notes: $('spay-notes').value || ''
+      }).then(function (updated) {
+        closeModal();
+        toast('Recorded ' + money(amtP) + ' for ' + updated.invoice_no + (updated.balance_due_paise === 0 ? ' (Fully Paid!)' : ''), 'ok');
+        if (typeof onDone === 'function') onDone(updated);
+      }).catch(function (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      });
+    });
+  }
+
   function loadCustomersView() {
     api.listCustomers($('cust-search').value).then(function (rows) {
+      var list = rows || [];
+      var totalDue = 0;
+      var dueCustomers = 0;
+      var totalSpent = 0;
+      list.forEach(function (c) {
+        totalSpent += c.total_spent_paise || 0;
+        if ((c.unpaid_balance_paise || 0) > 0) {
+          totalDue += c.unpaid_balance_paise || 0;
+          dueCustomers += 1;
+        }
+      });
+      if ($('cust-kpis')) {
+        $('cust-kpis').innerHTML =
+          '<div class="kpi-card"><div class="kpi-label">Customers</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Registered customer profiles</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(totalSpent) + '</div><div class="kpi-sub">Lifetime customer sales</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Unpaid Receivables</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Pending installment dues</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Accounts with Due</div><div class="kpi-value">' + dueCustomers + '</div><div class="kpi-sub">Click a row to collect</div></div>';
+      }
       var tb = $('customers-tbody');
-      if (!rows.length) {
-        tb.innerHTML = '<tr><td colspan="7" class="text-center muted" style="padding:24px;">No customers found.</td></tr>';
+      if (!list.length) {
+        tb.innerHTML = '<tr><td colspan="8" class="text-center muted" style="padding:24px;">No customers found.</td></tr>';
         return;
       }
-      tb.innerHTML = rows.map(function (c) {
+      tb.innerHTML = list.map(function (c) {
+        var due = c.unpaid_balance_paise || 0;
         return (
-          '<tr>' +
-            '<td><strong>' + esc(c.name) + '</strong>' + (c.address ? '<div class="small muted">' + esc(c.address) + '</div>' : '') + '</td>' +
+          '<tr class="clickable-row" data-open-cust="' + c.id + '">' +
+            '<td><a href="#" class="cust-link" data-open-cust="' + c.id + '">' + esc(c.name) + '</a>' + (c.address ? '<div class="small muted">' + esc(c.address) + '</div>' : '') + '</td>' +
             '<td>' + esc(c.phone || '-') + '</td>' +
             '<td class="mono small">' + esc(c.gstin || '-') + '</td>' +
             '<td>' + esc(c.state_code || '-') + '</td>' +
             '<td class="text-right tabular"><span class="badge badge-green">' + c.loyalty_points + ' pts</span></td>' +
             '<td class="text-right tabular"><strong>' + money(c.total_spent_paise) + '</strong></td>' +
-            '<td class="text-right"><button type="button" class="btn btn-sm" data-edit-cust="' + c.id + '">Edit</button></td>' +
+            '<td class="text-right tabular">' + (due > 0 ? '<span class="badge badge-red">' + money(due) + ' (' + (c.unpaid_bill_count || 0) + ')</span>' : '<span class="badge badge-gray">Rs. 0.00</span>') + '</td>' +
+            '<td class="text-right" style="white-space:nowrap;">' +
+              '<button type="button" class="btn btn-sm btn-primary" data-open-cust="' + c.id + '">View</button> ' +
+              '<button type="button" class="btn btn-sm" data-edit-cust="' + c.id + '">Edit</button>' +
+            '</td>' +
           '</tr>'
         );
       }).join('');
+      tb.querySelectorAll('[data-open-cust]').forEach(function (el) {
+        el.addEventListener('click', function (ev) {
+          if (ev.target && ev.target.hasAttribute('data-edit-cust')) return;
+          ev.preventDefault();
+          state.selectedCustomerId = Number(el.getAttribute('data-open-cust'));
+          state.cdTab = 'purchases';
+          switchView('customer-detail');
+        });
+      });
       tb.querySelectorAll('[data-edit-cust]').forEach(function (b) {
-        b.addEventListener('click', function () {
+        b.addEventListener('click', function (ev) {
+          ev.stopPropagation();
           var id = Number(b.getAttribute('data-edit-cust'));
-          var c = rows.filter(function (x) { return x.id === id; })[0];
+          var c = list.filter(function (x) { return x.id === id; })[0];
           if (c) openCustomerModal(c);
         });
       });
     }).catch(function (err) {
       toast(err.message || 'Failed to load customers', 'err');
+    });
+  }
+
+  function renderCustomerDetailTabs() {
+    document.querySelectorAll('[data-cd-tab]').forEach(function (t) {
+      t.classList.toggle('active', t.getAttribute('data-cd-tab') === state.cdTab);
+    });
+    if ($('cd-sales-wrap')) $('cd-sales-wrap').classList.toggle('hidden', state.cdTab === 'payments');
+    if ($('cd-payments-wrap')) $('cd-payments-wrap').classList.toggle('hidden', state.cdTab !== 'payments');
+  }
+
+  function loadCustomerDetailView(customerId) {
+    if (!customerId) return switchView('customers');
+    renderCustomerDetailTabs();
+    api.getCustomerDetail(customerId).then(function (d) {
+      var c = d.customer;
+      state.currentCustomerDetail = d;
+      if ($('cd-name')) $('cd-name').textContent = c.name;
+      if ($('cd-meta')) {
+        var parts = [];
+        if (c.phone) parts.push('Phone: ' + c.phone);
+        if (c.gstin) parts.push('GSTIN: ' + c.gstin);
+        if (c.state_code) parts.push('State: ' + c.state_code);
+        if (c.address) parts.push(c.address);
+        $('cd-meta').textContent = parts.length ? parts.join(' | ') : 'No contact details saved';
+      }
+      if ($('cd-kpis')) {
+        $('cd-kpis').innerHTML =
+          '<div class="kpi-card"><div class="kpi-label">Total Purchases</div><div class="kpi-value">' + d.total_bills + '</div><div class="kpi-sub">Active bills</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(d.total_spent_paise) + '</div><div class="kpi-sub">Points: ' + c.loyalty_points + '</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(d.total_paid_paise) + '</div><div class="kpi-sub">' + (d.payments || []).length + ' payment entries</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (d.total_due_paise > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(d.total_due_paise) + '</div><div class="kpi-sub">' + d.unpaid_bill_count + ' unpaid/partial bill(s)</div></div>';
+      }
+      var allSales = d.sales || [];
+      var shownSales = state.cdTab === 'unpaid'
+        ? allSales.filter(function (s) { return s.status === 'completed' && (s.balance_due_paise || 0) > 0; })
+        : allSales;
+      var stb = $('cd-sales-tbody');
+      if (stb) {
+        if (!shownSales.length) {
+          stb.innerHTML = '<tr><td colspan="8" class="text-center muted" style="padding:20px;">' +
+            (state.cdTab === 'unpaid' ? 'No unpaid or partial bills for this customer.' : 'No purchases recorded yet.') + '</td></tr>';
+        } else {
+          stb.innerHTML = shownSales.map(function (s) {
+            var stBadge;
+            if (s.status === 'refunded') stBadge = '<span class="badge badge-red">Refunded</span>';
+            else if ((s.balance_due_paise || 0) > 0) stBadge = s.payment_status === 'unpaid' ? '<span class="badge badge-red">Unpaid</span>' : '<span class="badge badge-amber">Partial</span>';
+            else stBadge = '<span class="badge badge-green">Paid</span>';
+            return (
+              '<tr>' +
+                '<td class="mono"><strong>' + esc(s.invoice_no) + '</strong></td>' +
+                '<td class="small">' + esc(s.created_at) + '</td>' +
+                '<td><span class="badge badge-blue">' + esc((s.payment_method || '').toUpperCase()) + '</span></td>' +
+                '<td class="text-right tabular"><strong>' + money(s.grand_total_paise) + '</strong></td>' +
+                '<td class="text-right tabular">' + money(s.paid_amount_paise) + '</td>' +
+                '<td class="text-right tabular" style="' + ((s.balance_due_paise || 0) > 0 ? 'color:var(--danger);font-weight:700;' : '') + '">' + money(s.balance_due_paise) + '</td>' +
+                '<td>' + stBadge + '</td>' +
+                '<td class="text-right" style="white-space:nowrap;">' +
+                  '<button type="button" class="btn btn-sm" data-cd-receipt="' + s.id + '">Receipt</button> ' +
+                  ((s.status === 'completed' && (s.balance_due_paise || 0) > 0)
+                    ? '<button type="button" class="btn btn-sm btn-amber" data-cd-pay="' + s.id + '" data-inv-no="' + esc(s.invoice_no) + '" data-due="' + s.balance_due_paise + '">Pay Installment</button>'
+                    : '') +
+                '</td>' +
+              '</tr>'
+            );
+          }).join('');
+          stb.querySelectorAll('[data-cd-receipt]').forEach(function (b) {
+            b.addEventListener('click', function () {
+              api.getSale(Number(b.getAttribute('data-cd-receipt'))).then(function (sale) { openReceiptModal(sale); }).catch(function (err) { toast(err.message, 'err'); });
+            });
+          });
+          stb.querySelectorAll('[data-cd-pay]').forEach(function (b) {
+            b.addEventListener('click', function () {
+              openSalePaymentModal(
+                Number(b.getAttribute('data-cd-pay')),
+                b.getAttribute('data-inv-no'),
+                Number(b.getAttribute('data-due') || 0),
+                function () { loadCustomerDetailView(customerId); loadCoreData(); }
+              );
+            });
+          });
+        }
+      }
+
+      var ptb = $('cd-payments-tbody');
+      var pays = d.payments || [];
+      if (ptb) {
+        if (!pays.length) {
+          ptb.innerHTML = '<tr><td colspan="6" class="text-center muted" style="padding:20px;">No payment records yet.</td></tr>';
+        } else {
+          ptb.innerHTML = pays.map(function (p) {
+            return (
+              '<tr>' +
+                '<td class="small mono">' + esc(p.paid_at) + '</td>' +
+                '<td class="mono"><strong>' + esc(p.invoice_no) + '</strong></td>' +
+                '<td><span class="badge badge-blue">' + esc((p.payment_method || '').toUpperCase()) + '</span></td>' +
+                '<td class="text-right tabular"><strong>' + money(p.amount_paise) + '</strong></td>' +
+                '<td class="small">' + esc(p.notes || '-') + '</td>' +
+                '<td class="small">' + esc(p.created_by || '-') + '</td>' +
+              '</tr>'
+            );
+          }).join('');
+        }
+      }
+    }).catch(function (err) {
+      toast(err.message || 'Failed to load customer details', 'err');
+      switchView('customers');
     });
   }
 
@@ -2532,37 +2937,54 @@
       limit: 250
     }).then(function (rows) {
       var list = rows || [];
-      var totalP = 0;
-      var cashP = 0;
-      var digitalP = 0;
+      var totalBilled = 0;
+      var totalPaid = 0;
+      var totalDue = 0;
+      var dueCount = 0;
       list.forEach(function (e) {
-        totalP += e.amount_paise || 0;
-        if (e.payment_method === 'cash') cashP += e.amount_paise || 0;
-        else digitalP += e.amount_paise || 0;
+        var amt = e.amount_paise || 0;
+        var paid = (e.paid_amount_paise !== undefined && e.paid_amount_paise !== null) ? e.paid_amount_paise : amt;
+        var bal = (e.balance_due_paise !== undefined && e.balance_due_paise !== null) ? e.balance_due_paise : 0;
+        totalBilled += amt;
+        totalPaid += paid;
+        if (bal > 0) {
+          totalDue += bal;
+          dueCount += 1;
+        }
       });
-      var truncNote = list.length >= 250 ? ' (showing first 250 - narrow dates for full total)' : '';
+      var truncNote = list.length >= 250 ? ' (first 250)' : '';
       $('exp-kpis').innerHTML =
-        '<div class="kpi-card"><div class="kpi-label">Total Expenses</div><div class="kpi-value" style="color:var(--danger);">' + money(totalP) + '</div><div class="kpi-sub">Filtered period outflow' + truncNote + '</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Cash Outflow</div><div class="kpi-value">' + money(cashP) + '</div><div class="kpi-sub">Paid from cash drawer</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">UPI / Card / Bank</div><div class="kpi-value">' + money(digitalP) + '</div><div class="kpi-sub">Digital / bank payouts</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Entries</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Recorded expense rows' + (list.length >= 250 ? ' (capped)' : '') + '</div></div>';
+        '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">' + list.length + ' bill(s)' + truncNote + '</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(totalPaid) + '</div><div class="kpi-sub">Installments paid so far</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">' + dueCount + ' unpaid/partial bill(s)</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">Entries</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Click Pay Due to log installment</div></div>';
 
       var tb = $('expenses-tbody');
       if (!list.length) {
-        tb.innerHTML = '<tr><td colspan="8" class="text-center muted" style="padding:26px;">No shop expenses recorded for this filter. Click <strong>+ Add Expense</strong> to start tracking.</td></tr>';
+        tb.innerHTML = '<tr><td colspan="9" class="text-center muted" style="padding:26px;">No shop expenses or bills recorded for this filter. Click <strong>+ Add Expense / Bill</strong> to start tracking.</td></tr>';
         return;
       }
       tb.innerHTML = list.map(function (e) {
+        var amt = e.amount_paise || 0;
+        var paid = (e.paid_amount_paise !== undefined && e.paid_amount_paise !== null) ? e.paid_amount_paise : amt;
+        var bal = (e.balance_due_paise !== undefined && e.balance_due_paise !== null) ? e.balance_due_paise : 0;
+        var status = e.status || (bal === 0 ? 'paid' : (paid > 0 ? 'partial' : 'unpaid'));
+        var stBadge = status === 'paid'
+          ? '<span class="badge badge-green">Paid</span>'
+          : (status === 'partial' ? '<span class="badge badge-amber">Partial</span>' : '<span class="badge badge-red">Unpaid</span>');
         return (
           '<tr>' +
             '<td class="small mono" style="white-space:nowrap;">' + esc(e.expense_date) + '</td>' +
             '<td><span class="badge badge-gray">' + esc(e.category) + '</span></td>' +
-            '<td><strong>' + esc(e.description) + '</strong>' + (e.notes ? '<div class="small muted">' + esc(e.notes) + '</div>' : '') + '</td>' +
-            '<td>' + esc(e.vendor || '-') + '</td>' +
-            '<td><span class="badge badge-blue">' + esc((e.payment_method || 'cash').toUpperCase()) + '</span></td>' +
-            '<td class="text-right tabular"><strong>' + money(e.amount_paise) + '</strong></td>' +
-            '<td class="small">' + esc(e.created_by || '-') + '</td>' +
+            '<td><strong>' + esc(e.description) + '</strong>' + (e.vendor ? '<div class="small muted">' + esc(e.vendor) + '</div>' : '') + (e.notes ? '<div class="small muted">' + esc(e.notes) + '</div>' : '') + '</td>' +
+            '<td>' + stBadge + '</td>' +
+            '<td class="text-right tabular"><strong>' + money(amt) + '</strong></td>' +
+            '<td class="text-right tabular">' + money(paid) + '</td>' +
+            '<td class="text-right tabular" style="' + (bal > 0 ? 'color:var(--danger);font-weight:700;' : '') + '">' + money(bal) + '</td>' +
+            '<td class="small mono" style="white-space:nowrap;">' + esc(e.due_date || '-') + '</td>' +
             '<td class="text-right" style="white-space:nowrap;">' +
+              (bal > 0 ? '<button type="button" class="btn btn-sm btn-amber" data-pay-exp="' + e.id + '">Pay Due</button> ' : '') +
+              '<button type="button" class="btn btn-sm" data-hist-exp="' + e.id + '">History</button> ' +
               '<button type="button" class="btn btn-sm" data-edit-exp="' + e.id + '">Edit</button> ' +
               '<button type="button" class="btn btn-sm" style="color:var(--danger);" data-del-exp="' + e.id + '">Delete</button>' +
             '</td>' +
@@ -2570,6 +2992,20 @@
         );
       }).join('');
 
+      tb.querySelectorAll('[data-pay-exp]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var id = Number(b.getAttribute('data-pay-exp'));
+          var row = list.filter(function (x) { return x.id === id; })[0];
+          if (row) openExpensePaymentModal(row);
+        });
+      });
+      tb.querySelectorAll('[data-hist-exp]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var id = Number(b.getAttribute('data-hist-exp'));
+          var row = list.filter(function (x) { return x.id === id; })[0];
+          if (row) openExpenseHistoryModal(row);
+        });
+      });
       tb.querySelectorAll('[data-edit-exp]').forEach(function (b) {
         b.addEventListener('click', function () {
           var id = Number(b.getAttribute('data-edit-exp'));
@@ -2595,16 +3031,76 @@
     }).catch(function (err) { toast(err.message, 'err'); });
   }
 
+  function openExpensePaymentModal(exp) {
+    var bal = exp.balance_due_paise || 0;
+    openModal(
+      '<div class="modal-head"><h3>Pay Expense Installment</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-body">' +
+        '<p class="small" style="margin-top:0;"><strong>' + esc(exp.description) + '</strong>' + (exp.vendor ? ' (' + esc(exp.vendor) + ')' : '') + '<br/>Total: ' + money(exp.amount_paise) + ' | Paid: ' + money(exp.paid_amount_paise) + ' | Remaining: <strong style="color:var(--danger);">' + money(bal) + '</strong></p>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label for="epay-amt">Installment Amount (Rs.) *</label><input id="epay-amt" class="input tabular" type="number" step="0.01" min="0.01" max="' + (bal / 100).toFixed(2) + '" value="' + (bal / 100).toFixed(2) + '" /></div>' +
+          '<div class="field"><label for="epay-method">Payment Method</label><select id="epay-method" class="select"><option value="cash">CASH</option><option value="upi">UPI</option><option value="card">CARD</option><option value="bank">BANK</option></select></div>' +
+          '<div class="field"><label for="epay-date">Payment Date</label><input id="epay-date" class="input" type="date" value="' + esc(todayIso()) + '" /></div>' +
+          '<div class="field"><label for="epay-notes">Notes (optional)</label><input id="epay-notes" class="input" placeholder="e.g. Receipt # / ref" /></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-primary" id="btn-epay-save">Record Payment</button>' +
+      '</div>'
+    );
+    setTimeout(function () { if ($('epay-amt')) { $('epay-amt').focus(); $('epay-amt').select(); } }, 40);
+    $('btn-epay-save').addEventListener('click', function () {
+      var amtP = Math.round(Number($('epay-amt').value || 0) * 100);
+      if (!isFinite(amtP) || amtP <= 0) return toast('Enter a valid amount greater than zero', 'warn');
+      if (amtP > bal) return toast('Amount exceeds remaining balance of ' + money(bal), 'warn');
+      var btn = $('btn-epay-save');
+      btn.disabled = true;
+      api.recordExpensePayment({
+        expense_id: exp.id,
+        amount_paise: amtP,
+        payment_method: $('epay-method').value,
+        paid_at: $('epay-date').value || todayIso(),
+        notes: $('epay-notes').value || ''
+      }).then(function (updated) {
+        closeModal();
+        loadExpensesView();
+        toast('Paid ' + money(amtP) + ' (remaining: ' + money(updated.balance_due_paise) + ')', 'ok');
+      }).catch(function (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      });
+    });
+  }
+
+  function openExpenseHistoryModal(exp) {
+    api.listExpensePayments(exp.id).then(function (pays) {
+      var rowsHtml = (pays && pays.length)
+        ? pays.map(function (p) {
+            return '<tr><td class="small mono">' + esc(p.paid_at) + '</td><td><span class="badge badge-blue">' + esc((p.payment_method || '').toUpperCase()) + '</span></td><td class="text-right tabular"><strong>' + money(p.amount_paise) + '</strong></td><td class="small">' + esc(p.notes || '-') + '</td><td class="small">' + esc(p.created_by || '-') + '</td></tr>';
+          }).join('')
+        : '<tr><td colspan="5" class="text-center muted" style="padding:16px;">No installment payments recorded yet.</td></tr>';
+      openModal(
+        '<div class="modal-head"><h3>Payment History</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+        '<div class="modal-body">' +
+          '<p class="small" style="margin-top:0;"><strong>' + esc(exp.description) + '</strong> | Total: ' + money(exp.amount_paise) + ' | Paid: ' + money(exp.paid_amount_paise) + ' | Balance Due: <strong style="color:' + ((exp.balance_due_paise || 0) > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(exp.balance_due_paise) + '</strong></p>' +
+          '<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Method</th><th class="text-right">Amount</th><th>Notes</th><th>By</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
+        '</div>' +
+        '<div class="modal-foot"><button type="button" class="btn btn-primary" data-close-modal>Close</button></div>'
+      );
+    }).catch(function (err) { toast(err.message, 'err'); });
+  }
+
   function openExpenseModal(exp) {
     var editing = Boolean(exp);
     var curCat = exp ? (exp.category || 'Miscellaneous') : 'Miscellaneous';
     var catOpts = EXPENSE_CATEGORIES.slice();
     if (catOpts.indexOf(curCat) === -1) catOpts.push(curCat);
     openModal(
-      '<div class="modal-head"><h3>' + (editing ? 'Edit Expense' : 'Add Shop Expense') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-head"><h3>' + (editing ? 'Edit Expense / Bill' : 'Add Shop Expense / Bill') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
       '<div class="modal-body">' +
         '<div class="form-grid">' +
-          '<div class="field"><label for="me-date">Date *</label><input id="me-date" class="input" type="date" value="' + esc(exp ? exp.expense_date : todayIso()) + '" /></div>' +
+          '<div class="field"><label for="me-date">Bill Date *</label><input id="me-date" class="input" type="date" value="' + esc(exp ? exp.expense_date : todayIso()) + '" /></div>' +
           '<div class="field"><label for="me-cat">Category</label>' +
             '<select id="me-cat" class="select">' +
               catOpts.map(function (c) {
@@ -2614,8 +3110,11 @@
             '</select>' +
             '<input id="me-cat-new" class="input hidden" style="margin-top:6px;" placeholder="Enter custom category" />' +
           '</div>' +
-          '<div class="field span-2"><label for="me-desc">Description *</label><input id="me-desc" class="input" value="' + esc(exp ? exp.description : '') + '" placeholder="e.g. Monthly shop electricity bill" /></div>' +
-          '<div class="field"><label for="me-amt">Amount (Rs.) *</label><input id="me-amt" class="input tabular" type="number" step="0.01" min="0.01" value="' + (exp ? (exp.amount_paise / 100).toFixed(2) : '') + '" placeholder="0.00" /></div>' +
+          '<div class="field span-2"><label for="me-desc">Description *</label><input id="me-desc" class="input" value="' + esc(exp ? exp.description : '') + '" placeholder="e.g. Monthly shop electricity bill / Supplier invoice" /></div>' +
+          '<div class="field"><label for="me-amt">Total Bill Amount (Rs.) *</label><input id="me-amt" class="input tabular" type="number" step="0.01" min="0.01" value="' + (exp ? (exp.amount_paise / 100).toFixed(2) : '') + '" placeholder="0.00" /></div>' +
+          (!editing
+            ? '<div class="field"><label for="me-init-paid">Paid Now (Rs., blank = full)</label><input id="me-init-paid" class="input tabular" type="number" step="0.01" min="0" placeholder="Leave blank if paid in full" /></div>'
+            : '<div class="field"><label>Already Paid</label><div class="input tabular" style="background:var(--surface-alt);">' + money(exp.paid_amount_paise) + '</div></div>') +
           '<div class="field"><label for="me-method">Payment Method</label>' +
             '<select id="me-method" class="select">' +
               ['cash', 'upi', 'card', 'bank'].map(function (m) {
@@ -2623,13 +3122,14 @@
               }).join('') +
             '</select>' +
           '</div>' +
-          '<div class="field"><label for="me-vendor">Vendor / Paid To</label><input id="me-vendor" class="input" value="' + esc(exp ? exp.vendor : '') + '" placeholder="Optional payee name" /></div>' +
-          '<div class="field"><label for="me-notes">Notes</label><input id="me-notes" class="input" value="' + esc(exp ? exp.notes : '') + '" placeholder="Receipt #, note..." /></div>' +
+          '<div class="field"><label for="me-due">Due Date (optional)</label><input id="me-due" class="input" type="date" value="' + esc(exp ? (exp.due_date || '') : '') + '" /></div>' +
+          '<div class="field"><label for="me-vendor">Vendor / Paid To</label><input id="me-vendor" class="input" value="' + esc(exp ? exp.vendor : '') + '" placeholder="Optional supplier/payee name" /></div>' +
+          '<div class="field"><label for="me-notes">Notes</label><input id="me-notes" class="input" value="' + esc(exp ? exp.notes : '') + '" placeholder="Bill #, installment terms..." /></div>' +
         '</div>' +
       '</div>' +
       '<div class="modal-foot">' +
         '<button type="button" class="btn" data-close-modal>Cancel</button>' +
-        '<button type="button" class="btn btn-primary" id="me-save">Save Expense</button>' +
+        '<button type="button" class="btn btn-primary" id="me-save">Save Bill / Expense</button>' +
       '</div>'
     );
     $('me-cat').addEventListener('change', function () {
@@ -2643,7 +3143,17 @@
       var category = selCat === '__new__' ? ($('me-cat-new').value || '').trim() : selCat;
       if (!category) return toast('Enter a category name', 'warn');
       var amtPaise = Math.round(Number($('me-amt').value || 0) * 100);
-      if (!isFinite(amtPaise) || amtPaise <= 0) return toast('Amount must be greater than zero', 'warn');
+      if (!isFinite(amtPaise) || amtPaise <= 0) return toast('Total bill amount must be greater than zero', 'warn');
+      var initPaid = null;
+      if (!editing && $('me-init-paid')) {
+        var rawInit = String($('me-init-paid').value || '').trim();
+        if (rawInit !== '') {
+          initPaid = Math.round(Number(rawInit) * 100);
+          if (!isFinite(initPaid) || initPaid < 0 || initPaid > amtPaise) {
+            return toast('Paid Now must be between 0 and total bill amount', 'warn');
+          }
+        }
+      }
       var btn = $('me-save');
       btn.disabled = true;
       api.upsertExpense({
@@ -2652,13 +3162,15 @@
         category: category,
         description: $('me-desc').value,
         amount_paise: amtPaise,
+        initial_paid_paise: initPaid,
+        due_date: $('me-due').value || '',
         payment_method: $('me-method').value,
         vendor: $('me-vendor').value,
         notes: $('me-notes').value
       }).then(function () {
         closeModal();
         loadExpensesView();
-        toast(editing ? 'Expense updated' : 'Expense saved', 'ok');
+        toast(editing ? 'Expense bill updated' : 'Expense bill saved', 'ok');
       }).catch(function (err) {
         btn.disabled = false;
         toast(err.message, 'err');
@@ -2782,6 +3294,7 @@
       x.classList.toggle('active', x.getAttribute('data-set-tab') === state.setTab);
     });
     if ($('set-appearance-wrap')) $('set-appearance-wrap').classList.toggle('hidden', state.setTab !== 'appearance');
+    if ($('set-feedback-wrap')) $('set-feedback-wrap').classList.toggle('hidden', state.setTab !== 'feedback');
     if ($('set-store-wrap')) $('set-store-wrap').classList.toggle('hidden', !(isAdmin() && state.setTab === 'store'));
     if ($('set-categories-wrap')) $('set-categories-wrap').classList.toggle('hidden', !(isAdmin() && state.setTab === 'categories'));
     if ($('set-updates-wrap')) $('set-updates-wrap').classList.toggle('hidden', !(isAdmin() && state.setTab === 'updates'));
@@ -2794,15 +3307,19 @@
     if (!isSuperAdmin()) return;
     api.listUsers().then(function (users) {
       $('users-tbody').innerHTML = users.map(function (u) {
+        var isSelf = Boolean(state.user && state.user.id === u.id);
         return (
           '<tr>' +
-            '<td class="mono"><strong>' + esc(u.username) + '</strong></td>' +
+            '<td class="mono"><strong>' + esc(u.username) + '</strong>' + (isSelf ? ' <span class="badge badge-gray">You</span>' : '') + '</td>' +
             '<td>' + esc(u.display_name) + '</td>' +
             '<td><span class="badge ' + roleBadgeClass(u.role) + '">' + esc(roleDisplayLabel(u.role)) + '</span></td>' +
             '<td class="small">' + esc(u.font_size || 'normal') + '</td>' +
             '<td><span class="badge ' + (u.active ? 'badge-green' : 'badge-red') + '">' + (u.active ? 'Active' : 'Disabled') + '</span></td>' +
             '<td class="small">' + esc(u.created_at) + '</td>' +
-            '<td class="text-right"><button type="button" class="btn btn-sm" data-edit-user="' + u.id + '">Edit</button></td>' +
+            '<td class="text-right" style="white-space:nowrap;">' +
+              '<button type="button" class="btn btn-sm" data-edit-user="' + u.id + '">Edit</button>' +
+              (!isSelf ? ' <button type="button" class="btn btn-sm" style="color:var(--danger);" data-del-user="' + u.id + '" data-del-uname="' + esc(u.username) + '">Delete</button>' : '') +
+            '</td>' +
           '</tr>'
         );
       }).join('');
@@ -2811,6 +3328,32 @@
           var id = Number(b.getAttribute('data-edit-user'));
           var u = users.filter(function (x) { return x.id === id; })[0];
           if (u) openUserModal(u);
+        });
+      });
+      $('users-tbody').querySelectorAll('[data-del-user]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var id = Number(b.getAttribute('data-del-user'));
+          var uname = b.getAttribute('data-del-uname') || 'user';
+          openModal(
+            '<div class="modal-head"><h3>Delete User</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+            '<div class="modal-body"><p class="small">Permanently delete user <strong class="mono">' + esc(uname) + '</strong>? Historical invoices and activity logs will keep the recorded username snapshot.</p></div>' +
+            '<div class="modal-foot">' +
+              '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+              '<button type="button" class="btn btn-danger" id="btn-confirm-del-user">Delete User</button>' +
+            '</div>'
+          );
+          $('btn-confirm-del-user').addEventListener('click', function () {
+            var cBtn = $('btn-confirm-del-user');
+            cBtn.disabled = true;
+            api.deleteUser(id).then(function () {
+              closeModal();
+              loadUsers();
+              toast('User "' + uname + '" deleted', 'ok');
+            }).catch(function (err) {
+              cBtn.disabled = false;
+              toast(err.message, 'err');
+            });
+          });
         });
       });
     }).catch(function (err) { toast(err.message, 'err'); });
@@ -3140,6 +3683,196 @@
     }).catch(function (err) { toast(err.message, 'err'); });
   }
 
+  function applyLogsSubTabVisibility() {
+    var tab = state.logsTab || 'system';
+    document.querySelectorAll('[data-logs-tab]').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-logs-tab') === tab);
+    });
+    if ($('logs-system-pane')) $('logs-system-pane').classList.toggle('hidden', tab !== 'system');
+    if ($('logs-activity-pane')) $('logs-activity-pane').classList.toggle('hidden', tab !== 'activity');
+    if ($('logs-errors-pane')) $('logs-errors-pane').classList.toggle('hidden', tab !== 'errors');
+  }
+
+  function loadLogsSubTab() {
+    if (!isSuperAdmin()) return;
+    applyLogsSubTabVisibility();
+    if (state.logsTab === 'activity') loadActivityLogsView();
+    else if (state.logsTab === 'errors') loadErrorReportsView();
+    else loadLogsView();
+  }
+
+  function loadActivityLogsView() {
+    if (!isSuperAdmin()) return;
+    var uSel = $('act-user-filter');
+    var curUser = uSel ? uSel.value : 'all';
+    api.listActivityUsers().then(function (users) {
+      if (uSel) {
+        uSel.innerHTML = '<option value="all">All Users</option>' +
+          (users || []).map(function (u) {
+            return '<option value="' + esc(u) + '"' + (u === curUser ? ' selected' : '') + '>' + esc(u) + '</option>';
+          }).join('');
+      }
+    }).catch(function () {});
+
+    api.listActivityLogs({
+      username: curUser && curUser !== 'all' ? curUser : '',
+      action: $('act-action-filter') && $('act-action-filter').value !== 'all' ? $('act-action-filter').value : '',
+      from: $('act-from') ? $('act-from').value : '',
+      to: $('act-to') ? $('act-to').value : '',
+      limit: 300
+    }).then(function (rows) {
+      var tb = $('activity-tbody');
+      if (!tb) return;
+      if (!rows || !rows.length) {
+        tb.innerHTML = '<tr><td colspan="6" class="text-center muted" style="padding:20px;">No user activity logs match this filter.</td></tr>';
+        return;
+      }
+      tb.innerHTML = rows.map(function (r) {
+        return (
+          '<tr>' +
+            '<td class="small mono" style="white-space:nowrap;">' + esc(r.created_at) + '</td>' +
+            '<td class="mono"><strong>' + esc(r.username || '-') + '</strong></td>' +
+            '<td><span class="badge ' + roleBadgeClass(r.role) + '">' + esc(roleDisplayLabel(r.role)) + '</span></td>' +
+            '<td><span class="badge badge-blue">' + esc(r.action) + '</span></td>' +
+            '<td class="small mono">' + esc((r.entity_type ? r.entity_type + ' ' : '') + (r.entity_id || '')) + '</td>' +
+            '<td class="small">' + esc(r.details || '') + '</td>' +
+          '</tr>'
+        );
+      }).join('');
+    }).catch(function (err) { toast(err.message, 'err'); });
+  }
+
+  function loadErrorReportsView() {
+    if (!isSuperAdmin()) return;
+    api.listErrorReports().then(function (res) {
+      var reports = (res && res.reports) || [];
+      if ($('err-meta')) {
+        $('err-meta').textContent = (res && res.has_issue_token)
+          ? 'GitHub Issues API token configured for ' + (res.repo || 'repository') + '. Pending reports retry every 5 minutes when online.'
+          : 'No GitHub Issues token configured - reports are stored locally and can be opened as pre-filled GitHub issues with one click.';
+      }
+      var tb = $('errors-tbody');
+      if (!tb) return;
+      if (!reports.length) {
+        tb.innerHTML = '<tr><td colspan="7" class="text-center muted" style="padding:20px;">No unhandled exceptions captured.</td></tr>';
+        return;
+      }
+      tb.innerHTML = reports.map(function (r) {
+        var cls = r.status === 'sent' ? 'badge-green' : (r.status === 'manual' ? 'badge-blue' : 'badge-amber');
+        return (
+          '<tr>' +
+            '<td class="small mono" style="white-space:nowrap;">' + esc(r.created_at) + '</td>' +
+            '<td><span class="badge badge-gray">' + esc(r.source || 'frontend') + '</span></td>' +
+            '<td><strong>' + esc(r.title) + '</strong><div class="small muted">' + esc(r.exception_msg) + '</div>' +
+              (r.last_error ? '<div class="small" style="color:var(--danger);margin-top:2px;">' + esc(r.last_error) + '</div>' : '') + '</td>' +
+            '<td class="small">' + esc(r.created_by || '-') + '</td>' +
+            '<td><span class="badge ' + cls + '">' + esc((r.status || 'pending').toUpperCase()) + '</span></td>' +
+            '<td class="small tabular">' + (r.attempts || 0) + '</td>' +
+            '<td class="text-right" style="white-space:nowrap;">' +
+              (r.status !== 'sent' ? '<button type="button" class="btn btn-sm btn-primary" data-err-retry="' + r.id + '">Retry</button> ' : '') +
+              (r.issue_url ? '<button type="button" class="btn btn-sm" data-err-open="' + esc(r.issue_url) + '">Open GH</button> ' : '') +
+              '<button type="button" class="btn btn-ghost btn-sm" data-err-del="' + r.id + '">Delete</button>' +
+            '</td>' +
+          '</tr>'
+        );
+      }).join('');
+      tb.querySelectorAll('[data-err-retry]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          b.disabled = true;
+          api.retryErrorReport(Number(b.getAttribute('data-err-retry'))).then(function (u) {
+            loadErrorReportsView();
+            if (u.status === 'sent') toast('Issue submitted to GitHub!', 'ok');
+            else if (u.status === 'manual') toast('Ready to open in GitHub browser', 'warn');
+            else toast('Still queued: ' + (u.last_error || 'offline'), 'warn');
+          }).catch(function (err) { b.disabled = false; toast(err.message, 'err'); });
+        });
+      });
+      tb.querySelectorAll('[data-err-open]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var url = b.getAttribute('data-err-open');
+          api.openErrorIssueUrl(url).then(function () {
+            toast('Opened GitHub issue page in browser', 'ok');
+          }).catch(function () {
+            window.open(url, '_blank');
+          });
+        });
+      });
+      tb.querySelectorAll('[data-err-del]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          if (!window.confirm('Delete this captured error report?')) return;
+          api.deleteErrorReport(Number(b.getAttribute('data-err-del'))).then(function () {
+            loadErrorReportsView();
+            toast('Error report deleted');
+          }).catch(function (err) { toast(err.message, 'err'); });
+        });
+      });
+    }).catch(function (err) { toast(err.message, 'err'); });
+  }
+
+  var errorPromptOpen = false;
+  function openUnhandledErrorModal(errInfo) {
+    if (errorPromptOpen || state.updateInstalling) return;
+    if (!state.user) return;
+    errorPromptOpen = true;
+    var title = String(errInfo.title || 'Unexpected Application Error').slice(0, 160);
+    var msg = String(errInfo.message || 'Unknown error');
+    var stack = String(errInfo.stack || '');
+    var sysInfo = 'UserAgent: ' + (navigator.userAgent || 'unknown') +
+      '\nView: ' + (state.activeView || 'unknown') +
+      '\nApp Version: v' + (state.appVersion || '1.0.6') +
+      '\nEdition: ' + (state.appEdition || 'retail') + ' (' + (state.appArch || 'x64') + ')';
+    openModal(
+      '<div class="modal-head"><h3>Unexpected Error Occurred</h3><button type="button" class="btn btn-ghost btn-sm" id="btn-err-modal-close">X</button></div>' +
+      '<div class="modal-body">' +
+        '<p class="small" style="margin-top:0;">Tilvo Smart Bills encountered an unhandled error. Would you like to send a diagnostic report to GitHub Issues (with error details, system info, and recent logs)? If you are offline, it will be saved securely and retried automatically once internet returns.</p>' +
+        '<div class="field" style="margin-bottom:8px;"><label>Summary</label><input id="ue-title" class="input" value="' + esc(title) + '" /></div>' +
+        '<div class="field" style="margin-bottom:8px;"><label>Error Details</label><pre class="err-detail-pre">' + esc(msg + (stack ? '\n\n' + stack : '')) + '</pre></div>' +
+        '<div class="small muted">Note: No passwords, customer data, or encryption keys are attached.</div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" id="btn-ue-dismiss">Don\'t Send</button>' +
+        '<button type="button" class="btn btn-primary" id="btn-ue-send">Send Issue Report</button>' +
+      '</div>'
+    );
+    function closeErrModal() {
+      errorPromptOpen = false;
+      closeModal();
+    }
+    if ($('btn-err-modal-close')) $('btn-err-modal-close').addEventListener('click', closeErrModal);
+    if ($('btn-ue-dismiss')) $('btn-ue-dismiss').addEventListener('click', closeErrModal);
+    if ($('btn-ue-send')) {
+      $('btn-ue-send').addEventListener('click', function () {
+        var btn = $('btn-ue-send');
+        btn.disabled = true;
+        btn.textContent = 'Checking Internet & Sending...';
+        api.submitErrorReport({
+          title: $('ue-title').value || title,
+          exception_msg: msg,
+          stack_or_context: stack,
+          source: 'frontend',
+          system_info: sysInfo,
+          log_excerpt: '',
+          submit_now: true
+        }).then(function (rep) {
+          errorPromptOpen = false;
+          closeModal();
+          if (rep.status === 'sent') {
+            toast('Issue reported to GitHub successfully!', 'ok');
+          } else if (rep.status === 'manual' && rep.issue_url) {
+            toast('Saved report. Opening GitHub New Issue page...', 'ok');
+            api.openErrorIssueUrl(rep.issue_url).catch(function () {});
+          } else {
+            toast('Offline - saved in DB queue and will auto-retry when internet connects.', 'warn');
+          }
+        }).catch(function (err) {
+          btn.disabled = false;
+          btn.textContent = 'Send Issue Report';
+          toast(err.message || 'Could not queue error report', 'err');
+        });
+      });
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Event Binding
   // ---------------------------------------------------------------------------
@@ -3224,18 +3957,22 @@
         state.selectedCategory = 'All';
         state.setTab = 'store';
         state.invTab = 'all';
+        state.logsTab = 'system';
+        state.invoiceDate = null;
+        state.selectedCustomerId = null;
+        state.currentCustomerDetail = null;
         state.lastLogsText = '';
         state.updateStatus = null;
         state.quoteSeq += 1;
         if ($('active-db-path')) $('active-db-path').textContent = '-';
         if ($('print-zone')) $('print-zone').innerHTML = '';
-        ['logs-viewer', 'logs-summary', 'backup-result', 'rep-kpis', 'exp-kpis', 'rep-pay-bar', 'rep-pay-legend', 'pos-categories', 'pos-product-grid'].forEach(function (id) {
+        ['logs-viewer', 'logs-summary', 'backup-result', 'rep-kpis', 'exp-kpis', 'cust-kpis', 'cd-kpis', 'rep-pay-bar', 'rep-pay-legend', 'pos-categories', 'pos-product-grid'].forEach(function (id) {
           if ($(id)) $(id).innerHTML = '';
         });
-        ['backups-tbody', 'users-tbody', 'expenses-tbody', 'invoices-tbody', 'feedback-tbody', 'held-bills-list', 'inventory-tbody', 'movements-tbody', 'customers-tbody', 'categories-tbody', 'rep-slabs-tbody', 'rep-hsn-tbody', 'rep-top-tbody'].forEach(function (id) {
+        ['backups-tbody', 'users-tbody', 'expenses-tbody', 'invoices-tbody', 'feedback-tbody', 'held-bills-list', 'inventory-tbody', 'movements-tbody', 'customers-tbody', 'cd-sales-tbody', 'cd-payments-tbody', 'categories-tbody', 'rep-slabs-tbody', 'rep-hsn-tbody', 'rep-top-tbody', 'activity-tbody', 'errors-tbody'].forEach(function (id) {
           if ($(id)) $(id).innerHTML = '';
         });
-        ['pos-search', 'inv-search', 'prod-search', 'cust-search', 'exp-search', 'fb-title', 'fb-desc', 'logs-filter', 'backup-dir'].forEach(function (id) {
+        ['pos-search', 'inv-search', 'prod-search', 'cust-search', 'exp-search', 'fb-title', 'fb-desc', 'logs-filter', 'backup-dir', 'err-issue-token'].forEach(function (id) {
           if ($(id)) $(id).value = '';
         });
         if ($('cart-customer')) $('cart-customer').innerHTML = '<option value="">Walk-in Customer (Intra-State)</option>';
@@ -3341,8 +4078,11 @@
     $('cart-items').addEventListener('click', function (e) {
       var dec = e.target.closest('[data-qdec]');
       var inc = e.target.closest('[data-qinc]');
+      var wt = e.target.closest('[data-qwt]');
       var del = e.target.closest('[data-qdel]');
-      if (dec) {
+      if (wt) {
+        openWeightModal(Number(wt.getAttribute('data-qwt')));
+      } else if (dec) {
         var i = Number(dec.getAttribute('data-qdec'));
         if (state.cart[i].qty > 1) state.cart[i].qty = Math.round((state.cart[i].qty - 1) * 1000) / 1000;
         else state.cart.splice(i, 1);
@@ -3626,6 +4366,42 @@
       });
     }
 
+    // Backdated bill controls (Task 6)
+    if ($('btn-inv-backdate')) {
+      $('btn-inv-backdate').addEventListener('click', openBackdateBillModal);
+    }
+    if ($('btn-pos-backdate-cancel')) {
+      $('btn-pos-backdate-cancel').addEventListener('click', function () {
+        state.invoiceDate = null;
+        updateBackdateBanner();
+        toast('Switched back to today\'s date');
+      });
+    }
+
+    // Customer Detail view controls (Task 7)
+    if ($('btn-cust-detail-back')) {
+      $('btn-cust-detail-back').addEventListener('click', function () {
+        switchView('customers');
+      });
+    }
+    if ($('btn-cd-refresh')) {
+      $('btn-cd-refresh').addEventListener('click', function () {
+        loadCustomerDetailView(state.selectedCustomerId);
+      });
+    }
+    if ($('btn-cd-edit')) {
+      $('btn-cd-edit').addEventListener('click', function () {
+        var c = state.currentCustomerDetail && state.currentCustomerDetail.customer;
+        if (c) openCustomerModal(c, function () { loadCustomerDetailView(c.id); loadCoreData(); });
+      });
+    }
+    document.querySelectorAll('[data-cd-tab]').forEach(function (t) {
+      t.addEventListener('click', function () {
+        state.cdTab = t.getAttribute('data-cd-tab');
+        loadCustomerDetailView(state.selectedCustomerId);
+      });
+    });
+
     // Settings
     document.querySelectorAll('[data-set-tab]').forEach(function (t) {
       t.addEventListener('click', function () {
@@ -3638,10 +4414,11 @@
         }
         state.setTab = tab;
         applySettingsTabVisibility();
+        if (state.setTab === 'feedback') loadFeedbackView();
         if (state.setTab === 'categories') loadCategoriesManage();
         if (state.setTab === 'users') loadUsers();
         if (state.setTab === 'backup') loadBackupsView();
-        if (state.setTab === 'logs') loadLogsView();
+        if (state.setTab === 'logs') loadLogsSubTab();
         if (state.setTab === 'updates') refreshUpdateStatus(false);
       });
     });
@@ -3744,6 +4521,24 @@
         });
       });
     }
+    if ($('btn-backup-browse')) {
+      $('btn-backup-browse').addEventListener('click', function () {
+        var btn = $('btn-backup-browse');
+        btn.disabled = true;
+        api.pickBackupFolder().then(function (res) {
+          if (res && res.path) {
+            if ($('backup-dir')) $('backup-dir').value = res.path;
+            toast('Selected backup folder: ' + res.path, 'ok');
+          } else if (res && res.cancelled) {
+            // User cancelled dialog
+          }
+        }).catch(function (err) {
+          toast(err.message || 'Folder picker unavailable; paste path manually', 'warn');
+        }).finally(function () {
+          btn.disabled = false;
+        });
+      });
+    }
     if ($('btn-backup-refresh')) {
       $('btn-backup-refresh').addEventListener('click', loadBackupsView);
     }
@@ -3751,9 +4546,9 @@
       var btn = $('btn-backup-now');
       btn.disabled = true;
       api.backupDb($('backup-dir').value).then(function (path) {
-        $('backup-result').textContent = 'Backup created at: ' + path;
+        $('backup-result').textContent = 'Backup created at: ' + path + ' (user activity & app logs exported alongside)';
         loadBackupsView();
-        toast('Database backup saved', 'ok');
+        toast('Database backup & user logs saved', 'ok');
       }).catch(function (err) {
         toast(err.message, 'err');
       }).finally(function () {
@@ -3761,7 +4556,36 @@
       });
     });
 
-    // Application Logs (Super Admin only)
+    // Application Logs, User Activity & Error Reports (Super Admin only)
+    document.querySelectorAll('[data-logs-tab]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.logsTab = b.getAttribute('data-logs-tab') || 'system';
+        loadLogsSubTab();
+      });
+    });
+    if ($('btn-act-refresh')) $('btn-act-refresh').addEventListener('click', loadActivityLogsView);
+    if ($('act-user-filter')) $('act-user-filter').addEventListener('change', loadActivityLogsView);
+    if ($('act-action-filter')) $('act-action-filter').addEventListener('change', loadActivityLogsView);
+    if ($('btn-err-refresh')) $('btn-err-refresh').addEventListener('click', loadErrorReportsView);
+    if ($('btn-err-save-token')) {
+      $('btn-err-save-token').addEventListener('click', function () {
+        var tok = ($('err-issue-token') && $('err-issue-token').value || '').trim();
+        if (!tok) return toast('Enter a GitHub Issues token first', 'warn');
+        api.saveIssueToken(tok, false).then(function () {
+          if ($('err-issue-token')) $('err-issue-token').value = '';
+          loadErrorReportsView();
+          toast('GitHub Issues token saved securely', 'ok');
+        }).catch(function (err) { toast(err.message, 'err'); });
+      });
+    }
+    if ($('btn-err-clear-token')) {
+      $('btn-err-clear-token').addEventListener('click', function () {
+        api.saveIssueToken('', true).then(function () {
+          loadErrorReportsView();
+          toast('GitHub Issues token cleared', 'ok');
+        }).catch(function (err) { toast(err.message, 'err'); });
+      });
+    }
     if ($('btn-logs-refresh')) $('btn-logs-refresh').addEventListener('click', loadLogsView);
     if ($('logs-lines')) $('logs-lines').addEventListener('change', loadLogsView);
     if ($('logs-level')) $('logs-level').addEventListener('change', renderLogsContent);
@@ -4028,6 +4852,26 @@
       showLogin();
     });
   }
+
+  // Global unhandled exception capture (Task 5)
+  window.addEventListener('error', function (ev) {
+    if (!ev) return;
+    var msg = ev.message || (ev.error && ev.error.message) || '';
+    if (!msg || /ResizeObserver/i.test(msg)) return;
+    var stack = (ev.error && ev.error.stack) || (ev.filename ? (ev.filename + ':' + ev.lineno + ':' + ev.colno) : '');
+    openUnhandledErrorModal({ title: msg, message: msg, stack: stack });
+  });
+  window.addEventListener('unhandledrejection', function (ev) {
+    if (!ev) return;
+    var reason = ev.reason;
+    if (!reason) return;
+    // Ignore expected 401/validation network rejections from normal form/session checks
+    if (reason && (reason.status === 401 || reason.status === 400 || reason.status === 403 || reason.status === 404 || reason.status === 409)) return;
+    var msg = (reason && reason.message) ? reason.message : String(reason);
+    if (!msg || msg === 'No session') return;
+    var stack = (reason && reason.stack) || '';
+    openUnhandledErrorModal({ title: 'Unhandled Promise Rejection: ' + msg.slice(0, 100), message: msg, stack: stack });
+  });
 
   // Boot
   bindEvents();

@@ -4,11 +4,13 @@ mod os_integration;
 mod updater;
 
 use pos_core::{
-    CheckoutRequest, CreateUserRequest, HoldBillRequest, InitialSetupRequest, PosError, PosService,
-    QuoteRequest, RepurchaseSaleRequest, RestoreBackupRequest, SaveBackupConfigRequest,
-    SaveUpdateConfigRequest, SetFontSizeRequest, StockAdjustmentRequest, StoreSettings,
-    SubmitFeedbackRequest, UpdateFeedbackStatusRequest, UpdateSaleRequest, UpdateUserRequest,
-    UpsertCategoryRequest, UpsertCustomerRequest, UpsertExpenseRequest, UpsertProductRequest,
+    CheckoutRequest, CreateErrorReportRequest, CreateUserRequest, ErrorReportEntry,
+    HoldBillRequest, InitialSetupRequest, PosError, PosService, QuoteRequest,
+    RecordExpensePaymentRequest, RecordSalePaymentRequest, RepurchaseSaleRequest,
+    RestoreBackupRequest, SaveBackupConfigRequest, SaveUpdateConfigRequest, SetFontSizeRequest,
+    StockAdjustmentRequest, StoreSettings, SubmitFeedbackRequest, UpdateFeedbackStatusRequest,
+    UpdateSaleRequest, UpdateUserRequest, UpsertCategoryRequest, UpsertCustomerRequest,
+    UpsertExpenseRequest, UpsertProductRequest,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -92,6 +94,114 @@ struct SkipVersionReq {
 struct OpenReleaseReq {
     #[serde(default)]
     url: String,
+}
+
+#[derive(Deserialize)]
+struct IssueTokenReq {
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    clear: bool,
+}
+
+fn read_recent_log_tail(db_path: &str, max_lines: usize) -> String {
+    let log_path = Path::new(db_path)
+        .parent()
+        .map(|p| p.join("tilvosmartbills.log"))
+        .unwrap_or_else(|| PathBuf::from("tilvosmartbills.log"));
+    let raw = fs::read_to_string(&log_path).unwrap_or_default();
+    let lines: Vec<&str> = raw.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join("\n")
+}
+
+fn collect_system_info() -> String {
+    format!(
+        "App: Tilvo Smart Bills v{}\nEdition: {}\nArch: {}\nOS: {} ({})\n",
+        updater::APP_VERSION,
+        updater::app_edition(),
+        updater::app_arch(),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
+}
+
+fn format_error_issue_body(report: &ErrorReportEntry) -> String {
+    let mut body = String::new();
+    body.push_str("### Unhandled Exception Report\n\n");
+    body.push_str(&format!("- **Source:** `{}`\n", report.source));
+    body.push_str(&format!("- **Reported At:** {}\n", report.created_at));
+    body.push_str(&format!("- **User:** {}\n\n", report.created_by));
+    body.push_str("#### Exception Message\n```\n");
+    body.push_str(&report.exception_msg);
+    body.push_str("\n```\n\n");
+    if !report.stack_or_context.trim().is_empty() {
+        body.push_str("#### Stack / Context\n```\n");
+        body.push_str(&report.stack_or_context);
+        body.push_str("\n```\n\n");
+    }
+    body.push_str("#### System Information\n```\n");
+    body.push_str(&report.system_info);
+    body.push_str("\n```\n\n");
+    if !report.log_excerpt.trim().is_empty() {
+        body.push_str("#### Recent Logs (Last 80 lines)\n```\n");
+        body.push_str(&report.log_excerpt);
+        body.push_str("\n```\n");
+    }
+    body
+}
+
+fn try_deliver_error_report(svc: &PosService, report: &ErrorReportEntry) -> ErrorReportEntry {
+    let (repo, token) = svc.load_issue_token_internal();
+    let body = format_error_issue_body(report);
+    match updater::submit_github_issue(&repo, &token, &report.title, &body) {
+        updater::IssueSubmitOutcome::Sent(issue_url) => {
+            log_event(
+                svc.db_path(),
+                "INFO",
+                "ERROR_REPORT",
+                &format!("Submitted GitHub issue for report #{}: {}", report.id, issue_url),
+            );
+            svc.update_error_report_delivery(report.id, "sent", "", &issue_url, true)
+                .unwrap_or_else(|_| report.clone())
+        }
+        updater::IssueSubmitOutcome::NeedsManualBrowser(manual_url) => {
+            log_event(
+                svc.db_path(),
+                "INFO",
+                "ERROR_REPORT",
+                &format!("Stored report #{} locally (no API token configured; pre-filled GitHub URL ready)", report.id),
+            );
+            svc.update_error_report_delivery(
+                report.id,
+                "manual",
+                "Online, no GitHub API token configured - click Open GitHub Issue to submit directly.",
+                &manual_url,
+                true,
+            )
+            .unwrap_or_else(|_| report.clone())
+        }
+        updater::IssueSubmitOutcome::Offline(msg) => {
+            log_event(
+                svc.db_path(),
+                "WARN",
+                "ERROR_REPORT",
+                &format!("Report #{} queued for retry (offline): {}", report.id, msg),
+            );
+            svc.update_error_report_delivery(report.id, "pending", &msg, "", true)
+                .unwrap_or_else(|_| report.clone())
+        }
+        updater::IssueSubmitOutcome::Failed(msg) => {
+            log_event(
+                svc.db_path(),
+                "ERROR",
+                "ERROR_REPORT",
+                &format!("Report #{} submission failed: {}", report.id, msg),
+            );
+            svc.update_error_report_delivery(report.id, "pending", &msg, "", true)
+                .unwrap_or_else(|_| report.clone())
+        }
+    }
 }
 
 const HTML_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
@@ -610,6 +720,9 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Post, "/api/users/update") => read_json::<UpdateUserRequest>(&mut req)
             .and_then(|b| svc.update_user(&token, b))
             .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/users/delete") => read_json::<IdReq>(&mut req)
+            .and_then(|b| svc.delete_user(&token, b.id))
+            .map(|_| json!({ "ok": true })),
 
         // Settings
         (Method::Get, "/api/settings") => svc
@@ -678,6 +791,11 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Get, "/api/customers") => svc
             .list_customers(&token, query.get("search").map(|s| s.as_str()))
             .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/customers/detail") => {
+            let id = query.get("id").and_then(|s| s.parse().ok()).unwrap_or(0);
+            svc.get_customer_detail(&token, id)
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
         (Method::Post, "/api/customers/upsert") => read_json::<UpsertCustomerRequest>(&mut req)
             .and_then(|b| svc.upsert_customer(&token, b))
             .and_then(|r| Ok(serde_json::to_value(r)?)),
@@ -715,6 +833,14 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Post, "/api/sales/repurchase") => read_json::<RepurchaseSaleRequest>(&mut req)
             .and_then(|b| svc.repurchase_sale(&token, b))
             .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/sales/payment") => read_json::<RecordSalePaymentRequest>(&mut req)
+            .and_then(|b| svc.record_sale_payment(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/sales/payments") => {
+            let sale_id = query.get("sale_id").and_then(|s| s.parse().ok()).unwrap_or(0);
+            svc.list_sale_payments(&token, sale_id)
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
         (Method::Get, "/api/sales/export-csv") => svc
             .export_sales_csv(
                 &token,
@@ -737,6 +863,14 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Post, "/api/expenses/upsert") => read_json::<UpsertExpenseRequest>(&mut req)
             .and_then(|b| svc.upsert_expense(&token, b))
             .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/expenses/payment") => read_json::<RecordExpensePaymentRequest>(&mut req)
+            .and_then(|b| svc.record_expense_payment(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/expenses/payments") => {
+            let exp_id = query.get("expense_id").and_then(|s| s.parse().ok()).unwrap_or(0);
+            svc.list_expense_payments(&token, exp_id)
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
         (Method::Post, "/api/expenses/delete") => read_json::<IdReq>(&mut req)
             .and_then(|b| svc.delete_expense(&token, b.id))
             .map(|_| json!({ "ok": true })),
@@ -779,6 +913,15 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Get, "/api/backups/config") => svc
             .get_backup_config(&token)
             .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/backups/pick-folder") => svc
+            .require_super_admin_token(&token)
+            .and_then(|_| {
+                match os_integration::pick_folder_dialog("Select Database Backup Folder") {
+                    Ok(Some(path)) => Ok(json!({ "path": path, "cancelled": false })),
+                    Ok(None) => Ok(json!({ "path": Value::Null, "cancelled": true })),
+                    Err(e) => Err(PosError::Validation(e)),
+                }
+            }),
         (Method::Post, "/api/backups/config") => read_json::<SaveBackupConfigRequest>(&mut req)
             .and_then(|b| svc.save_backup_config(&token, b))
             .and_then(|r| {
@@ -838,7 +981,97 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             .and_then(|b| svc.delete_feedback(&token, b.id))
             .map(|_| json!({ "ok": true })),
 
-        // Application Logs (Super Admin only)
+        // Application Logs & User Activity Logs (Super Admin only)
+        (Method::Get, "/api/activity-logs") => svc
+            .list_activity_logs(
+                &token,
+                query.get("username").map(|s| s.as_str()),
+                query.get("action").map(|s| s.as_str()),
+                query.get("from").map(|s| s.as_str()),
+                query.get("to").map(|s| s.as_str()),
+                query.get("limit").and_then(|s| s.parse().ok()).unwrap_or(200),
+            )
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/activity-logs/users") => svc
+            .list_activity_usernames(&token)
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+
+        // Unhandled Exception / Error Report Queue (Task 5)
+        (Method::Post, "/api/errors/report") => read_json::<CreateErrorReportRequest>(&mut req)
+            .and_then(|mut b| {
+                if b.system_info.trim().is_empty() {
+                    b.system_info = collect_system_info();
+                } else {
+                    b.system_info = format!("{}\n{}", collect_system_info(), b.system_info.trim());
+                }
+                if b.log_excerpt.trim().is_empty() {
+                    b.log_excerpt = read_recent_log_tail(svc.db_path(), 80);
+                }
+                let submit_now = b.submit_now;
+                let tok_opt = if token.trim().is_empty() { None } else { Some(token.as_str()) };
+                let created = svc.create_error_report(tok_opt, b)?;
+                log_event(
+                    svc.db_path(),
+                    "ERROR",
+                    "ERROR_REPORT",
+                    &format!("Captured unhandled exception report #{}: {}", created.id, created.title),
+                );
+                let final_entry = if submit_now {
+                    try_deliver_error_report(svc, &created)
+                } else {
+                    created
+                };
+                Ok(serde_json::to_value(final_entry)?)
+            }),
+        (Method::Get, "/api/errors/reports") => svc
+            .list_error_reports(&token)
+            .and_then(|r| {
+                let (repo, eff_tok) = svc.load_issue_token_internal();
+                let has_token = !eff_tok.is_empty() || env::var("POS_GITHUB_ISSUE_TOKEN").map(|v| !v.trim().is_empty()).unwrap_or(false);
+                Ok(json!({
+                    "repo": repo,
+                    "has_issue_token": has_token,
+                    "reports": r,
+                }))
+            }),
+        (Method::Post, "/api/errors/retry") => read_json::<IdReq>(&mut req)
+            .and_then(|b| {
+                let entry = svc.get_error_report_admin(&token, b.id)?;
+                let updated = try_deliver_error_report(svc, &entry);
+                Ok(serde_json::to_value(updated)?)
+            }),
+        (Method::Post, "/api/errors/delete") => read_json::<IdReq>(&mut req)
+            .and_then(|b| svc.delete_error_report(&token, b.id))
+            .map(|_| json!({ "ok": true })),
+        (Method::Post, "/api/errors/open-url") => read_json::<OpenReleaseReq>(&mut req)
+            .and_then(|b| {
+                let _ = svc.get_session(&token)?;
+                updater::open_github_issue_url(&b.url).map_err(PosError::Validation)?;
+                Ok(json!({ "ok": true }))
+            }),
+        (Method::Post, "/api/errors/save-token") => read_json::<IssueTokenReq>(&mut req)
+            .and_then(|b| {
+                let _su = svc.require_super_admin_token(&token)?;
+                let cur = svc.get_update_config(&token)?;
+                let req_save = SaveUpdateConfigRequest {
+                    repo: cur.repo,
+                    auto_check: cur.auto_check,
+                    github_token: None,
+                    clear_token: false,
+                    issue_github_token: if b.clear { None } else { Some(b.token) },
+                    clear_issue_token: b.clear,
+                    skipped_version: None,
+                };
+                let saved = svc.save_update_config(&token, req_save)?;
+                log_event(
+                    svc.db_path(),
+                    "INFO",
+                    "ERROR_REPORT",
+                    if b.clear { "Cleared GitHub issue reporting token" } else { "Saved GitHub issue reporting token" },
+                );
+                Ok(json!({ "ok": true, "has_issue_token": saved.has_issue_token }))
+            }),
+
         (Method::Get, "/api/logs") => svc.require_super_admin_token(&token).map(|_| {
             let max_lines: usize = query
                 .get("lines")
@@ -888,6 +1121,8 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 b.repo = current.repo;
                 b.github_token = None;
                 b.clear_token = false;
+                b.issue_github_token = None;
+                b.clear_issue_token = false;
                 svc.save_update_config(&token, b)
             })
             .map(|_| build_update_status(ctx, true)),
@@ -1534,6 +1769,61 @@ fn main() {
         });
     } else {
         log_event(&db_path, "INFO", "UPDATE", "Automatic startup update check is disabled");
+    }
+
+    // Install panic hook so unhandled Rust panics are logged to tilvosmartbills.log and DB queue
+    {
+        let panic_log_db = db_path.clone();
+        let panic_svc = Arc::clone(&svc);
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let msg = format!("{}", info);
+            log_event(&panic_log_db, "ERROR", "PANIC", &msg);
+            let _ = panic_svc.create_error_report(
+                None,
+                CreateErrorReportRequest {
+                    title: format!("Unhandled Rust panic: {}", msg.chars().take(100).collect::<String>()),
+                    exception_msg: msg.clone(),
+                    stack_or_context: "Backend server panic hook".to_string(),
+                    source: "backend".to_string(),
+                    system_info: collect_system_info(),
+                    log_excerpt: read_recent_log_tail(&panic_log_db, 80),
+                    submit_now: false,
+                },
+            );
+            default_hook(info);
+        }));
+    }
+
+    // Background retry worker for queued unhandled exception reports (checks every 5 min)
+    {
+        let svc_err = Arc::clone(&svc);
+        let err_log = db_path.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            loop {
+                if let Ok(pending) = svc_err.pending_error_reports(10) {
+                    if !pending.is_empty() {
+                        if updater::check_internet_connected() {
+                            log_event(
+                                &err_log,
+                                "INFO",
+                                "ERROR_REPORT",
+                                &format!("Internet connected - retrying {} queued error report(s)", pending.len()),
+                            );
+                            for report in pending {
+                                let updated = try_deliver_error_report(&svc_err, &report);
+                                // If still manual (no token), don't loop forever
+                                if updated.status == "manual" {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5 * 60));
+            }
+        });
     }
 
     // Daily scheduled encrypted backup thread (checks shortly after startup, then every 15 min)

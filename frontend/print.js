@@ -128,6 +128,11 @@
         '<div class="rcpt-row"><span>Cash Tendered</span><span>' + sym + fmtNum(sale.tendered_paise) + '</span></div>' +
         '<div class="rcpt-row"><span>Change Returned</span><span>' + sym + fmtNum(sale.change_paise) + '</span></div>';
     }
+    if ((sale.balance_due_paise || 0) > 0 || sale.payment_method === 'credit' || sale.payment_method === 'partial') {
+      payBreak +=
+        '<div class="rcpt-row"><span>Amount Paid</span><span>' + sym + fmtNum(sale.paid_amount_paise || 0) + '</span></div>' +
+        '<div class="rcpt-row"><span><strong>Balance Due</strong></span><span><strong>' + sym + fmtNum(sale.balance_due_paise || 0) + '</strong></span></div>';
+    }
     var stateLabel = formatStateLabel(settings.state_name, settings.state_code);
     var isRepurchased = Boolean(sale.repurchased_invoice_no || (sale.notes && sale.notes.indexOf('Repurchased') !== -1));
 
@@ -255,6 +260,9 @@
               : (sale.payment_method === 'cash' && sale.tendered_paise > 0
                   ? '<div class="a4-sub">Cash Tendered: ' + sym + fmtNum(sale.tendered_paise) + ' | Change: ' + sym + fmtNum(sale.change_paise) + '</div>'
                   : '')) +
+            (((sale.balance_due_paise || 0) > 0 || sale.payment_method === 'credit' || sale.payment_method === 'partial')
+              ? '<div class="a4-sub"><strong>Paid: ' + sym + fmtNum(sale.paid_amount_paise || 0) + ' | Balance Due: ' + sym + fmtNum(sale.balance_due_paise || 0) + '</strong></div>'
+              : '') +
           '</div>' +
         '</div>' +
         '<table class="a4-table">' +

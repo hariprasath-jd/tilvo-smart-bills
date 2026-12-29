@@ -344,6 +344,10 @@ pub struct Customer {
     pub address: String,
     pub loyalty_points: i64,
     pub total_spent_paise: i64,
+    #[serde(default)]
+    pub unpaid_balance_paise: i64,
+    #[serde(default)]
+    pub unpaid_bill_count: i64,
     pub created_at: String,
 }
 
@@ -531,6 +535,9 @@ pub struct CheckoutRequest {
     /// If resuming a held bill, pass its ID so checkout removes it atomically
     #[serde(default)]
     pub held_bill_id: Option<i64>,
+    /// Optional backdated invoice date in YYYY-MM-DD (admin only, up to 3 months ago)
+    #[serde(default)]
+    pub invoice_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -595,9 +602,19 @@ pub struct SaleRecord {
     pub refunded_by: Option<String>,
     #[serde(default)]
     pub refund_method: Option<String>,
+    #[serde(default)]
+    pub paid_amount_paise: i64,
+    #[serde(default)]
+    pub balance_due_paise: i64,
+    #[serde(default = "default_payment_status")]
+    pub payment_status: String,
     pub created_at: String,
     pub items: Vec<SaleItemRecord>,
     pub hsn_summary: Vec<HsnSummaryRow>,
+}
+
+fn default_payment_status() -> String {
+    "paid".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -610,6 +627,12 @@ pub struct SaleSummary {
     pub grand_total_paise: i64,
     pub total_tax_paise: i64,
     pub payment_method: String,
+    #[serde(default)]
+    pub paid_amount_paise: i64,
+    #[serde(default)]
+    pub balance_due_paise: i64,
+    #[serde(default = "default_payment_status")]
+    pub payment_status: String,
     pub status: String,
     pub created_at: String,
     pub editable: bool,
@@ -731,6 +754,10 @@ pub struct SalesReport {
     pub card_paise: i64,
     pub refund_total_paise: i64,
     pub total_expenses_paise: i64,
+    #[serde(default)]
+    pub pending_expense_due_paise: i64,
+    #[serde(default)]
+    pub customer_receivable_paise: i64,
     pub net_cash_flow_paise: i64,
     pub avg_bill_paise: i64,
     pub gst_slabs: Vec<GstSlabReportRow>,
@@ -778,6 +805,14 @@ pub struct ExpenseRecord {
     pub category: String,
     pub description: String,
     pub amount_paise: i64,
+    #[serde(default)]
+    pub paid_amount_paise: i64,
+    #[serde(default)]
+    pub balance_due_paise: i64,
+    #[serde(default)]
+    pub due_date: String,
+    #[serde(default = "default_payment_status")]
+    pub status: String,
     pub payment_method: String,
     pub vendor: String,
     pub notes: String,
@@ -793,6 +828,11 @@ pub struct UpsertExpenseRequest {
     pub category: String,
     pub description: String,
     pub amount_paise: i64,
+    /// Optional initial paid amount when creating a bill (defaults to full amount_paise)
+    #[serde(default)]
+    pub initial_paid_paise: Option<i64>,
+    #[serde(default)]
+    pub due_date: String,
     pub payment_method: String,
     #[serde(default)]
     pub vendor: String,
@@ -824,6 +864,8 @@ pub struct UpdateConfig {
     pub repo: String,
     pub auto_check: bool,
     pub has_token: bool,
+    #[serde(default)]
+    pub has_issue_token: bool,
     pub skipped_version: String,
     pub last_checked: String,
 }
@@ -836,6 +878,10 @@ pub struct SaveUpdateConfigRequest {
     pub github_token: Option<String>,
     #[serde(default)]
     pub clear_token: bool,
+    #[serde(default)]
+    pub issue_github_token: Option<String>,
+    #[serde(default)]
+    pub clear_issue_token: bool,
     #[serde(default)]
     pub skipped_version: Option<String>,
 }
@@ -908,4 +954,111 @@ pub struct SubmitFeedbackRequest {
 pub struct UpdateFeedbackStatusRequest {
     pub id: i64,
     pub status: String, // "open" | "resolved"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExpensePayment {
+    pub id: i64,
+    pub expense_id: i64,
+    pub amount_paise: i64,
+    pub payment_method: String,
+    pub paid_at: String,
+    pub notes: String,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordExpensePaymentRequest {
+    pub expense_id: i64,
+    pub amount_paise: i64,
+    pub payment_method: String,
+    #[serde(default)]
+    pub paid_at: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SalePayment {
+    pub id: i64,
+    pub sale_id: i64,
+    pub invoice_no: String,
+    pub customer_id: Option<i64>,
+    pub amount_paise: i64,
+    pub payment_method: String,
+    pub paid_at: String,
+    pub notes: String,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordSalePaymentRequest {
+    pub sale_id: i64,
+    pub amount_paise: i64,
+    pub payment_method: String,
+    #[serde(default)]
+    pub paid_at: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomerDetail {
+    pub customer: Customer,
+    pub total_bills: i64,
+    pub total_spent_paise: i64,
+    pub total_paid_paise: i64,
+    pub total_due_paise: i64,
+    pub unpaid_bill_count: i64,
+    pub sales: Vec<SaleSummary>,
+    pub payments: Vec<SalePayment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivityLogEntry {
+    pub id: i64,
+    pub user_id: Option<i64>,
+    pub username: String,
+    pub role: String,
+    pub action: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub details: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorReportEntry {
+    pub id: i64,
+    pub title: String,
+    pub exception_msg: String,
+    pub stack_or_context: String,
+    pub source: String,
+    pub system_info: String,
+    pub log_excerpt: String,
+    pub status: String, // "pending" | "sent" | "manual" | "failed"
+    pub attempts: i64,
+    pub last_error: String,
+    pub issue_url: String,
+    pub created_by: String,
+    pub created_at: String,
+    pub sent_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateErrorReportRequest {
+    pub title: String,
+    pub exception_msg: String,
+    #[serde(default)]
+    pub stack_or_context: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub system_info: String,
+    #[serde(default)]
+    pub log_excerpt: String,
+    #[serde(default)]
+    pub submit_now: bool,
 }

@@ -469,6 +469,29 @@ impl PosService {
     }
 
     // -------------------------------------------------------------------------
+    // Activity Logging Helper
+    // -------------------------------------------------------------------------
+
+    fn log_activity(
+        conn: &Connection,
+        user_id: Option<i64>,
+        username: &str,
+        role: &str,
+        action: &str,
+        entity_type: &str,
+        entity_id: &str,
+        details: &str,
+    ) {
+        let now = Self::now_str();
+        let details_trim: String = details.chars().take(600).collect();
+        let _ = conn.execute(
+            "INSERT INTO activity_logs (user_id, username, role, action, entity_type, entity_id, details, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![user_id, username, role, action, entity_type, entity_id, details_trim, now],
+        );
+    }
+
+    // -------------------------------------------------------------------------
     // Authentication & Users
     // -------------------------------------------------------------------------
 
@@ -521,6 +544,17 @@ impl PosService {
             "INSERT INTO sessions (token, user_id, created_at) VALUES (?1, ?2, ?3)",
             params![token, id, now],
         )?;
+        let role_enum = UserRole::from_db(&role);
+        Self::log_activity(
+            &conn,
+            Some(id),
+            &uname,
+            role_enum.as_str(),
+            "LOGIN",
+            "user",
+            &id.to_string(),
+            &format!("Signed in as {} ({})", uname, role_enum.as_str()),
+        );
         self.persist(&conn)?;
         let settings = Self::load_settings(&conn)?;
         Ok(LoginResponse {
@@ -529,7 +563,7 @@ impl PosService {
                 id,
                 username: uname,
                 display_name,
-                role: UserRole::from_db(&role),
+                role: role_enum,
                 active: true,
                 font_size: normalize_font_size(&font_size),
                 created_at,
@@ -540,6 +574,18 @@ impl PosService {
 
     pub fn logout(&self, token: &str) -> PosResult<()> {
         let conn = self.lock();
+        if let Ok(u) = Self::require_user(&conn, token) {
+            Self::log_activity(
+                &conn,
+                Some(u.id),
+                &u.username,
+                u.role.as_str(),
+                "LOGOUT",
+                "user",
+                &u.id.to_string(),
+                &format!("Signed out ({})", u.username),
+            );
+        }
         conn.execute("DELETE FROM sessions WHERE token = ?1", params![token.trim()])?;
         self.persist(&conn)?;
         Ok(())
@@ -587,7 +633,7 @@ impl PosService {
 
     pub fn create_user(&self, token: &str, req: CreateUserRequest) -> PosResult<User> {
         let conn = self.lock();
-        let _su = Self::require_super_admin(&conn, token)?;
+        let su = Self::require_super_admin(&conn, token)?;
         let username = req.username.trim().to_string();
         let display_name = req.display_name.trim().to_string();
         if username.len() < 3 {
@@ -626,6 +672,16 @@ impl PosService {
             ],
         )?;
         let id = conn.last_insert_rowid();
+        Self::log_activity(
+            &conn,
+            Some(su.id),
+            &su.username,
+            su.role.as_str(),
+            "USER_CREATE",
+            "user",
+            &id.to_string(),
+            &format!("Created user '{}' ({})", username, req.role.as_str()),
+        );
         self.persist(&conn)?;
         Ok(User {
             id,
@@ -729,8 +785,7 @@ impl PosService {
             )?;
         }
         tx.commit()?;
-        self.persist(&conn)?;
-        conn.query_row(
+        let updated = conn.query_row(
             "SELECT id, username, display_name, role, active, COALESCE(font_size, 'normal'), created_at FROM users WHERE id = ?1",
             params![req.id],
             |r| {
@@ -744,8 +799,73 @@ impl PosService {
                     created_at: r.get(6)?,
                 })
             },
-        )
-        .map_err(Into::into)
+        )?;
+        Self::log_activity(
+            &conn,
+            Some(su.id),
+            &su.username,
+            su.role.as_str(),
+            "USER_UPDATE",
+            "user",
+            &updated.id.to_string(),
+            &format!(
+                "Updated user '{}' (role={}, active={}, pw_reset={})",
+                updated.username,
+                updated.role.as_str(),
+                updated.active,
+                pw_changed
+            ),
+        );
+        self.persist(&conn)?;
+        Ok(updated)
+    }
+
+    pub fn delete_user(&self, token: &str, user_id: i64) -> PosResult<()> {
+        let conn = self.lock();
+        let su = Self::require_super_admin(&conn, token)?;
+        if user_id == su.id {
+            return Err(PosError::Validation(
+                "You cannot delete your own currently signed-in account".into(),
+            ));
+        }
+        let target: Option<(String, String, i64)> = conn
+            .query_row(
+                "SELECT username, role, active FROM users WHERE id = ?1",
+                params![user_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((uname, role_str, active)) = target else {
+            return Err(PosError::NotFound("User not found".into()));
+        };
+        if UserRole::from_db(&role_str).is_super_admin() && active != 0 {
+            let other_su: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM users WHERE role = 'superadmin' AND active = 1 AND id != ?1",
+                params![user_id],
+                |r| r.get(0),
+            )?;
+            if other_su == 0 {
+                return Err(PosError::Validation(
+                    "At least one active Super Admin account must remain".into(),
+                ));
+            }
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
+        tx.execute("DELETE FROM users WHERE id = ?1", params![user_id])?;
+        Self::log_activity(
+            &tx,
+            Some(su.id),
+            &su.username,
+            su.role.as_str(),
+            "USER_DELETE",
+            "user",
+            &user_id.to_string(),
+            &format!("Deleted user '{}' (role={})", uname, role_str),
+        );
+        tx.commit()?;
+        self.persist(&conn)?;
+        Ok(())
     }
 
     // -------------------------------------------------------------------------
@@ -828,16 +948,40 @@ impl PosService {
             _ => true,
         };
         let token = get_key("update_github_token").trim().to_string();
+        let issue_token = get_key("issue_github_token").trim().to_string();
         let skipped_version = get_key("update_skipped_version").trim().to_string();
         let last_checked = get_key("update_last_checked").trim().to_string();
         let cfg = UpdateConfig {
             repo,
             auto_check,
             has_token: !token.is_empty(),
+            has_issue_token: !issue_token.is_empty(),
             skipped_version,
             last_checked,
         };
         (cfg, token)
+    }
+
+    pub fn load_issue_token_internal(&self) -> (String, String) {
+        let conn = self.lock();
+        let get_key = |k: &str| -> String {
+            conn.query_row("SELECT value FROM settings WHERE key = ?", [k], |r| r.get(0))
+                .unwrap_or_default()
+        };
+        let repo_raw = get_key("update_repo");
+        let repo = if repo_raw.trim().is_empty() {
+            "hariprasath-jd/tilvo-smart-bills".to_string()
+        } else {
+            repo_raw.trim().to_string()
+        };
+        let issue_tok = get_key("issue_github_token").trim().to_string();
+        let upd_tok = get_key("update_github_token").trim().to_string();
+        let token = if !issue_tok.is_empty() {
+            issue_tok
+        } else {
+            upd_tok
+        };
+        (repo, token)
     }
 
     fn validate_update_repo(raw: &str) -> PosResult<String> {
@@ -901,6 +1045,20 @@ impl PosService {
             if !trimmed.is_empty() {
                 conn.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('update_github_token', ?)",
+                    [trimmed],
+                )?;
+            }
+        }
+        if req.clear_issue_token {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('issue_github_token', '')",
+                [],
+            )?;
+        } else if let Some(new_tok) = req.issue_github_token {
+            let trimmed = new_tok.trim();
+            if !trimmed.is_empty() {
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('issue_github_token', ?)",
                     [trimmed],
                 )?;
             }
@@ -1740,46 +1898,172 @@ impl PosService {
     // Customers
     // -------------------------------------------------------------------------
 
+    fn row_to_customer(r: &rusqlite::Row<'_>) -> rusqlite::Result<Customer> {
+        Ok(Customer {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            phone: r.get(2)?,
+            email: r.get(3)?,
+            gstin: r.get(4)?,
+            state_code: r.get(5)?,
+            address: r.get(6)?,
+            loyalty_points: r.get(7)?,
+            total_spent_paise: r.get(8)?,
+            unpaid_balance_paise: r.get(9)?,
+            unpaid_bill_count: r.get(10)?,
+            created_at: r.get(11)?,
+        })
+    }
+
     pub fn list_customers(&self, token: &str, search: Option<&str>) -> PosResult<Vec<Customer>> {
         let conn = self.lock();
         let _user = Self::require_user(&conn, token)?;
         let (sql, args) = if let Some(q) = search.filter(|s| !s.trim().is_empty()) {
             let pat = format!("%{}%", q.trim());
             (
-                "SELECT id, name, phone, email, gstin, state_code, address, loyalty_points, total_spent_paise, created_at
-                 FROM customers
-                 WHERE name LIKE ?1 OR phone LIKE ?1 OR gstin LIKE ?1 OR email LIKE ?1
-                 ORDER BY name ASC",
+                "SELECT c.id, c.name, c.phone, c.email, c.gstin, c.state_code, c.address,
+                        c.loyalty_points, c.total_spent_paise,
+                        COALESCE((SELECT SUM(s.balance_due_paise) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
+                        COALESCE((SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
+                        c.created_at
+                 FROM customers c
+                 WHERE c.name LIKE ?1 OR c.phone LIKE ?1 OR c.gstin LIKE ?1 OR c.email LIKE ?1
+                 ORDER BY c.name ASC",
                 vec![pat],
             )
         } else {
             (
-                "SELECT id, name, phone, email, gstin, state_code, address, loyalty_points, total_spent_paise, created_at
-                 FROM customers ORDER BY name ASC",
+                "SELECT c.id, c.name, c.phone, c.email, c.gstin, c.state_code, c.address,
+                        c.loyalty_points, c.total_spent_paise,
+                        COALESCE((SELECT SUM(s.balance_due_paise) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
+                        COALESCE((SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
+                        c.created_at
+                 FROM customers c ORDER BY c.name ASC",
                 vec![],
             )
         };
         let mut stmt = conn.prepare(sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
-            Ok(Customer {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                phone: r.get(2)?,
-                email: r.get(3)?,
-                gstin: r.get(4)?,
-                state_code: r.get(5)?,
-                address: r.get(6)?,
-                loyalty_points: r.get(7)?,
-                total_spent_paise: r.get(8)?,
-                created_at: r.get(9)?,
-            })
-        })?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), Self::row_to_customer)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_customer_detail(&self, token: &str, customer_id: i64) -> PosResult<CustomerDetail> {
+        let conn = self.lock();
+        let user = Self::require_user(&conn, token)?;
+        let customer = conn
+            .query_row(
+                "SELECT c.id, c.name, c.phone, c.email, c.gstin, c.state_code, c.address,
+                        c.loyalty_points, c.total_spent_paise,
+                        COALESCE((SELECT SUM(s.balance_due_paise) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
+                        COALESCE((SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
+                        c.created_at
+                 FROM customers c WHERE c.id = ?1",
+                params![customer_id],
+                Self::row_to_customer,
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Customer not found".into()))?;
+
+        let is_admin = user.role.is_admin_or_above();
+        let uid = user.id;
+        let mut s_stmt = conn.prepare(
+            "SELECT s.id, s.invoice_no, s.customer_name, s.cashier_name,
+                    (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id),
+                    s.grand_total_paise, s.total_tax_paise, s.payment_method,
+                    COALESCE(s.paid_amount_paise, s.grand_total_paise),
+                    COALESCE(s.balance_due_paise, 0),
+                    COALESCE(s.payment_status, 'paid'),
+                    s.status, s.created_at, s.cashier_id,
+                    (SELECT r.invoice_no FROM sales r WHERE r.repurchased_from_id = s.id LIMIT 1)
+             FROM sales s
+             WHERE s.customer_id = ?1
+             ORDER BY s.created_at DESC, s.id DESC",
+        )?;
+        let sales = s_stmt
+            .query_map(params![customer_id], |r| {
+                let status: String = r.get(11)?;
+                let created_at: String = r.get(12)?;
+                let cashier_id: Option<i64> = r.get(13)?;
+                let editable = status == "completed"
+                    && (is_admin || (cashier_id == Some(uid) && Self::is_within_one_hour(&created_at)));
+                Ok(SaleSummary {
+                    id: r.get(0)?,
+                    invoice_no: r.get(1)?,
+                    customer_name: r.get(2)?,
+                    cashier_name: r.get(3)?,
+                    item_count: r.get(4)?,
+                    grand_total_paise: r.get(5)?,
+                    total_tax_paise: r.get(6)?,
+                    payment_method: r.get(7)?,
+                    paid_amount_paise: r.get(8)?,
+                    balance_due_paise: r.get(9)?,
+                    payment_status: r.get(10)?,
+                    status,
+                    created_at,
+                    editable,
+                    repurchased_invoice_no: r.get(14)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut p_stmt = conn.prepare(
+            "SELECT sp.id, sp.sale_id, COALESCE(s.invoice_no, ''), sp.customer_id,
+                    sp.amount_paise, sp.payment_method, sp.paid_at, sp.notes,
+                    sp.created_by, sp.created_at
+             FROM sale_payments sp
+             LEFT JOIN sales s ON s.id = sp.sale_id
+             WHERE sp.customer_id = ?1 OR s.customer_id = ?1
+             ORDER BY sp.paid_at DESC, sp.id DESC",
+        )?;
+        let payments = p_stmt
+            .query_map(params![customer_id], |r| {
+                Ok(SalePayment {
+                    id: r.get(0)?,
+                    sale_id: r.get(1)?,
+                    invoice_no: r.get(2)?,
+                    customer_id: r.get(3)?,
+                    amount_paise: r.get(4)?,
+                    payment_method: r.get(5)?,
+                    paid_at: r.get(6)?,
+                    notes: r.get(7)?,
+                    created_by: r.get(8)?,
+                    created_at: r.get(9)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut total_bills: i64 = 0;
+        let mut total_spent_paise: i64 = 0;
+        let mut total_paid_paise: i64 = 0;
+        let mut total_due_paise: i64 = 0;
+        let mut unpaid_bill_count: i64 = 0;
+        for s in &sales {
+            if s.status == "completed" {
+                total_bills += 1;
+                total_spent_paise += s.grand_total_paise;
+                total_paid_paise += s.paid_amount_paise;
+                if s.balance_due_paise > 0 {
+                    total_due_paise += s.balance_due_paise;
+                    unpaid_bill_count += 1;
+                }
+            }
+        }
+
+        Ok(CustomerDetail {
+            customer,
+            total_bills,
+            total_spent_paise,
+            total_paid_paise,
+            total_due_paise,
+            unpaid_bill_count,
+            sales,
+            payments,
+        })
     }
 
     pub fn upsert_customer(&self, token: &str, req: UpsertCustomerRequest) -> PosResult<Customer> {
         let conn = self.lock();
-        let _user = Self::require_user(&conn, token)?;
+        let user = Self::require_user(&conn, token)?;
         let name = req.name.trim().to_string();
         if name.is_empty() {
             return Err(PosError::Validation("Customer name is required".into()));
@@ -1787,6 +2071,7 @@ impl PosService {
         let gstin = Self::validate_gstin(&req.gstin)?;
         let state_code = Self::validate_state_code(&req.state_code)?;
         let now = Self::now_str();
+        let is_edit = req.id.is_some();
         let id = if let Some(cid) = req.id {
             let affected = conn.execute(
                 "UPDATE customers SET name=?1, phone=?2, email=?3, gstin=?4, state_code=?5, address=?6 WHERE id=?7",
@@ -1820,32 +2105,33 @@ impl PosService {
             )?;
             conn.last_insert_rowid()
         };
+        Self::log_activity(
+            &conn,
+            Some(user.id),
+            &user.username,
+            user.role.as_str(),
+            if is_edit { "CUSTOMER_UPDATE" } else { "CUSTOMER_CREATE" },
+            "customer",
+            &id.to_string(),
+            &format!("{} customer '{}'", if is_edit { "Updated" } else { "Created" }, name),
+        );
         self.persist(&conn)?;
         conn.query_row(
-            "SELECT id, name, phone, email, gstin, state_code, address, loyalty_points, total_spent_paise, created_at
-             FROM customers WHERE id = ?1",
+            "SELECT c.id, c.name, c.phone, c.email, c.gstin, c.state_code, c.address,
+                    c.loyalty_points, c.total_spent_paise,
+                    COALESCE((SELECT SUM(s.balance_due_paise) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
+                    COALESCE((SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
+                    c.created_at
+             FROM customers c WHERE c.id = ?1",
             params![id],
-            |r| {
-                Ok(Customer {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    phone: r.get(2)?,
-                    email: r.get(3)?,
-                    gstin: r.get(4)?,
-                    state_code: r.get(5)?,
-                    address: r.get(6)?,
-                    loyalty_points: r.get(7)?,
-                    total_spent_paise: r.get(8)?,
-                    created_at: r.get(9)?,
-                })
-            },
+            Self::row_to_customer,
         )
         .map_err(Into::into)
     }
 
     pub fn delete_customer(&self, token: &str, customer_id: i64) -> PosResult<()> {
         let conn = self.lock();
-        let _admin = Self::require_admin(&conn, token)?;
+        let admin = Self::require_admin(&conn, token)?;
         let sale_count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM sales WHERE customer_id = ?1",
             params![customer_id],
@@ -1857,10 +2143,23 @@ impl PosService {
                 sale_count
             )));
         }
+        let name: String = conn
+            .query_row("SELECT name FROM customers WHERE id = ?1", params![customer_id], |r| r.get(0))
+            .unwrap_or_default();
         let affected = conn.execute("DELETE FROM customers WHERE id = ?1", params![customer_id])?;
         if affected == 0 {
             return Err(PosError::NotFound("Customer not found".into()));
         }
+        Self::log_activity(
+            &conn,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            "CUSTOMER_DELETE",
+            "customer",
+            &customer_id.to_string(),
+            &format!("Deleted customer '{}'", name),
+        );
         self.persist(&conn)?;
         Ok(())
     }
@@ -2014,6 +2313,42 @@ impl PosService {
         Ok(format!("{}{:04}", stem, last_seq + 1))
     }
 
+    /// Validates an optional backdated invoice date (YYYY-MM-DD):
+    /// must be <= today and >= today minus 3 calendar months.
+    /// Returns (effective_created_at, is_backdated).
+    fn resolve_invoice_timestamp(invoice_date: Option<&str>) -> PosResult<(String, bool)> {
+        let now_dt = Local::now();
+        let today = now_dt.date_naive();
+        let Some(raw) = invoice_date.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+            return Ok((now_dt.format("%Y-%m-%d %H:%M:%S").to_string(), false));
+        };
+        let valid_str = Self::validate_iso_date(raw)?;
+        let parsed = chrono::NaiveDate::parse_from_str(&valid_str, "%Y-%m-%d")
+            .map_err(|_| PosError::Validation("Invalid invoice date format (use YYYY-MM-DD)".into()))?;
+        if parsed > today {
+            return Err(PosError::Validation(
+                "Invoice date cannot be in the future".into(),
+            ));
+        }
+        let earliest = today
+            .checked_sub_months(chrono::Months::new(3))
+            .unwrap_or(today - chrono::Duration::days(90));
+        if parsed < earliest {
+            return Err(PosError::Validation(format!(
+                "Backdated invoice date cannot be older than 3 months (earliest allowed: {})",
+                earliest.format("%Y-%m-%d")
+            )));
+        }
+        if parsed == today {
+            Ok((now_dt.format("%Y-%m-%d %H:%M:%S").to_string(), false))
+        } else {
+            let hms = now_dt.format("%H:%M:%S").to_string();
+            Ok((format!("{} {}", valid_str, hms), true))
+        }
+    }
+
+    /// Resolves payment amounts and returns:
+    /// (method, cash_p, upi_p, card_p, tendered_p, change_p, paid_amount_p, balance_due_p, payment_status)
     fn resolve_payment_amounts(
         payment_method: &str,
         total: i64,
@@ -2021,9 +2356,9 @@ impl PosService {
         upi_paise: i64,
         card_paise: i64,
         tendered_paise: i64,
-    ) -> PosResult<(String, i64, i64, i64, i64, i64)> {
+    ) -> PosResult<(String, i64, i64, i64, i64, i64, i64, i64, String)> {
         let method = payment_method.trim().to_ascii_lowercase();
-        let tuple = match method.as_str() {
+        let (c, u, cd, tend, chg, paid, bal, pstatus) = match method.as_str() {
             "cash" => {
                 if tendered_paise < 0 {
                     return Err(PosError::Validation(
@@ -2040,10 +2375,10 @@ impl PosService {
                         "Cash tendered is less than grand total".into(),
                     ));
                 }
-                (total, 0, 0, tend, tend - total)
+                (total, 0, 0, tend, tend - total, total, 0, "paid")
             }
-            "upi" => (0, total, 0, total, 0),
-            "card" => (0, 0, total, total, 0),
+            "upi" => (0, total, 0, total, 0, total, 0, "paid"),
+            "card" => (0, 0, total, total, 0, total, 0, "paid"),
             "split" => {
                 if cash_paise < 0 || upi_paise < 0 || card_paise < 0 {
                     return Err(PosError::Validation(
@@ -2061,15 +2396,45 @@ impl PosService {
                         total as f64 / 100.0
                     )));
                 }
-                (cash_paise, upi_paise, card_paise, total, 0)
+                (cash_paise, upi_paise, card_paise, total, 0, total, 0, "paid")
+            }
+            "credit" => {
+                if total <= 0 {
+                    return Err(PosError::Validation(
+                        "Credit bill total must be greater than zero".into(),
+                    ));
+                }
+                (0, 0, 0, 0, 0, 0, total, "unpaid")
+            }
+            "partial" => {
+                if cash_paise < 0 || upi_paise < 0 || card_paise < 0 {
+                    return Err(PosError::Validation(
+                        "Partial payment amounts cannot be negative".into(),
+                    ));
+                }
+                let paid = cash_paise
+                    .checked_add(upi_paise)
+                    .and_then(|v| v.checked_add(card_paise))
+                    .ok_or_else(|| PosError::Validation("Partial payment overflow".into()))?;
+                if paid <= 0 {
+                    return Err(PosError::Validation(
+                        "Enter an initial paid amount greater than zero (or choose Pay Later / Unpaid)".into(),
+                    ));
+                }
+                if paid >= total {
+                    return Err(PosError::Validation(
+                        "Initial paid amount covers the full bill; use Cash/UPI/Card/Split instead".into(),
+                    ));
+                }
+                (cash_paise, upi_paise, card_paise, paid, 0, paid, total - paid, "partial")
             }
             _ => {
                 return Err(PosError::Validation(
-                    "Invalid payment method (use cash, upi, card, or split)".into(),
+                    "Invalid payment method (use cash, upi, card, split, partial, or credit)".into(),
                 ));
             }
         };
-        Ok((method, tuple.0, tuple.1, tuple.2, tuple.3, tuple.4))
+        Ok((method, c, u, cd, tend, chg, paid, bal, pstatus.to_string()))
     }
 
     fn resolve_customer_snapshot(
@@ -2100,6 +2465,14 @@ impl PosService {
         let user = Self::require_user(&conn, token)?;
         let settings = Self::load_settings(&conn)?;
 
+        let (effective_created_at, is_backdated) =
+            Self::resolve_invoice_timestamp(req.invoice_date.as_deref())?;
+        if is_backdated && !user.role.is_admin_or_above() {
+            return Err(PosError::Forbidden(
+                "Only Store Admin or Super Admin can create backdated invoices".into(),
+            ));
+        }
+
         let (quote, products) = Self::build_quote_internal(
             &conn,
             &req.items,
@@ -2112,14 +2485,20 @@ impl PosService {
         Self::ensure_stock_available(&settings, &req.items, &products, &HashMap::new())?;
 
         let total = quote.grand_total_paise;
-        let (method, cash_p, upi_p, card_p, tendered_p, change_p) = Self::resolve_payment_amounts(
-            &req.payment_method,
-            total,
-            req.cash_paise,
-            req.upi_paise,
-            req.card_paise,
-            req.tendered_paise,
-        )?;
+        let (method, cash_p, upi_p, card_p, tendered_p, change_p, paid_p, bal_p, pay_status) =
+            Self::resolve_payment_amounts(
+                &req.payment_method,
+                total,
+                req.cash_paise,
+                req.upi_paise,
+                req.card_paise,
+                req.tendered_paise,
+            )?;
+        if bal_p > 0 && req.customer_id.is_none() {
+            return Err(PosError::Validation(
+                "Please select or add a customer for unpaid / partial credit bills".into(),
+            ));
+        }
         let (cust_name, cust_phone, cust_gstin) =
             Self::resolve_customer_snapshot(&conn, req.customer_id)?;
         let stored_discount_value = match req.discount_type {
@@ -2131,6 +2510,16 @@ impl PosService {
         let tx = conn.unchecked_transaction()?;
         let invoice_no = Self::next_invoice_no(&tx, &settings.invoice_prefix)?;
         let now = Self::now_str();
+        let bill_notes = if is_backdated {
+            let tag = format!("[Backdated: {}]", &effective_created_at[..10]);
+            if req.notes.trim().is_empty() {
+                tag
+            } else {
+                format!("{} {}", req.notes.trim(), tag)
+            }
+        } else {
+            req.notes.trim().to_string()
+        };
 
         if let Some(hid) = req.held_bill_id {
             let deleted = tx.execute("DELETE FROM held_bills WHERE id = ?1", params![hid])?;
@@ -2149,6 +2538,7 @@ impl PosService {
                 cgst_paise, sgst_paise, igst_paise, total_tax_paise,
                 round_off_paise, grand_total_paise,
                 payment_method, cash_paise, upi_paise, card_paise, tendered_paise, change_paise,
+                paid_amount_paise, balance_due_paise, payment_status,
                 discount_type, discount_value, notes, status, created_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
@@ -2157,7 +2547,8 @@ impl PosService {
                 ?13, ?14, ?15, ?16,
                 ?17, ?18,
                 ?19, ?20, ?21, ?22, ?23, ?24,
-                ?25, ?26, ?27, 'completed', ?28
+                ?25, ?26, ?27,
+                ?28, ?29, ?30, 'completed', ?31
             )",
             params![
                 invoice_no,
@@ -2184,13 +2575,40 @@ impl PosService {
                 card_p,
                 tendered_p,
                 change_p,
+                paid_p,
+                bal_p,
+                pay_status,
                 req.discount_type.as_str(),
                 stored_discount_value,
-                req.notes.trim(),
-                now
+                bill_notes,
+                effective_created_at
             ],
         )?;
         let sale_id = tx.last_insert_rowid();
+
+        // Record initial installment payments for credit/partial or cash-flow tracking
+        let paid_date = &effective_created_at[..10];
+        if cash_p > 0 {
+            tx.execute(
+                "INSERT INTO sale_payments (sale_id, customer_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
+                 VALUES (?1, ?2, ?3, 'cash', ?4, 'Initial bill payment', ?5, ?6)",
+                params![sale_id, req.customer_id, cash_p, paid_date, user.display_name, now],
+            )?;
+        }
+        if upi_p > 0 {
+            tx.execute(
+                "INSERT INTO sale_payments (sale_id, customer_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
+                 VALUES (?1, ?2, ?3, 'upi', ?4, 'Initial bill payment', ?5, ?6)",
+                params![sale_id, req.customer_id, upi_p, paid_date, user.display_name, now],
+            )?;
+        }
+        if card_p > 0 {
+            tx.execute(
+                "INSERT INTO sale_payments (sale_id, customer_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
+                 VALUES (?1, ?2, ?3, 'card', ?4, 'Initial bill payment', ?5, ?6)",
+                params![sale_id, req.customer_id, card_p, paid_date, user.display_name, now],
+            )?;
+        }
 
         for line in &quote.lines {
             tx.execute(
@@ -2240,6 +2658,25 @@ impl PosService {
             )?;
         }
 
+        Self::log_activity(
+            &tx,
+            Some(user.id),
+            &user.username,
+            user.role.as_str(),
+            if is_backdated { "SALE_BACKDATED" } else { "SALE_CREATE" },
+            "sale",
+            &invoice_no,
+            &format!(
+                "Created invoice {} total=Rs.{:.2} paid=Rs.{:.2} due=Rs.{:.2} method={} date={}",
+                invoice_no,
+                total as f64 / 100.0,
+                paid_p as f64 / 100.0,
+                bal_p as f64 / 100.0,
+                method,
+                &effective_created_at[..10]
+            ),
+        );
+
         tx.commit()?;
         self.persist(&conn)?;
         Self::fetch_sale_by_id(&conn, sale_id)
@@ -2255,7 +2692,11 @@ impl PosService {
                         round_off_paise, grand_total_paise,
                         payment_method, cash_paise, upi_paise, card_paise, tendered_paise, change_paise,
                         discount_type, discount_value, notes, status,
-                        credit_note_no, refunded_at, refunded_by, refund_method, created_at
+                        credit_note_no, refunded_at, refunded_by, refund_method,
+                        COALESCE(paid_amount_paise, grand_total_paise),
+                        COALESCE(balance_due_paise, 0),
+                        COALESCE(payment_status, 'paid'),
+                        created_at
                  FROM sales WHERE id = ?1",
                 params![sale_id],
                 |r| {
@@ -2293,7 +2734,10 @@ impl PosService {
                         refunded_at: r.get(30)?,
                         refunded_by: r.get(31)?,
                         refund_method: r.get(32)?,
-                        created_at: r.get(33)?,
+                        paid_amount_paise: r.get(33)?,
+                        balance_due_paise: r.get(34)?,
+                        payment_status: r.get(35)?,
+                        created_at: r.get(36)?,
                         items: Vec::new(),
                         hsn_summary: Vec::new(),
                     })
@@ -2416,7 +2860,11 @@ impl PosService {
         let mut sql = String::from(
             "SELECT s.id, s.invoice_no, s.customer_name, s.cashier_name,
                     (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) AS item_count,
-                    s.grand_total_paise, s.total_tax_paise, s.payment_method, s.status, s.created_at, s.cashier_id,
+                    s.grand_total_paise, s.total_tax_paise, s.payment_method,
+                    COALESCE(s.paid_amount_paise, s.grand_total_paise),
+                    COALESCE(s.balance_due_paise, 0),
+                    COALESCE(s.payment_status, 'paid'),
+                    s.status, s.created_at, s.cashier_id,
                     (SELECT r.invoice_no FROM sales r WHERE r.repurchased_from_id = s.id LIMIT 1) AS repurchased_inv
              FROM sales s WHERE 1=1",
         );
@@ -2450,10 +2898,10 @@ impl PosService {
         let uid = user.id;
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
-            let status: String = r.get(8)?;
-            let created_at: String = r.get(9)?;
-            let cashier_id: Option<i64> = r.get(10)?;
-            let repurchased_invoice_no: Option<String> = r.get(11)?;
+            let status: String = r.get(11)?;
+            let created_at: String = r.get(12)?;
+            let cashier_id: Option<i64> = r.get(13)?;
+            let repurchased_invoice_no: Option<String> = r.get(14)?;
             let editable = status == "completed"
                 && (is_admin || (cashier_id == Some(uid) && Self::is_within_one_hour(&created_at)));
             Ok(SaleSummary {
@@ -2465,6 +2913,9 @@ impl PosService {
                 grand_total_paise: r.get(5)?,
                 total_tax_paise: r.get(6)?,
                 payment_method: r.get(7)?,
+                paid_amount_paise: r.get(8)?,
+                balance_due_paise: r.get(9)?,
+                payment_status: r.get(10)?,
                 status,
                 created_at,
                 editable,
@@ -2502,14 +2953,20 @@ impl PosService {
         Self::ensure_stock_available(&settings, &req.items, &products, &credited_back)?;
 
         let total = quote.grand_total_paise;
-        let (method, cash_p, upi_p, card_p, tendered_p, change_p) = Self::resolve_payment_amounts(
-            &req.payment_method,
-            total,
-            req.cash_paise,
-            req.upi_paise,
-            req.card_paise,
-            req.tendered_paise,
-        )?;
+        let (method, cash_p, upi_p, card_p, tendered_p, change_p, paid_p, bal_p, pay_status) =
+            Self::resolve_payment_amounts(
+                &req.payment_method,
+                total,
+                req.cash_paise,
+                req.upi_paise,
+                req.card_paise,
+                req.tendered_paise,
+            )?;
+        if bal_p > 0 && req.customer_id.is_none() {
+            return Err(PosError::Validation(
+                "Please select a customer for unpaid / partial credit bills".into(),
+            ));
+        }
         let (cust_name, cust_phone, cust_gstin) =
             Self::resolve_customer_snapshot(&conn, req.customer_id)?;
         let stored_discount_value = match req.discount_type {
@@ -2567,8 +3024,9 @@ impl PosService {
                 round_off_paise=?14, grand_total_paise=?15,
                 payment_method=?16, cash_paise=?17, upi_paise=?18, card_paise=?19,
                 tendered_paise=?20, change_paise=?21,
-                discount_type=?22, discount_value=?23, notes=?24
-             WHERE id=?25",
+                paid_amount_paise=?22, balance_due_paise=?23, payment_status=?24,
+                discount_type=?25, discount_value=?26, notes=?27
+             WHERE id=?28",
             params![
                 req.customer_id,
                 cust_name,
@@ -2591,6 +3049,9 @@ impl PosService {
                 card_p,
                 tendered_p,
                 change_p,
+                paid_p,
+                bal_p,
+                pay_status,
                 req.discount_type.as_str(),
                 stored_discount_value,
                 updated_notes,
@@ -2647,6 +3108,51 @@ impl PosService {
             )?;
         }
 
+        // Sync initial sale_payments rows if bill had no separate installment payments beyond creation
+        let existing_pay_count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM sale_payments WHERE sale_id = ?1",
+                params![req.id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if existing_pay_count <= 1 {
+            let _ = tx.execute("DELETE FROM sale_payments WHERE sale_id = ?1", params![req.id]);
+            let paid_date = existing.created_at.chars().take(10).collect::<String>();
+            if cash_p > 0 {
+                let _ = tx.execute(
+                    "INSERT INTO sale_payments (sale_id, customer_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
+                     VALUES (?1, ?2, ?3, 'cash', ?4, 'Updated bill payment', ?5, ?6)",
+                    params![req.id, req.customer_id, cash_p, paid_date, user.display_name, now],
+                );
+            }
+            if upi_p > 0 {
+                let _ = tx.execute(
+                    "INSERT INTO sale_payments (sale_id, customer_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
+                     VALUES (?1, ?2, ?3, 'upi', ?4, 'Updated bill payment', ?5, ?6)",
+                    params![req.id, req.customer_id, upi_p, paid_date, user.display_name, now],
+                );
+            }
+            if card_p > 0 {
+                let _ = tx.execute(
+                    "INSERT INTO sale_payments (sale_id, customer_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
+                     VALUES (?1, ?2, ?3, 'card', ?4, 'Updated bill payment', ?5, ?6)",
+                    params![req.id, req.customer_id, card_p, paid_date, user.display_name, now],
+                );
+            }
+        }
+
+        Self::log_activity(
+            &tx,
+            Some(user.id),
+            &user.username,
+            user.role.as_str(),
+            "SALE_EDIT",
+            "sale",
+            &existing.invoice_no,
+            &format!("Edited invoice {} new_total=Rs.{:.2}", existing.invoice_no, total as f64 / 100.0),
+        );
+
         tx.commit()?;
         self.persist(&conn)?;
         Self::fetch_sale_by_id(&conn, req.id)
@@ -2702,7 +3208,7 @@ impl PosService {
             .to_string()
         };
         tx.execute(
-            "UPDATE sales SET status = 'refunded', notes = ?1, credit_note_no = ?2, refunded_at = ?3, refunded_by = ?4, refund_method = ?5 WHERE id = ?6",
+            "UPDATE sales SET status = 'refunded', balance_due_paise = 0, payment_status = 'refunded', notes = ?1, credit_note_no = ?2, refunded_at = ?3, refunded_by = ?4, refund_method = ?5 WHERE id = ?6",
             params![new_notes, credit_note_no, now, admin.display_name, refund_method, sale_id],
         )?;
         tx.execute(
@@ -2743,9 +3249,146 @@ impl PosService {
                 params![sale.grand_total_paise, pts, cid],
             )?;
         }
+        Self::log_activity(
+            &tx,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            "SALE_REFUND",
+            "sale",
+            &sale.invoice_no,
+            &format!("Refunded {} (credit note {}, reason={})", sale.invoice_no, credit_note_no, reason.trim()),
+        );
         tx.commit()?;
         self.persist(&conn)?;
         Self::fetch_sale_by_id(&conn, sale_id)
+    }
+
+    pub fn record_sale_payment(
+        &self,
+        token: &str,
+        req: RecordSalePaymentRequest,
+    ) -> PosResult<SaleRecord> {
+        let conn = self.lock();
+        let user = Self::require_user(&conn, token)?;
+        if req.amount_paise <= 0 {
+            return Err(PosError::Validation(
+                "Installment payment amount must be greater than zero".into(),
+            ));
+        }
+        let method = req.payment_method.trim().to_ascii_lowercase();
+        if !matches!(method.as_str(), "cash" | "upi" | "card" | "bank") {
+            return Err(PosError::Validation(
+                "Invalid payment method (use cash, upi, card, or bank)".into(),
+            ));
+        }
+        let paid_at = if req.paid_at.trim().is_empty() {
+            Self::today_str()
+        } else {
+            Self::validate_iso_date(&req.paid_at)?
+        };
+        let sale = Self::fetch_sale_by_id(&conn, req.sale_id)?;
+        if sale.status != "completed" {
+            return Err(PosError::Conflict(
+                "Payments can only be recorded for active (non-refunded) bills".into(),
+            ));
+        }
+        if sale.balance_due_paise <= 0 {
+            return Err(PosError::Conflict("This bill is already fully paid".into()));
+        }
+        if req.amount_paise > sale.balance_due_paise {
+            return Err(PosError::Validation(format!(
+                "Payment (Rs.{:.2}) exceeds remaining balance (Rs.{:.2})",
+                req.amount_paise as f64 / 100.0,
+                sale.balance_due_paise as f64 / 100.0
+            )));
+        }
+        let new_paid = sale.paid_amount_paise + req.amount_paise;
+        let new_bal = (sale.grand_total_paise - new_paid).max(0);
+        let new_status = if new_bal == 0 { "paid" } else { "partial" };
+        let (dc, du, dcd) = match method.as_str() {
+            "cash" => (req.amount_paise, 0, 0),
+            "upi" | "bank" => (0, req.amount_paise, 0),
+            "card" => (0, 0, req.amount_paise),
+            _ => (0, 0, 0),
+        };
+        let now = Self::now_str();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO sale_payments (sale_id, customer_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                sale.id,
+                sale.customer_id,
+                req.amount_paise,
+                method,
+                paid_at,
+                req.notes.trim(),
+                user.display_name,
+                now
+            ],
+        )?;
+        tx.execute(
+            "UPDATE sales SET
+                cash_paise = cash_paise + ?1,
+                upi_paise = upi_paise + ?2,
+                card_paise = card_paise + ?3,
+                tendered_paise = tendered_paise + ?4,
+                paid_amount_paise = ?5,
+                balance_due_paise = ?6,
+                payment_status = ?7
+             WHERE id = ?8",
+            params![dc, du, dcd, req.amount_paise, new_paid, new_bal, new_status, sale.id],
+        )?;
+        Self::log_activity(
+            &tx,
+            Some(user.id),
+            &user.username,
+            user.role.as_str(),
+            "SALE_PAYMENT",
+            "sale",
+            &sale.invoice_no,
+            &format!(
+                "Collected installment Rs.{:.2} via {} for {} (remaining=Rs.{:.2})",
+                req.amount_paise as f64 / 100.0,
+                method,
+                sale.invoice_no,
+                new_bal as f64 / 100.0
+            ),
+        );
+        tx.commit()?;
+        self.persist(&conn)?;
+        Self::fetch_sale_by_id(&conn, sale.id)
+    }
+
+    pub fn list_sale_payments(&self, token: &str, sale_id: i64) -> PosResult<Vec<SalePayment>> {
+        let conn = self.lock();
+        let user = Self::require_user(&conn, token)?;
+        let sale = Self::fetch_sale_by_id(&conn, sale_id)?;
+        Self::ensure_sale_access(&user, &sale, "view")?;
+        let mut stmt = conn.prepare(
+            "SELECT sp.id, sp.sale_id, ?2, sp.customer_id,
+                    sp.amount_paise, sp.payment_method, sp.paid_at, sp.notes,
+                    sp.created_by, sp.created_at
+             FROM sale_payments sp
+             WHERE sp.sale_id = ?1
+             ORDER BY sp.paid_at DESC, sp.id DESC",
+        )?;
+        let rows = stmt.query_map(params![sale_id, sale.invoice_no], |r| {
+            Ok(SalePayment {
+                id: r.get(0)?,
+                sale_id: r.get(1)?,
+                invoice_no: r.get(2)?,
+                customer_id: r.get(3)?,
+                amount_paise: r.get(4)?,
+                payment_method: r.get(5)?,
+                paid_at: r.get(6)?,
+                notes: r.get(7)?,
+                created_by: r.get(8)?,
+                created_at: r.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn repurchase_sale(
@@ -2822,18 +3465,25 @@ impl PosService {
         };
 
         let total = quote.grand_total_paise;
-        let (method, cash_p, upi_p, card_p, tendered_p, change_p) = Self::resolve_payment_amounts(
-            &req.payment_method,
-            total,
-            req.cash_paise,
-            req.upi_paise,
-            req.card_paise,
-            req.tendered_paise,
-        )?;
+        let (method, cash_p, upi_p, card_p, tendered_p, change_p, paid_p, bal_p, pay_status) =
+            Self::resolve_payment_amounts(
+                &req.payment_method,
+                total,
+                req.cash_paise,
+                req.upi_paise,
+                req.card_paise,
+                req.tendered_paise,
+            )?;
+        if bal_p > 0 && existing.customer_id.is_none() {
+            return Err(PosError::Validation(
+                "Repurchased walk-in bill must be paid in full".into(),
+            ));
+        }
 
         let tx = conn.unchecked_transaction()?;
         let invoice_no = Self::next_invoice_no(&tx, &settings.invoice_prefix)?;
         let now = Self::now_str();
+        let paid_date = &now[..10];
         let notes = if req.notes.trim().is_empty() {
             format!("[Repurchase of {} by {}]", existing.invoice_no, admin.display_name)
         } else {
@@ -2853,6 +3503,7 @@ impl PosService {
                 cgst_paise, sgst_paise, igst_paise, total_tax_paise,
                 round_off_paise, grand_total_paise,
                 payment_method, cash_paise, upi_paise, card_paise, tendered_paise, change_paise,
+                paid_amount_paise, balance_due_paise, payment_status,
                 discount_type, discount_value, notes, status, repurchased_from_id, created_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
@@ -2861,7 +3512,8 @@ impl PosService {
                 ?13, ?14, ?15, ?16,
                 ?17, ?18,
                 ?19, ?20, ?21, ?22, ?23, ?24,
-                ?25, ?26, ?27, 'completed', ?28, ?29
+                ?25, ?26, ?27,
+                ?28, ?29, ?30, 'completed', ?31, ?32
             )",
             params![
                 invoice_no,
@@ -2888,6 +3540,9 @@ impl PosService {
                 card_p,
                 tendered_p,
                 change_p,
+                paid_p,
+                bal_p,
+                pay_status,
                 existing.discount_type.as_str(),
                 existing.discount_value,
                 notes,
@@ -2896,6 +3551,28 @@ impl PosService {
             ],
         )?;
         let new_sale_id = tx.last_insert_rowid();
+
+        if cash_p > 0 {
+            tx.execute(
+                "INSERT INTO sale_payments (sale_id, customer_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
+                 VALUES (?1, ?2, ?3, 'cash', ?4, 'Repurchase payment', ?5, ?6)",
+                params![new_sale_id, existing.customer_id, cash_p, paid_date, admin.display_name, now],
+            )?;
+        }
+        if upi_p > 0 {
+            tx.execute(
+                "INSERT INTO sale_payments (sale_id, customer_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
+                 VALUES (?1, ?2, ?3, 'upi', ?4, 'Repurchase payment', ?5, ?6)",
+                params![new_sale_id, existing.customer_id, upi_p, paid_date, admin.display_name, now],
+            )?;
+        }
+        if card_p > 0 {
+            tx.execute(
+                "INSERT INTO sale_payments (sale_id, customer_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
+                 VALUES (?1, ?2, ?3, 'card', ?4, 'Repurchase payment', ?5, ?6)",
+                params![new_sale_id, existing.customer_id, card_p, paid_date, admin.display_name, now],
+            )?;
+        }
 
         for line in &quote.lines {
             tx.execute(
@@ -2943,6 +3620,17 @@ impl PosService {
                 params![total, pts, cid],
             )?;
         }
+
+        Self::log_activity(
+            &tx,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            "SALE_REPURCHASE",
+            "sale",
+            &invoice_no,
+            &format!("Repurchased {} as {}", existing.invoice_no, invoice_no),
+        );
 
         tx.commit()?;
         self.persist(&conn)?;
@@ -3179,6 +3867,25 @@ impl PosService {
     // Shop Expenses Tracker (Admin Only)
     // -------------------------------------------------------------------------
 
+    fn row_to_expense(r: &rusqlite::Row<'_>) -> rusqlite::Result<ExpenseRecord> {
+        Ok(ExpenseRecord {
+            id: r.get(0)?,
+            expense_date: r.get(1)?,
+            category: r.get(2)?,
+            description: r.get(3)?,
+            amount_paise: r.get(4)?,
+            paid_amount_paise: r.get(5)?,
+            balance_due_paise: r.get(6)?,
+            due_date: r.get(7)?,
+            status: r.get(8)?,
+            payment_method: r.get(9)?,
+            vendor: r.get(10)?,
+            notes: r.get(11)?,
+            created_by: r.get(12)?,
+            created_at: r.get(13)?,
+        })
+    }
+
     pub fn list_expenses(
         &self,
         token: &str,
@@ -3193,6 +3900,10 @@ impl PosService {
 
         let mut sql = String::from(
             "SELECT id, expense_date, category, description, amount_paise,
+                    COALESCE(paid_amount_paise, amount_paise),
+                    COALESCE(balance_due_paise, 0),
+                    COALESCE(due_date, ''),
+                    COALESCE(status, 'paid'),
                     payment_method, vendor, notes, created_by, created_at
              FROM expenses WHERE 1=1",
         );
@@ -3222,20 +3933,7 @@ impl PosService {
         ));
 
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
-            Ok(ExpenseRecord {
-                id: r.get(0)?,
-                expense_date: r.get(1)?,
-                category: r.get(2)?,
-                description: r.get(3)?,
-                amount_paise: r.get(4)?,
-                payment_method: r.get(5)?,
-                vendor: r.get(6)?,
-                notes: r.get(7)?,
-                created_by: r.get(8)?,
-                created_at: r.get(9)?,
-            })
-        })?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), Self::row_to_expense)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -3263,6 +3961,11 @@ impl PosService {
         } else {
             Self::validate_iso_date(&req.expense_date)?
         };
+        let due_date = if req.due_date.trim().is_empty() {
+            String::new()
+        } else {
+            Self::validate_iso_date(&req.due_date)?
+        };
         let category = if req.category.trim().is_empty() {
             "General".to_string()
         } else {
@@ -3275,39 +3978,84 @@ impl PosService {
             ));
         }
         let now = Self::now_str();
+        let is_edit = req.id.is_some();
 
         let id = if let Some(eid) = req.id {
-            let affected = conn.execute(
+            let cur_paid: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(paid_amount_paise, amount_paise) FROM expenses WHERE id = ?1",
+                    params![eid],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| PosError::NotFound("Expense record not found".into()))?;
+            if req.amount_paise < cur_paid {
+                return Err(PosError::Validation(format!(
+                    "Total bill amount (Rs.{:.2}) cannot be less than already paid installments (Rs.{:.2})",
+                    req.amount_paise as f64 / 100.0,
+                    cur_paid as f64 / 100.0
+                )));
+            }
+            let bal = (req.amount_paise - cur_paid).max(0);
+            let status = if bal == 0 {
+                "paid"
+            } else if cur_paid > 0 {
+                "partial"
+            } else {
+                "unpaid"
+            };
+            conn.execute(
                 "UPDATE expenses
                  SET expense_date = ?1, category = ?2, description = ?3,
-                     amount_paise = ?4, payment_method = ?5, vendor = ?6, notes = ?7
-                 WHERE id = ?8",
+                     amount_paise = ?4, balance_due_paise = ?5, due_date = ?6,
+                     status = ?7, payment_method = ?8, vendor = ?9, notes = ?10
+                 WHERE id = ?11",
                 params![
                     expense_date,
                     category,
                     description,
                     req.amount_paise,
+                    bal,
+                    due_date,
+                    status,
                     method,
                     req.vendor.trim(),
                     req.notes.trim(),
                     eid
                 ],
             )?;
-            if affected == 0 {
-                return Err(PosError::NotFound("Expense record not found".into()));
-            }
             eid
         } else {
-            conn.execute(
+            let initial_paid = req.initial_paid_paise.unwrap_or(req.amount_paise);
+            if initial_paid < 0 || initial_paid > req.amount_paise {
+                return Err(PosError::Validation(
+                    "Initial paid amount must be between 0 and total bill amount".into(),
+                ));
+            }
+            let bal = req.amount_paise - initial_paid;
+            let status = if bal == 0 {
+                "paid"
+            } else if initial_paid > 0 {
+                "partial"
+            } else {
+                "unpaid"
+            };
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
                 "INSERT INTO expenses (
                     expense_date, category, description, amount_paise,
+                    paid_amount_paise, balance_due_paise, due_date, status,
                     payment_method, vendor, notes, created_by, created_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     expense_date,
                     category,
                     description,
                     req.amount_paise,
+                    initial_paid,
+                    bal,
+                    due_date,
+                    status,
                     method,
                     req.vendor.trim(),
                     req.notes.trim(),
@@ -3315,40 +4063,206 @@ impl PosService {
                     now
                 ],
             )?;
-            conn.last_insert_rowid()
+            let new_id = tx.last_insert_rowid();
+            if initial_paid > 0 {
+                tx.execute(
+                    "INSERT INTO expense_payments (expense_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        new_id,
+                        initial_paid,
+                        method,
+                        expense_date,
+                        if bal == 0 { "Full payment" } else { "Initial installment" },
+                        admin.display_name,
+                        now
+                    ],
+                )?;
+            }
+            tx.commit()?;
+            new_id
         };
+
+        Self::log_activity(
+            &conn,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            if is_edit { "EXPENSE_UPDATE" } else { "EXPENSE_CREATE" },
+            "expense",
+            &id.to_string(),
+            &format!(
+                "{} expense '{}' Rs.{:.2} ({})",
+                if is_edit { "Updated" } else { "Added" },
+                description,
+                req.amount_paise as f64 / 100.0,
+                category
+            ),
+        );
 
         self.persist(&conn)?;
         conn.query_row(
             "SELECT id, expense_date, category, description, amount_paise,
+                    COALESCE(paid_amount_paise, amount_paise),
+                    COALESCE(balance_due_paise, 0),
+                    COALESCE(due_date, ''),
+                    COALESCE(status, 'paid'),
                     payment_method, vendor, notes, created_by, created_at
              FROM expenses WHERE id = ?1",
             params![id],
-            |r| {
-                Ok(ExpenseRecord {
-                    id: r.get(0)?,
-                    expense_date: r.get(1)?,
-                    category: r.get(2)?,
-                    description: r.get(3)?,
-                    amount_paise: r.get(4)?,
-                    payment_method: r.get(5)?,
-                    vendor: r.get(6)?,
-                    notes: r.get(7)?,
-                    created_by: r.get(8)?,
-                    created_at: r.get(9)?,
-                })
-            },
+            Self::row_to_expense,
         )
         .map_err(Into::into)
     }
 
-    pub fn delete_expense(&self, token: &str, expense_id: i64) -> PosResult<()> {
+    pub fn record_expense_payment(
+        &self,
+        token: &str,
+        req: RecordExpensePaymentRequest,
+    ) -> PosResult<ExpenseRecord> {
+        let conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        if req.amount_paise <= 0 {
+            return Err(PosError::Validation(
+                "Installment payment amount must be greater than zero".into(),
+            ));
+        }
+        let method = req.payment_method.trim().to_ascii_lowercase();
+        if !matches!(method.as_str(), "cash" | "upi" | "card" | "bank") {
+            return Err(PosError::Validation(
+                "Invalid payment method (use cash, upi, card, or bank)".into(),
+            ));
+        }
+        let paid_at = if req.paid_at.trim().is_empty() {
+            Self::today_str()
+        } else {
+            Self::validate_iso_date(&req.paid_at)?
+        };
+        let exp: ExpenseRecord = conn
+            .query_row(
+                "SELECT id, expense_date, category, description, amount_paise,
+                        COALESCE(paid_amount_paise, amount_paise),
+                        COALESCE(balance_due_paise, 0),
+                        COALESCE(due_date, ''),
+                        COALESCE(status, 'paid'),
+                        payment_method, vendor, notes, created_by, created_at
+                 FROM expenses WHERE id = ?1",
+                params![req.expense_id],
+                Self::row_to_expense,
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Expense record not found".into()))?;
+        if exp.balance_due_paise <= 0 {
+            return Err(PosError::Conflict("This expense bill is already fully paid".into()));
+        }
+        if req.amount_paise > exp.balance_due_paise {
+            return Err(PosError::Validation(format!(
+                "Payment (Rs.{:.2}) exceeds remaining balance (Rs.{:.2})",
+                req.amount_paise as f64 / 100.0,
+                exp.balance_due_paise as f64 / 100.0
+            )));
+        }
+        let new_paid = exp.paid_amount_paise + req.amount_paise;
+        let new_bal = (exp.amount_paise - new_paid).max(0);
+        let new_status = if new_bal == 0 { "paid" } else { "partial" };
+        let now = Self::now_str();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO expense_payments (expense_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                exp.id,
+                req.amount_paise,
+                method,
+                paid_at,
+                req.notes.trim(),
+                admin.display_name,
+                now
+            ],
+        )?;
+        tx.execute(
+            "UPDATE expenses SET paid_amount_paise = ?1, balance_due_paise = ?2, status = ?3 WHERE id = ?4",
+            params![new_paid, new_bal, new_status, exp.id],
+        )?;
+        Self::log_activity(
+            &tx,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            "EXPENSE_PAYMENT",
+            "expense",
+            &exp.id.to_string(),
+            &format!(
+                "Paid installment Rs.{:.2} via {} for '{}' (remaining=Rs.{:.2})",
+                req.amount_paise as f64 / 100.0,
+                method,
+                exp.description,
+                new_bal as f64 / 100.0
+            ),
+        );
+        tx.commit()?;
+        self.persist(&conn)?;
+        conn.query_row(
+            "SELECT id, expense_date, category, description, amount_paise,
+                    COALESCE(paid_amount_paise, amount_paise),
+                    COALESCE(balance_due_paise, 0),
+                    COALESCE(due_date, ''),
+                    COALESCE(status, 'paid'),
+                    payment_method, vendor, notes, created_by, created_at
+             FROM expenses WHERE id = ?1",
+            params![exp.id],
+            Self::row_to_expense,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn list_expense_payments(
+        &self,
+        token: &str,
+        expense_id: i64,
+    ) -> PosResult<Vec<ExpensePayment>> {
         let conn = self.lock();
         let _admin = Self::require_admin(&conn, token)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, expense_id, amount_paise, payment_method, paid_at, notes, created_by, created_at
+             FROM expense_payments WHERE expense_id = ?1
+             ORDER BY paid_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![expense_id], |r| {
+            Ok(ExpensePayment {
+                id: r.get(0)?,
+                expense_id: r.get(1)?,
+                amount_paise: r.get(2)?,
+                payment_method: r.get(3)?,
+                paid_at: r.get(4)?,
+                notes: r.get(5)?,
+                created_by: r.get(6)?,
+                created_at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn delete_expense(&self, token: &str, expense_id: i64) -> PosResult<()> {
+        let conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        let desc: String = conn
+            .query_row("SELECT description FROM expenses WHERE id = ?1", params![expense_id], |r| r.get(0))
+            .unwrap_or_default();
         let affected = conn.execute("DELETE FROM expenses WHERE id = ?1", params![expense_id])?;
         if affected == 0 {
             return Err(PosError::NotFound("Expense record not found".into()));
         }
+        Self::log_activity(
+            &conn,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            "EXPENSE_DELETE",
+            "expense",
+            &expense_id.to_string(),
+            &format!("Deleted expense '{}'", desc),
+        );
         self.persist(&conn)?;
         Ok(())
     }
@@ -3368,6 +4282,10 @@ impl PosService {
             "vendor",
             "payment_method",
             "amount_inr",
+            "paid_inr",
+            "balance_due_inr",
+            "status",
+            "due_date",
             "notes",
             "created_by",
         ])?;
@@ -3379,6 +4297,10 @@ impl PosService {
                 Self::csv_safe(e.vendor),
                 e.payment_method,
                 format!("{:.2}", e.amount_paise as f64 / 100.0),
+                format!("{:.2}", e.paid_amount_paise as f64 / 100.0),
+                format!("{:.2}", e.balance_due_paise as f64 / 100.0),
+                e.status,
+                e.due_date,
                 Self::csv_safe(e.notes),
                 Self::csv_safe(e.created_by),
             ])?;
@@ -3620,11 +4542,34 @@ impl PosService {
             0
         };
 
-        let total_expenses_paise: i64 = conn.query_row(
+        let paid_from_installments: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount_paise), 0)
-             FROM expenses
-             WHERE expense_date BETWEEN ?1 AND ?2",
+             FROM expense_payments
+             WHERE SUBSTR(paid_at, 1, 10) BETWEEN ?1 AND ?2",
             params![from, to],
+            |r| r.get(0),
+        )?;
+        let legacy_paid_expenses: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(e.paid_amount_paise), 0)
+             FROM expenses e
+             WHERE e.expense_date BETWEEN ?1 AND ?2
+               AND NOT EXISTS (SELECT 1 FROM expense_payments ep WHERE ep.expense_id = e.id)",
+            params![from, to],
+            |r| r.get(0),
+        )?;
+        let total_expenses_paise = paid_from_installments + legacy_paid_expenses;
+        let pending_expense_due_paise: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(balance_due_paise), 0)
+             FROM expenses
+             WHERE balance_due_paise > 0",
+            [],
+            |r| r.get(0),
+        )?;
+        let customer_receivable_paise: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(balance_due_paise), 0)
+             FROM sales
+             WHERE status = 'completed' AND balance_due_paise > 0",
+            [],
             |r| r.get(0),
         )?;
         let net_cash_flow_paise = gross_sales_paise - total_expenses_paise;
@@ -3647,6 +4592,8 @@ impl PosService {
             card_paise,
             refund_total_paise,
             total_expenses_paise,
+            pending_expense_due_paise,
+            customer_receivable_paise,
             net_cash_flow_paise,
             avg_bill_paise,
             gst_slabs,
@@ -3742,6 +4689,70 @@ impl PosService {
         }
     }
 
+    fn export_activity_logs_to_dir(&self, conn: &Connection, target_dir: &Path) {
+        let Ok(_) = std::fs::create_dir_all(target_dir) else {
+            return;
+        };
+        let mut stmt = match conn.prepare(
+            "SELECT id, created_at, username, role, action, entity_type, entity_id, details
+             FROM activity_logs ORDER BY id DESC LIMIT 10000",
+        ) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        let rows: Vec<Vec<String>> = match stmt.query_map([], |r| {
+            Ok(vec![
+                r.get::<_, i64>(0)?.to_string(),
+                r.get::<_, String>(1)?,
+                Self::csv_safe(r.get::<_, String>(2)?),
+                Self::csv_safe(r.get::<_, String>(3)?),
+                Self::csv_safe(r.get::<_, String>(4)?),
+                Self::csv_safe(r.get::<_, String>(5)?),
+                Self::csv_safe(r.get::<_, String>(6)?),
+                Self::csv_safe(r.get::<_, String>(7)?),
+            ])
+        }) {
+            Ok(mapped) => mapped.filter_map(|x| x.ok()).collect(),
+            Err(_) => return,
+        };
+        let mut wtr = csv::Writer::from_writer(Vec::new());
+        if wtr
+            .write_record([
+                "id",
+                "timestamp",
+                "username",
+                "role",
+                "action",
+                "entity_type",
+                "entity_id",
+                "details",
+            ])
+            .is_err()
+        {
+            return;
+        }
+        for row in rows {
+            let _ = wtr.write_record(row);
+        }
+        if let Ok(bytes) = wtr.into_inner() {
+            let today = Self::today_str();
+            let _ = crypto::atomic_write(&target_dir.join("user_activity_logs.csv"), &bytes);
+            let _ = crypto::atomic_write(
+                &target_dir.join(format!("tilvo_activity_{}.csv", today)),
+                &bytes,
+            );
+        }
+        // Copy tilvosmartbills.log into the backup folder alongside user activity logs
+        if self.db_path != ":memory:" {
+            if let Some(parent) = Path::new(&self.db_path).parent() {
+                let src_log = parent.join("tilvosmartbills.log");
+                if src_log.is_file() {
+                    let _ = std::fs::copy(&src_log, target_dir.join("tilvosmartbills.log"));
+                }
+            }
+        }
+    }
+
     fn write_encrypted_backup_file(
         &self,
         conn: &Connection,
@@ -3761,6 +4772,8 @@ impl PosService {
         let encrypted = crypto::encrypt_bytes(key, &data)?;
         let out_path = target_dir.join(filename);
         crypto::atomic_write(&out_path, &encrypted)?;
+        // Task 11: keep user activity logs & app logs synced in the DB backup folder
+        self.export_activity_logs_to_dir(conn, target_dir);
         Ok(out_path)
     }
 
@@ -3772,10 +4785,14 @@ impl PosService {
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            let Some(rest) = name.strip_prefix("tilvo_backup_daily_") else {
-                continue;
-            };
-            let Some(date_str) = rest.strip_suffix(".db.enc") else {
+            let date_opt = name
+                .strip_prefix("tilvo_backup_daily_")
+                .and_then(|s| s.strip_suffix(".db.enc"))
+                .or_else(|| {
+                    name.strip_prefix("tilvo_activity_")
+                        .and_then(|s| s.strip_suffix(".csv"))
+                });
+            let Some(date_str) = date_opt else {
                 continue;
             };
             if let Ok(file_date) = chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
@@ -4064,6 +5081,7 @@ impl PosService {
             "update_skipped_version",
             "update_repo",
             "update_github_token",
+            "issue_github_token",
         ];
         let mut preserved: Vec<(String, String)> = Vec::new();
         for k in preserved_keys {
@@ -4252,6 +5270,230 @@ impl PosService {
         self.persist(&conn)?;
         Ok(())
     }
+
+    // -------------------------------------------------------------------------
+    // User Activity Logs (Super Admin)
+    // -------------------------------------------------------------------------
+
+    pub fn list_activity_logs(
+        &self,
+        token: &str,
+        username: Option<&str>,
+        action: Option<&str>,
+        from_date: Option<&str>,
+        to_date: Option<&str>,
+        limit: i64,
+    ) -> PosResult<Vec<ActivityLogEntry>> {
+        let conn = self.lock();
+        let _su = Self::require_super_admin(&conn, token)?;
+        let mut sql = String::from(
+            "SELECT id, user_id, username, role, action, entity_type, entity_id, details, created_at
+             FROM activity_logs WHERE 1=1",
+        );
+        let mut args: Vec<String> = Vec::new();
+        if let Some(u) = username.filter(|s| !s.trim().is_empty() && !s.trim().eq_ignore_ascii_case("all")) {
+            sql.push_str(" AND username = ? COLLATE NOCASE");
+            args.push(u.trim().to_string());
+        }
+        if let Some(a) = action.filter(|s| !s.trim().is_empty() && !s.trim().eq_ignore_ascii_case("all")) {
+            sql.push_str(" AND action = ? COLLATE NOCASE");
+            args.push(a.trim().to_string());
+        }
+        if let Some(f) = from_date.filter(|s| !s.trim().is_empty()) {
+            sql.push_str(" AND SUBSTR(created_at, 1, 10) >= ?");
+            args.push(f.trim().to_string());
+        }
+        if let Some(t) = to_date.filter(|s| !s.trim().is_empty()) {
+            sql.push_str(" AND SUBSTR(created_at, 1, 10) <= ?");
+            args.push(t.trim().to_string());
+        }
+        sql.push_str(&format!(
+            " ORDER BY id DESC LIMIT {}",
+            limit.clamp(1, 5000)
+        ));
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok(ActivityLogEntry {
+                id: r.get(0)?,
+                user_id: r.get(1)?,
+                username: r.get(2)?,
+                role: r.get(3)?,
+                action: r.get(4)?,
+                entity_type: r.get(5)?,
+                entity_id: r.get(6)?,
+                details: r.get(7)?,
+                created_at: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_activity_usernames(&self, token: &str) -> PosResult<Vec<String>> {
+        let conn = self.lock();
+        let _su = Self::require_super_admin(&conn, token)?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT username FROM (
+                SELECT username FROM activity_logs WHERE TRIM(username) != ''
+                UNION
+                SELECT username FROM users WHERE TRIM(username) != ''
+             ) ORDER BY username COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    // -------------------------------------------------------------------------
+    // Unhandled Exception / Error Report Queue (Task 5)
+    // -------------------------------------------------------------------------
+
+    fn row_to_error_report(r: &rusqlite::Row<'_>) -> rusqlite::Result<ErrorReportEntry> {
+        Ok(ErrorReportEntry {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            exception_msg: r.get(2)?,
+            stack_or_context: r.get(3)?,
+            source: r.get(4)?,
+            system_info: r.get(5)?,
+            log_excerpt: r.get(6)?,
+            status: r.get(7)?,
+            attempts: r.get(8)?,
+            last_error: r.get(9)?,
+            issue_url: r.get(10)?,
+            created_by: r.get(11)?,
+            created_at: r.get(12)?,
+            sent_at: r.get(13)?,
+        })
+    }
+
+    pub fn create_error_report(
+        &self,
+        token: Option<&str>,
+        req: CreateErrorReportRequest,
+    ) -> PosResult<ErrorReportEntry> {
+        let conn = self.lock();
+        let created_by = if let Some(tok) = token.filter(|t| !t.trim().is_empty()) {
+            Self::require_user(&conn, tok)
+                .map(|u| format!("{} ({})", u.username, u.role.as_str()))
+                .unwrap_or_else(|_| "unknown".to_string())
+        } else {
+            "system".to_string()
+        };
+        let title: String = req.title.trim().chars().take(180).collect();
+        let title = if title.is_empty() {
+            "Unhandled application error".to_string()
+        } else {
+            title
+        };
+        let exception_msg: String = req.exception_msg.trim().chars().take(4000).collect();
+        let stack_or_context: String = req.stack_or_context.trim().chars().take(8000).collect();
+        let source: String = if req.source.trim().is_empty() {
+            "frontend".to_string()
+        } else {
+            req.source.trim().chars().take(40).collect()
+        };
+        let system_info: String = req.system_info.trim().chars().take(2000).collect();
+        let log_excerpt: String = req.log_excerpt.trim().chars().take(12000).collect();
+        let now = Self::now_str();
+        conn.execute(
+            "INSERT INTO error_reports (title, exception_msg, stack_or_context, source, system_info, log_excerpt, status, attempts, last_error, issue_url, created_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', 0, '', '', ?7, ?8)",
+            params![title, exception_msg, stack_or_context, source, system_info, log_excerpt, created_by, now],
+        )?;
+        let id = conn.last_insert_rowid();
+        self.persist(&conn)?;
+        conn.query_row(
+            "SELECT id, title, exception_msg, stack_or_context, source, system_info, log_excerpt,
+                    status, attempts, last_error, issue_url, created_by, created_at, sent_at
+             FROM error_reports WHERE id = ?1",
+            params![id],
+            Self::row_to_error_report,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn list_error_reports(&self, token: &str) -> PosResult<Vec<ErrorReportEntry>> {
+        let conn = self.lock();
+        let _su = Self::require_super_admin(&conn, token)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, title, exception_msg, stack_or_context, source, system_info, log_excerpt,
+                    status, attempts, last_error, issue_url, created_by, created_at, sent_at
+             FROM error_reports ORDER BY id DESC LIMIT 200",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_error_report)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn pending_error_reports(&self, limit: i64) -> PosResult<Vec<ErrorReportEntry>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, exception_msg, stack_or_context, source, system_info, log_excerpt,
+                    status, attempts, last_error, issue_url, created_by, created_at, sent_at
+             FROM error_reports
+             WHERE status = 'pending' AND attempts < 10
+             ORDER BY id ASC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.clamp(1, 50)], Self::row_to_error_report)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_error_report_admin(&self, token: &str, id: i64) -> PosResult<ErrorReportEntry> {
+        let conn = self.lock();
+        let _su = Self::require_super_admin(&conn, token)?;
+        conn.query_row(
+            "SELECT id, title, exception_msg, stack_or_context, source, system_info, log_excerpt,
+                    status, attempts, last_error, issue_url, created_by, created_at, sent_at
+             FROM error_reports WHERE id = ?1",
+            params![id],
+            Self::row_to_error_report,
+        )
+        .optional()?
+        .ok_or_else(|| PosError::NotFound("Error report not found".into()))
+    }
+
+    pub fn update_error_report_delivery(
+        &self,
+        id: i64,
+        status: &str,
+        last_error: &str,
+        issue_url: &str,
+        increment_attempt: bool,
+    ) -> PosResult<ErrorReportEntry> {
+        let conn = self.lock();
+        let now = Self::now_str();
+        let sent_at: Option<&str> = if status == "sent" { Some(&now) } else { None };
+        let inc = if increment_attempt { 1 } else { 0 };
+        let err_trim: String = last_error.chars().take(600).collect();
+        conn.execute(
+            "UPDATE error_reports
+             SET status = ?1,
+                 attempts = attempts + ?2,
+                 last_error = ?3,
+                 issue_url = CASE WHEN ?4 != '' THEN ?4 ELSE issue_url END,
+                 sent_at = COALESCE(?5, sent_at)
+             WHERE id = ?6",
+            params![status, inc, err_trim, issue_url, sent_at, id],
+        )?;
+        self.persist(&conn)?;
+        conn.query_row(
+            "SELECT id, title, exception_msg, stack_or_context, source, system_info, log_excerpt,
+                    status, attempts, last_error, issue_url, created_by, created_at, sent_at
+             FROM error_reports WHERE id = ?1",
+            params![id],
+            Self::row_to_error_report,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn delete_error_report(&self, token: &str, id: i64) -> PosResult<()> {
+        let conn = self.lock();
+        let _su = Self::require_super_admin(&conn, token)?;
+        let affected = conn.execute("DELETE FROM error_reports WHERE id = ?1", params![id])?;
+        if affected == 0 {
+            return Err(PosError::NotFound("Error report not found".into()));
+        }
+        self.persist(&conn)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -4317,6 +5559,7 @@ mod tests {
                     tendered_paise: 200_000,
                     notes: "Test bill".into(),
                     held_bill_id: Some(held.id),
+                        invoice_date: None,
                 },
             )
             .unwrap();
@@ -4399,6 +5642,7 @@ mod tests {
                     tendered_paise: 500_000,
                     notes: String::new(),
                     held_bill_id: None,
+                    invoice_date: None,
                 },
             )
             .unwrap();
@@ -4505,6 +5749,7 @@ mod tests {
                         tendered_paise: 500_000,
                         notes: "Encrypted sale".into(),
                         held_bill_id: None,
+                    invoice_date: None,
                     },
                 )
                 .unwrap();
@@ -4658,6 +5903,7 @@ mod tests {
                     tendered_paise: 0,
                     notes: "Original sale".into(),
                     held_bill_id: None,
+                    invoice_date: None,
                 },
             )
             .unwrap();
@@ -4732,6 +5978,8 @@ mod tests {
                     category: "Rent".into(),
                     description: "Shop Monthly Electricity".into(),
                     amount_paise: 150000,
+                    initial_paid_paise: None,
+                    due_date: String::new(),
                     payment_method: "upi".into(),
                     vendor: "BESCOM".into(),
                     notes: "Counter meter".into(),
@@ -4765,6 +6013,7 @@ mod tests {
                     tendered_paise: 500_000,
                     notes: String::new(),
                     held_bill_id: None,
+                    invoice_date: None,
                 },
             )
             .unwrap();

@@ -78,6 +78,7 @@ fn cash_checkout_req(items: Vec<CartLineInput>, tendered_paise: i64) -> Checkout
         tendered_paise,
         notes: String::new(),
         held_bill_id: None,
+        invoice_date: None,
     }
 }
 
@@ -613,6 +614,8 @@ fn validation_for_gstin_state_code_and_expense_date() {
                 category: "Rent".into(),
                 description: "Wrong date format".into(),
                 amount_paise: 10000,
+            initial_paid_paise: None,
+            due_date: String::new(),
                 payment_method: "cash".into(),
                 vendor: String::new(),
                 notes: String::new(),
@@ -630,6 +633,8 @@ fn validation_for_gstin_state_code_and_expense_date() {
                 category: "Rent".into(),
                 description: "December Rent".into(),
                 amount_paise: 1500000,
+            initial_paid_paise: None,
+            due_date: String::new(),
                 payment_method: "bank".into(),
                 vendor: "Landlord".into(),
                 notes: String::new(),
@@ -758,6 +763,7 @@ fn end_to_end_retail_day_sales_expenses_refunds_and_net_cash_flow() {
                 tendered_paise: 70000,
                 notes: String::new(),
                 held_bill_id: None,
+        invoice_date: None,
             },
         )
         .unwrap();
@@ -785,6 +791,7 @@ fn end_to_end_retail_day_sales_expenses_refunds_and_net_cash_flow() {
                 tendered_paise: 0,
                 notes: String::new(),
                 held_bill_id: None,
+        invoice_date: None,
             },
         )
         .unwrap();
@@ -800,6 +807,8 @@ fn end_to_end_retail_day_sales_expenses_refunds_and_net_cash_flow() {
             category: "Packaging & Bags".into(),
             description: "Carry bags".into(),
             amount_paise: 15000,
+            initial_paid_paise: None,
+            due_date: String::new(),
             payment_method: "cash".into(),
             vendor: "Local Pack".into(),
             notes: String::new(),
@@ -1129,6 +1138,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 tendered_paise: 0,
                 notes: String::new(),
                 held_bill_id: None,
+        invoice_date: None,
             },
         )
         .is_err());
@@ -1214,6 +1224,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 tendered_paise: 0,
                 notes: String::new(),
                 held_bill_id: None,
+        invoice_date: None,
             },
         )
         .is_err());
@@ -1241,6 +1252,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 tendered_paise: 0,
                 notes: String::new(),
                 held_bill_id: None,
+        invoice_date: None,
             },
         )
         .unwrap();
@@ -1362,6 +1374,7 @@ fn credit_note_repurchase_preserves_raw_line_discount_and_no_double_discount() {
                 tendered_paise: 10000,
                 notes: String::new(),
                 held_bill_id: None,
+        invoice_date: None,
             },
         )
         .unwrap();
@@ -1471,6 +1484,7 @@ fn held_bill_double_checkout_conflict_and_customer_delete_guard() {
             tendered_paise: 0,
             notes: String::new(),
             held_bill_id: Some(held.id),
+        invoice_date: None,
         },
     );
     assert!(first.is_ok());
@@ -1497,6 +1511,7 @@ fn held_bill_double_checkout_conflict_and_customer_delete_guard() {
             tendered_paise: 0,
             notes: String::new(),
             held_bill_id: Some(held.id),
+        invoice_date: None,
         },
     );
     assert!(matches!(second, Err(pos_core::PosError::Conflict(_))));
@@ -1622,3 +1637,278 @@ fn settings_disable_refund_password_requires_confirmation_and_missing_key_refuse
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn schema_v2_to_v3_migration_preserves_existing_data() {
+    use rusqlite::Connection;
+    let conn = Connection::open_in_memory().unwrap();
+    // Simulate a legacy v2 database before v3 columns existed
+    conn.execute_batch(
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('superadmin', 'admin', 'cashier')), active INTEGER NOT NULL DEFAULT 1, font_size TEXT NOT NULL DEFAULT 'normal', created_at TEXT NOT NULL);
+         CREATE TABLE sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at TEXT NOT NULL);
+         CREATE TABLE products (id INTEGER PRIMARY KEY AUTOINCREMENT, sku TEXT NOT NULL UNIQUE COLLATE NOCASE, barcode TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'General', hsn_code TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL DEFAULT 'pcs', price_paise INTEGER NOT NULL, cost_paise INTEGER NOT NULL DEFAULT 0, gst_rate_bps INTEGER NOT NULL DEFAULT 0, stock_qty REAL NOT NULL DEFAULT 0, low_stock_threshold REAL NOT NULL DEFAULT 5, active INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL);
+         CREATE TABLE customers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', gstin TEXT NOT NULL DEFAULT '', state_code TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', loyalty_points INTEGER NOT NULL DEFAULT 0, total_spent_paise INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+         CREATE TABLE sales (id INTEGER PRIMARY KEY AUTOINCREMENT, invoice_no TEXT NOT NULL UNIQUE, customer_id INTEGER, customer_name TEXT NOT NULL DEFAULT 'Walk-in', customer_phone TEXT NOT NULL DEFAULT '', customer_gstin TEXT NOT NULL DEFAULT '', cashier_id INTEGER, cashier_name TEXT NOT NULL DEFAULT '', supply_type TEXT NOT NULL DEFAULT 'intra', tax_inclusive INTEGER NOT NULL DEFAULT 1, subtotal_paise INTEGER NOT NULL, discount_paise INTEGER NOT NULL DEFAULT 0, taxable_paise INTEGER NOT NULL, cgst_paise INTEGER NOT NULL DEFAULT 0, sgst_paise INTEGER NOT NULL DEFAULT 0, igst_paise INTEGER NOT NULL DEFAULT 0, total_tax_paise INTEGER NOT NULL DEFAULT 0, round_off_paise INTEGER NOT NULL DEFAULT 0, grand_total_paise INTEGER NOT NULL, payment_method TEXT NOT NULL, cash_paise INTEGER NOT NULL DEFAULT 0, upi_paise INTEGER NOT NULL DEFAULT 0, card_paise INTEGER NOT NULL DEFAULT 0, tendered_paise INTEGER NOT NULL DEFAULT 0, change_paise INTEGER NOT NULL DEFAULT 0, discount_type TEXT NOT NULL DEFAULT 'none', discount_value REAL NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'completed', created_at TEXT NOT NULL);
+         CREATE TABLE expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, expense_date TEXT NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL, amount_paise INTEGER NOT NULL, payment_method TEXT NOT NULL DEFAULT 'cash', vendor TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+         INSERT INTO settings (key, value) VALUES ('store_name', 'Legacy Shop'), ('schema_version', '2');
+         INSERT INTO sales (invoice_no, grand_total_paise, payment_method, cash_paise, subtotal_paise, taxable_paise, status, created_at) VALUES ('INV-OLD-0001', 50000, 'cash', 50000, 50000, 50000, 'completed', '2026-10-01 10:00:00');
+         INSERT INTO expenses (expense_date, category, description, amount_paise, created_at) VALUES ('2026-10-02', 'Rent', 'Oct Rent', 1200000, '2026-10-02 09:00:00');",
+    ).unwrap();
+
+    pos_core::db::init_schema_and_seed_with_mode(&conn, false).unwrap();
+
+    let sv: u32 = conn.query_row("SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'schema_version'", [], |r| r.get(0)).unwrap();
+    assert_eq!(sv, pos_core::db::CURRENT_SCHEMA_VERSION);
+    let (inv_paid, inv_bal, inv_st): (i64, i64, String) = conn.query_row(
+        "SELECT paid_amount_paise, balance_due_paise, payment_status FROM sales WHERE invoice_no = 'INV-OLD-0001'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).unwrap();
+    assert_eq!((inv_paid, inv_bal, inv_st.as_str()), (50000, 0, "paid"));
+    let (exp_paid, exp_bal, exp_st): (i64, i64, String) = conn.query_row(
+        "SELECT paid_amount_paise, balance_due_paise, status FROM expenses WHERE description = 'Oct Rent'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).unwrap();
+    assert_eq!((exp_paid, exp_bal, exp_st.as_str()), (1200000, 0, "paid"));
+    let store_name: String = conn.query_row("SELECT value FROM settings WHERE key = 'store_name'", [], |r| r.get(0)).unwrap();
+    assert_eq!(store_name, "Legacy Shop");
+}
+
+#[test]
+fn expense_installments_and_customer_credit_partial_ledgers() {
+    use pos_core::{RecordExpensePaymentRequest, RecordSalePaymentRequest};
+    let (svc, _su_tok, admin_tok, _cashier_tok) = setup_demo_roles();
+    let p = add_product(&svc, &admin_tok, "RICE-LOOSE", 10000, 20.0);
+    let c = svc
+        .upsert_customer(
+            &admin_tok,
+            UpsertCustomerRequest {
+                id: None,
+                name: "Meena Traders".into(),
+                phone: "9876500001".into(),
+                email: String::new(),
+                gstin: String::new(),
+                state_code: "29".into(),
+                address: "Market Road".into(),
+            },
+        )
+        .unwrap();
+
+    // Task 1: Expense bill with installments (Rs. 1000 total, Rs. 300 paid now)
+    let exp = svc
+        .upsert_expense(
+            &admin_tok,
+            UpsertExpenseRequest {
+                id: None,
+                expense_date: "2026-12-20".into(),
+                category: "Stock Purchase".into(),
+                description: "Sugar sack supplier bill".into(),
+                amount_paise: 100000,
+                initial_paid_paise: Some(30000),
+                due_date: "2027-01-10".into(),
+                payment_method: "bank".into(),
+                vendor: "Agro Foods".into(),
+                notes: "3 installments".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(exp.status, "partial");
+    assert_eq!(exp.paid_amount_paise, 30000);
+    assert_eq!(exp.balance_due_paise, 70000);
+
+    // Reject overpayment
+    assert!(svc
+        .record_expense_payment(
+            &admin_tok,
+            RecordExpensePaymentRequest {
+                expense_id: exp.id,
+                amount_paise: 80000,
+                payment_method: "upi".into(),
+                paid_at: String::new(),
+                notes: String::new(),
+            },
+        )
+        .is_err());
+
+    let exp2 = svc
+        .record_expense_payment(
+            &admin_tok,
+            RecordExpensePaymentRequest {
+                expense_id: exp.id,
+                amount_paise: 70000,
+                payment_method: "upi".into(),
+                paid_at: "2026-12-28".into(),
+                notes: "Final installment".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(exp2.status, "paid");
+    assert_eq!(exp2.balance_due_paise, 0);
+    assert_eq!(svc.list_expense_payments(&admin_tok, exp.id).unwrap().len(), 2);
+
+    // Task 2 & 3: Credit bill for walk-in must fail; partial bill with fractional weight succeeds!
+    assert!(svc
+        .checkout(
+            &admin_tok,
+            CheckoutRequest {
+                items: vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 0.250,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                customer_id: None,
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                tax_inclusive: Some(true),
+                payment_method: "credit".into(),
+                cash_paise: 0,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 0,
+                notes: String::new(),
+                held_bill_id: None,
+                invoice_date: None,
+            },
+        )
+        .is_err());
+
+    let sale = svc
+        .checkout(
+            &admin_tok,
+            CheckoutRequest {
+                items: vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 1.500, // Custom weight 1.5 kg = Rs. 150
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                customer_id: Some(c.id),
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                tax_inclusive: Some(true),
+                payment_method: "partial".into(),
+                cash_paise: 5000,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 5000,
+                notes: String::new(),
+                held_bill_id: None,
+                invoice_date: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(sale.grand_total_paise, 15000);
+    assert_eq!(sale.paid_amount_paise, 5000);
+    assert_eq!(sale.balance_due_paise, 10000);
+    assert_eq!(sale.payment_status, "partial");
+
+    // Task 7: Customer detail page shows balance due & purchase history
+    let detail = svc.get_customer_detail(&admin_tok, c.id).unwrap();
+    assert_eq!(detail.total_bills, 1);
+    assert_eq!(detail.total_due_paise, 10000);
+    assert_eq!(detail.unpaid_bill_count, 1);
+    assert_eq!(detail.payments.len(), 1);
+
+    // Collect remaining installment
+    let paid_sale = svc
+        .record_sale_payment(
+            &admin_tok,
+            RecordSalePaymentRequest {
+                sale_id: sale.id,
+                amount_paise: 10000,
+                payment_method: "upi".into(),
+                paid_at: String::new(),
+                notes: "Cleared balance".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(paid_sale.balance_due_paise, 0);
+    assert_eq!(paid_sale.payment_status, "paid");
+    assert_eq!(svc.get_customer_detail(&admin_tok, c.id).unwrap().total_due_paise, 0);
+}
+
+#[test]
+fn backdated_invoices_delete_user_activity_logs_and_error_queue() {
+    use chrono::Local;
+    use pos_core::CreateErrorReportRequest;
+    let dir = std::env::temp_dir().join(format!("tilvo_v3_all_{}", pos_core::security::random_hex(6)));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("retail_pos.db.enc");
+    let bk_dir = dir.join("bk");
+
+    let svc = PosService::open_with_mode(&db_path, true).unwrap();
+    let su = svc.login("suadmin", "suadmin123").unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+    let cashier = svc.login("cashier", "cashier123").unwrap();
+    let p = add_product(&svc, &admin.token, "BD-ITEM", 5000, 10.0);
+
+    let today = Local::now().date_naive();
+    let valid_past = (today - chrono::Duration::days(45)).format("%Y-%m-%d").to_string();
+    let too_old = (today - chrono::Duration::days(120)).format("%Y-%m-%d").to_string();
+    let future = (today + chrono::Duration::days(2)).format("%Y-%m-%d").to_string();
+
+    let make_req = |dt: &str| CheckoutRequest {
+        items: vec![CartLineInput { product_id: p.id, qty: 1.0, unit_price_paise: None, line_discount_paise: 0 }],
+        customer_id: None,
+        supply_type: SupplyType::Intra,
+        discount_type: DiscountType::None,
+        discount_value: 0.0,
+        tax_inclusive: Some(true),
+        payment_method: "cash".into(),
+        cash_paise: 0,
+        upi_paise: 0,
+        card_paise: 0,
+        tendered_paise: 5000,
+        notes: String::new(),
+        held_bill_id: None,
+        invoice_date: Some(dt.to_string()),
+    };
+
+    // Cashier forbidden, future forbidden, >3 months forbidden, valid 45-day backdate succeeds
+    assert!(svc.checkout(&cashier.token, make_req(&valid_past)).is_err());
+    assert!(svc.checkout(&admin.token, make_req(&future)).is_err());
+    assert!(svc.checkout(&admin.token, make_req(&too_old)).is_err());
+    let bd_sale = svc.checkout(&admin.token, make_req(&valid_past)).unwrap();
+    assert!(bd_sale.created_at.starts_with(&valid_past));
+
+    // Task 9: Delete user guards (cannot delete self, can delete cashier)
+    assert!(svc.delete_user(&su.token, su.user.id).is_err());
+    svc.delete_user(&su.token, cashier.user.id).unwrap();
+    assert!(svc.list_users(&su.token).unwrap().iter().all(|u| u.username != "cashier"));
+
+    // Task 10: User-specific activity logs
+    let admin_logs = svc.list_activity_logs(&su.token, Some("admin"), None, None, None, 100).unwrap();
+    assert!(admin_logs.iter().any(|l| l.action == "SALE_BACKDATED"));
+    assert!(admin_logs.iter().all(|l| l.username == "admin"));
+
+    // Task 11: Backup exports user_activity_logs.csv into backup dir
+    let _bk = svc.backup_database(&su.token, &bk_dir.to_string_lossy()).unwrap();
+    assert!(bk_dir.join("user_activity_logs.csv").is_file());
+    let csv_txt = std::fs::read_to_string(bk_dir.join("user_activity_logs.csv")).unwrap();
+    assert!(csv_txt.contains("SALE_BACKDATED"));
+
+    // Task 5: Offline error report queue
+    let rep = svc.create_error_report(Some(&admin.token), CreateErrorReportRequest {
+        title: "Test exception".into(),
+        exception_msg: "Cannot read x of undefined".into(),
+        stack_or_context: "app.js:1".into(),
+        source: "frontend".into(),
+        system_info: "win7 x86".into(),
+        log_excerpt: "sample log".into(),
+        submit_now: false,
+    }).unwrap();
+    assert_eq!(rep.status, "pending");
+    assert_eq!(svc.pending_error_reports(10).unwrap().len(), 1);
+    let sent = svc.update_error_report_delivery(rep.id, "sent", "", "https://github.com/test/issues/1", true).unwrap();
+    assert_eq!(sent.status, "sent");
+    assert!(svc.pending_error_reports(10).unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

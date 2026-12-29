@@ -130,6 +130,10 @@
       if (isTauri()) return tauriInvoke('api_update_user', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/users/update', payload);
     },
+    deleteUser: function (id) {
+      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      return httpJson('POST', '/api/users/delete', { id: id });
+    },
 
     // Settings
     getSettings: function () {
@@ -210,6 +214,10 @@
       if (isTauri()) return tauriInvoke('api_list_customers', { token: getToken(), search: search || null });
       return httpJson('GET', '/api/customers' + qs({ search: search }));
     },
+    getCustomerDetail: function (id) {
+      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      return httpJson('GET', '/api/customers/detail' + qs({ id: id }));
+    },
     upsertCustomer: function (payload) {
       if (isTauri()) return tauriInvoke('api_upsert_customer', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/customers/upsert', payload);
@@ -268,6 +276,14 @@
       if (isTauri()) return tauriInvoke('api_repurchase_sale', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/sales/repurchase', payload);
     },
+    recordSalePayment: function (payload) {
+      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      return httpJson('POST', '/api/sales/payment', payload);
+    },
+    listSalePayments: function (saleId) {
+      if (isTauri()) return Promise.resolve([]);
+      return httpJson('GET', '/api/sales/payments' + qs({ sale_id: saleId }));
+    },
     exportSalesCsv: function (from, to) {
       if (isTauri()) return tauriInvoke('api_export_sales_csv', { token: getToken(), from: from || null, to: to || null });
       return httpJson('GET', '/api/sales/export-csv' + qs({ from: from, to: to })).then(function (r) { return r.csv; });
@@ -291,6 +307,14 @@
     upsertExpense: function (payload) {
       if (isTauri()) return tauriInvoke('api_upsert_expense', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/expenses/upsert', payload);
+    },
+    recordExpensePayment: function (payload) {
+      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      return httpJson('POST', '/api/expenses/payment', payload);
+    },
+    listExpensePayments: function (expenseId) {
+      if (isTauri()) return Promise.resolve([]);
+      return httpJson('GET', '/api/expenses/payments' + qs({ expense_id: expenseId }));
     },
     deleteExpense: function (id) {
       if (isTauri()) return tauriInvoke('api_delete_expense', { token: getToken(), id: id });
@@ -344,6 +368,10 @@
       if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
       return httpJson('POST', '/api/backups/delete', { filename: filename });
     },
+    pickBackupFolder: function () {
+      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      return httpJson('POST', '/api/backups/pick-folder', {});
+    },
 
     // User Font Size Preference
     setFontSize: function (fontSize) {
@@ -369,7 +397,7 @@
       return httpJson('POST', '/api/feedback/delete', { id: id });
     },
 
-    // Application Logs (Super Admin only)
+    // Application Logs, User Activity Logs & Error Reports (Super Admin)
     getLogs: function (lines) {
       if (isTauri()) return Promise.resolve({ path: '', total_lines: 0, showing_lines: 0, content: '' });
       return httpJson('GET', '/api/logs' + qs({ lines: lines || 300 }));
@@ -377,6 +405,38 @@
     clearLogs: function () {
       if (isTauri()) return Promise.resolve({ ok: true });
       return httpJson('POST', '/api/logs/clear', {});
+    },
+    listActivityLogs: function (opts) {
+      if (isTauri()) return Promise.resolve([]);
+      return httpJson('GET', '/api/activity-logs' + qs(opts || {}));
+    },
+    listActivityUsers: function () {
+      if (isTauri()) return Promise.resolve([]);
+      return httpJson('GET', '/api/activity-logs/users');
+    },
+    submitErrorReport: function (payload) {
+      if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
+      return httpJson('POST', '/api/errors/report', payload);
+    },
+    listErrorReports: function () {
+      if (isTauri()) return Promise.resolve({ repo: '', has_issue_token: false, reports: [] });
+      return httpJson('GET', '/api/errors/reports');
+    },
+    retryErrorReport: function (id) {
+      if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
+      return httpJson('POST', '/api/errors/retry', { id: id });
+    },
+    deleteErrorReport: function (id) {
+      if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
+      return httpJson('POST', '/api/errors/delete', { id: id });
+    },
+    openErrorIssueUrl: function (url) {
+      if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
+      return httpJson('POST', '/api/errors/open-url', { url: url || '' });
+    },
+    saveIssueToken: function (token, clear) {
+      if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
+      return httpJson('POST', '/api/errors/save-token', { token: token || '', clear: Boolean(clear) });
     },
 
     // Health

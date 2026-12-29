@@ -149,13 +149,6 @@
           </span>
         </button>
 
-        <button type="button" class="nav-btn" data-view="feedback" title="Bug Report &amp; Feedback">
-          <span class="nav-btn-left">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            <span class="nav-label">Feedback</span>
-          </span>
-        </button>
-
         <button type="button" class="nav-btn" data-view="settings" title="Settings &amp; Appearance">
           <span class="nav-btn-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -198,29 +191,13 @@
         </div>
       </header>
 
-      <!-- OPENING BANNER (shown once per fresh app launch) -->
-      <div id="opening-banner" class="opening-banner hidden" role="status" aria-live="polite">
-        <div class="opening-banner-left">
-          <span class="opening-banner-mark">TS</span>
-          <div class="opening-banner-copy">
-            <div class="opening-banner-title">
-              <span id="ob-title">Welcome to Tilvo Smart Bills</span>
-              <span id="ob-version" class="badge badge-gray">v1.0.6</span>
-              <span id="ob-edition" class="badge badge-green">Retail</span>
-              <span id="ob-update-pill" class="badge badge-amber hidden">Update Available</span>
-            </div>
-            <div id="ob-sub" class="opening-banner-sub">Offline-first register ready | Encrypted database (AES-256-GCM)</div>
-          </div>
-        </div>
-        <div class="opening-banner-actions">
-          <button id="ob-btn-update" type="button" class="btn btn-amber btn-sm hidden">Update Now</button>
-          <button id="ob-btn-dismiss" type="button" class="btn btn-sm">Dismiss</button>
-        </div>
-      </div>
-
       <!-- ==================== BILLING VIEW ==================== -->
       <section id="view-pos" class="view-panel pos-panel">
         <div class="pos-catalog">
+          <div id="pos-backdate-banner" class="backdate-banner hidden">
+            <span><strong>Backdated Invoice Mode:</strong> Bill will be dated <strong id="pos-backdate-label" class="mono"></strong></span>
+            <button id="btn-pos-backdate-cancel" type="button" class="btn btn-sm">Use Today Instead</button>
+          </div>
           <div class="pos-topbar">
             <div class="search-box">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
@@ -314,6 +291,7 @@
             <input id="inv-to" class="input" type="date" style="width:140px;" />
             <button id="btn-inv-filter" type="button" class="btn">Filter</button>
             <button id="btn-inv-csv" type="button" class="btn">Export CSV</button>
+            <button id="btn-inv-backdate" type="button" class="btn btn-primary admin-only">+ Backdated Bill</button>
           </div>
         </div>
         <div class="table-wrap">
@@ -403,13 +381,14 @@
         <div class="page-header">
           <div>
             <h2>Customers</h2>
-            <p>Maintain customer phone, GSTIN, state code (auto CGST/SGST vs IGST), and loyalty points.</p>
+            <p>Click any customer to view all purchases, unpaid credit balances, and installment payments.</p>
           </div>
           <div class="toolbar">
             <input id="cust-search" class="input" style="width:230px;" placeholder="Search name, phone, GSTIN..." />
             <button id="btn-cust-add" type="button" class="btn btn-primary">+ Add Customer</button>
           </div>
         </div>
+        <div id="cust-kpis" class="kpi-grid" style="margin-bottom:14px;"></div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
@@ -420,10 +399,70 @@
                 <th>State</th>
                 <th class="text-right">Points</th>
                 <th class="text-right">Total Spent</th>
+                <th class="text-right">Balance Due</th>
                 <th class="text-right">Actions</th>
               </tr>
             </thead>
             <tbody id="customers-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== CUSTOMER DETAIL VIEW ==================== -->
+      <section id="view-customer-detail" class="view-panel hidden">
+        <div class="page-header">
+          <div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px;">
+              <button id="btn-cust-detail-back" type="button" class="btn btn-sm">&lt;- Back to Customers</button>
+              <h2 id="cd-name" style="margin:0;">Customer</h2>
+            </div>
+            <p id="cd-meta" class="muted" style="margin:0;"></p>
+          </div>
+          <div class="toolbar">
+            <button id="btn-cd-edit" type="button" class="btn">Edit Customer</button>
+            <button id="btn-cd-refresh" type="button" class="btn btn-primary">Refresh</button>
+          </div>
+        </div>
+
+        <div id="cd-kpis" class="kpi-grid"></div>
+
+        <div class="sub-tabs" role="tablist" aria-label="Customer history">
+          <button type="button" class="sub-tab active" data-cd-tab="purchases">All Purchases</button>
+          <button type="button" class="sub-tab" data-cd-tab="unpaid">Unpaid / Partial Bills</button>
+          <button type="button" class="sub-tab" data-cd-tab="payments">Installment Payments</button>
+        </div>
+
+        <div id="cd-sales-wrap" class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Invoice #</th>
+                <th>Date / Time</th>
+                <th>Method</th>
+                <th class="text-right">Total</th>
+                <th class="text-right">Paid</th>
+                <th class="text-right">Balance Due</th>
+                <th>Status</th>
+                <th class="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="cd-sales-tbody"></tbody>
+          </table>
+        </div>
+
+        <div id="cd-payments-wrap" class="table-wrap hidden">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Paid Date</th>
+                <th>Invoice #</th>
+                <th>Method</th>
+                <th class="text-right">Amount</th>
+                <th>Notes</th>
+                <th>Recorded By</th>
+              </tr>
+            </thead>
+            <tbody id="cd-payments-tbody"></tbody>
           </table>
         </div>
       </section>
@@ -508,8 +547,8 @@
       <section id="view-expenses" class="view-panel hidden">
         <div class="page-header">
           <div>
-            <h2>Shop Expenses Tracker</h2>
-            <p>Record rent, utilities, staff salary, transport, packaging, and daily shop outflows.</p>
+            <h2>Shop Expenses &amp; Bills Tracker</h2>
+            <p>Track shop bills paid in full or across installments, monitor remaining dues, and view payment history.</p>
           </div>
           <div class="toolbar">
             <input id="exp-search" class="input" style="width:170px;" placeholder="Description, vendor..." />
@@ -529,7 +568,7 @@
             <input id="exp-to" class="input" type="date" style="width:135px;" />
             <button id="btn-exp-filter" type="button" class="btn">Filter</button>
             <button id="btn-exp-csv" type="button" class="btn">Export CSV</button>
-            <button id="btn-exp-add" type="button" class="btn btn-primary">+ Add Expense</button>
+            <button id="btn-exp-add" type="button" class="btn btn-primary">+ Add Expense / Bill</button>
           </div>
         </div>
 
@@ -541,67 +580,16 @@
               <tr>
                 <th>Date</th>
                 <th>Category</th>
-                <th>Description</th>
-                <th>Vendor</th>
-                <th>Method</th>
-                <th class="text-right">Amount (Rs.)</th>
-                <th>By</th>
+                <th>Description / Vendor</th>
+                <th>Status</th>
+                <th class="text-right">Total</th>
+                <th class="text-right">Paid</th>
+                <th class="text-right">Balance Due</th>
+                <th>Due Date</th>
                 <th class="text-right">Actions</th>
               </tr>
             </thead>
             <tbody id="expenses-tbody"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- ==================== FEEDBACK / BUG REPORT VIEW ==================== -->
-      <section id="view-feedback" class="view-panel hidden">
-        <div class="page-header">
-          <div>
-            <h2>Bug Report &amp; Feedback</h2>
-            <p id="fb-subtitle">Report an issue or share feedback directly from the app. Saved securely inside the encrypted database.</p>
-          </div>
-        </div>
-
-        <div class="card" style="max-width:740px;margin-bottom:16px;">
-          <h3 style="margin-top:0;">Submit a Report</h3>
-          <form id="feedback-form" class="form-grid" autocomplete="off">
-            <div class="field">
-              <label for="fb-kind">Type</label>
-              <select id="fb-kind" class="select">
-                <option value="bug">Bug Report</option>
-                <option value="feedback">Feedback</option>
-                <option value="feature">Feature Request</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="fb-title">Title *</label>
-              <input id="fb-title" class="input" maxlength="160" placeholder="Short summary of the issue or idea" required />
-            </div>
-            <div class="field span-2">
-              <label for="fb-desc">Description *</label>
-              <textarea id="fb-desc" class="textarea" maxlength="4000" placeholder="Describe what happened, steps to reproduce, or your suggestion..." required></textarea>
-            </div>
-            <div class="span-2" style="display:flex;justify-content:flex-end;">
-              <button id="btn-fb-submit" type="submit" class="btn btn-primary">Submit Report</button>
-            </div>
-          </form>
-        </div>
-
-        <div class="table-wrap" style="max-width:960px;">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Type</th>
-                <th>Title &amp; Details</th>
-                <th class="su-admin-only">Submitted By</th>
-                <th>Version</th>
-                <th>Status</th>
-                <th class="text-right su-admin-only">Actions</th>
-              </tr>
-            </thead>
-            <tbody id="feedback-tbody"></tbody>
           </table>
         </div>
       </section>
@@ -618,11 +606,57 @@
         <div class="sub-tabs" role="tablist" aria-label="Settings sections">
           <button type="button" class="sub-tab admin-only active" data-set-tab="store">Store &amp; GST</button>
           <button type="button" class="sub-tab" data-set-tab="appearance">Appearance</button>
+          <button type="button" class="sub-tab" data-set-tab="feedback">Feedback</button>
           <button type="button" class="sub-tab admin-only" data-set-tab="categories">Categories</button>
           <button type="button" class="sub-tab admin-only" data-set-tab="updates">Updates <span id="tab-badge-update" class="badge badge-amber hidden" style="margin-left:4px;">New</span></button>
           <button type="button" class="sub-tab su-admin-only" data-set-tab="users">Users &amp; Roles</button>
           <button type="button" class="sub-tab su-admin-only" data-set-tab="backup">Backup &amp; Restore</button>
           <button type="button" class="sub-tab su-admin-only" data-set-tab="logs">Logs</button>
+        </div>
+
+        <div id="set-feedback-wrap" class="hidden" style="max-width:960px;">
+          <div class="card" style="max-width:740px;margin-bottom:16px;">
+            <h3 style="margin-top:0;">Bug Report &amp; Feedback</h3>
+            <p id="fb-subtitle" class="small muted" style="margin-top:0;">Report an issue or share feedback directly from the app. Saved securely inside the encrypted database.</p>
+            <form id="feedback-form" class="form-grid" autocomplete="off">
+              <div class="field">
+                <label for="fb-kind">Type</label>
+                <select id="fb-kind" class="select">
+                  <option value="bug">Bug Report</option>
+                  <option value="feedback">Feedback</option>
+                  <option value="feature">Feature Request</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="fb-title">Title *</label>
+                <input id="fb-title" class="input" maxlength="160" placeholder="Short summary of the issue or idea" required />
+              </div>
+              <div class="field span-2">
+                <label for="fb-desc">Description *</label>
+                <textarea id="fb-desc" class="textarea" maxlength="4000" placeholder="Describe what happened, steps to reproduce, or your suggestion..." required></textarea>
+              </div>
+              <div class="span-2" style="display:flex;justify-content:flex-end;">
+                <button id="btn-fb-submit" type="submit" class="btn btn-primary">Submit Report</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Type</th>
+                  <th>Title &amp; Details</th>
+                  <th class="su-admin-only">Submitted By</th>
+                  <th>Version</th>
+                  <th>Status</th>
+                  <th class="text-right su-admin-only">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="feedback-tbody"></tbody>
+            </table>
+          </div>
         </div>
 
         <div id="set-appearance-wrap" class="card hidden" style="max-width:740px;">
@@ -792,7 +826,7 @@
         <div id="set-backup-wrap" class="hidden" style="max-width:920px;">
           <div class="card" style="margin-bottom:16px;">
             <h3 style="margin-top:0;">Encrypted Backup Schedule &amp; Controls (Super Admin)</h3>
-            <p class="muted small">Database is encrypted at rest with <strong>AES-256-GCM</strong>. Daily scheduled backups run automatically and old daily backups are pruned by retention days.</p>
+            <p class="muted small">Database is encrypted at rest with <strong>AES-256-GCM</strong>. Daily scheduled backups run automatically and save user activity logs and application logs in the same backup folder.</p>
             <div class="field" style="margin:10px 0;">
               <label>Active Encrypted Database Location</label>
               <div id="active-db-path" class="input mono small" style="background:var(--surface-alt);color:var(--ink-2);word-break:break-all;">-</div>
@@ -800,7 +834,10 @@
             <form id="backup-config-form" class="form-grid" autocomplete="off">
               <div class="field span-2">
                 <label for="backup-dir">Backup Folder (leave empty for default <code>backups/</code> next to database)</label>
-                <input id="backup-dir" class="input mono" placeholder="e.g. D:\TilvoSmartBills_Backups" />
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <input id="backup-dir" class="input mono" style="flex:1;min-width:0;" placeholder="e.g. D:\TilvoSmartBills_Backups" />
+                  <button id="btn-backup-browse" type="button" class="btn" style="flex-shrink:0;">Browse Folder...</button>
+                </div>
               </div>
               <div class="field">
                 <label for="backup-retention">Daily Backup Retention (days)</label>
@@ -835,44 +872,138 @@
           </div>
         </div>
 
-        <div id="set-logs-wrap" class="card hidden" style="max-width:1040px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
-            <div>
-              <h3 style="margin:0 0 2px;">Application Logs (Super Admin)</h3>
-              <div id="logs-meta" class="small muted">Loading...</div>
+        <div id="set-logs-wrap" class="card hidden" style="max-width:1100px;">
+          <div class="sub-tabs" style="margin-bottom:12px;" role="tablist" aria-label="Log categories">
+            <button type="button" class="sub-tab active" data-logs-tab="system">System Logs</button>
+            <button type="button" class="sub-tab" data-logs-tab="activity">User Activity</button>
+            <button type="button" class="sub-tab" data-logs-tab="errors">Error Reports</button>
+          </div>
+
+          <div id="logs-system-pane">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+              <div>
+                <h3 style="margin:0 0 2px;">Application Logs (Super Admin)</h3>
+                <div id="logs-meta" class="small muted">Loading...</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <select id="logs-level" class="select" style="width:120px;">
+                  <option value="all" selected>All Levels</option>
+                  <option value="ERROR">Errors</option>
+                  <option value="WARN">Warnings</option>
+                  <option value="INFO">Info</option>
+                </select>
+                <select id="logs-cat" class="select" style="width:130px;">
+                  <option value="all" selected>All Modules</option>
+                  <option value="UPDATE">UPDATE</option>
+                  <option value="SYSTEM">SYSTEM</option>
+                  <option value="BACKUP">BACKUP</option>
+                  <option value="OS">OS</option>
+                  <option value="AUTH">AUTH</option>
+                  <option value="FEEDBACK">FEEDBACK</option>
+                  <option value="ERROR_REPORT">ERROR_REPORT</option>
+                  <option value="PANIC">PANIC</option>
+                  <option value="LOGS">LOGS</option>
+                </select>
+                <input id="logs-filter" class="input" placeholder="Search logs..." style="width:160px;" />
+                <select id="logs-lines" class="select" style="width:105px;">
+                  <option value="100">Last 100</option>
+                  <option value="300" selected>Last 300</option>
+                  <option value="600">Last 600</option>
+                  <option value="1000">Last 1000</option>
+                </select>
+                <button id="btn-logs-refresh" type="button" class="btn btn-sm">Refresh</button>
+                <button id="btn-logs-copy" type="button" class="btn btn-sm">Copy</button>
+                <button id="btn-logs-download" type="button" class="btn btn-sm">Download</button>
+                <button id="btn-logs-clear" type="button" class="btn btn-danger btn-sm">Clear Log</button>
+              </div>
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <select id="logs-level" class="select" style="width:120px;">
-                <option value="all" selected>All Levels</option>
-                <option value="ERROR">Errors</option>
-                <option value="WARN">Warnings</option>
-                <option value="INFO">Info</option>
-              </select>
-              <select id="logs-cat" class="select" style="width:130px;">
-                <option value="all" selected>All Modules</option>
-                <option value="UPDATE">UPDATE</option>
-                <option value="SYSTEM">SYSTEM</option>
-                <option value="BACKUP">BACKUP</option>
-                <option value="OS">OS</option>
-                <option value="AUTH">AUTH</option>
-                <option value="FEEDBACK">FEEDBACK</option>
-                <option value="LOGS">LOGS</option>
-              </select>
-              <input id="logs-filter" class="input" placeholder="Search logs..." style="width:160px;" />
-              <select id="logs-lines" class="select" style="width:105px;">
-                <option value="100">Last 100</option>
-                <option value="300" selected>Last 300</option>
-                <option value="600">Last 600</option>
-                <option value="1000">Last 1000</option>
-              </select>
-              <button id="btn-logs-refresh" type="button" class="btn btn-sm">Refresh</button>
-              <button id="btn-logs-copy" type="button" class="btn btn-sm">Copy</button>
-              <button id="btn-logs-download" type="button" class="btn btn-sm">Download</button>
-              <button id="btn-logs-clear" type="button" class="btn btn-danger btn-sm">Clear Log</button>
+            <div id="logs-summary" class="logs-summary"></div>
+            <div id="logs-viewer" class="logs-viewer"></div>
+          </div>
+
+          <div id="logs-activity-pane" class="hidden">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <div>
+                <h3 style="margin:0 0 2px;">User Activity Logs</h3>
+                <div class="small muted">Audit trail of user actions. Exported to the DB backup folder automatically with every backup.</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <select id="act-user-filter" class="select" style="width:140px;">
+                  <option value="all">All Users</option>
+                </select>
+                <select id="act-action-filter" class="select" style="width:160px;">
+                  <option value="all">All Actions</option>
+                  <option value="LOGIN">LOGIN</option>
+                  <option value="LOGOUT">LOGOUT</option>
+                  <option value="SALE_CREATE">SALE_CREATE</option>
+                  <option value="SALE_BACKDATED">SALE_BACKDATED</option>
+                  <option value="SALE_EDIT">SALE_EDIT</option>
+                  <option value="SALE_REFUND">SALE_REFUND</option>
+                  <option value="SALE_REPURCHASE">SALE_REPURCHASE</option>
+                  <option value="SALE_PAYMENT">SALE_PAYMENT</option>
+                  <option value="EXPENSE_CREATE">EXPENSE_CREATE</option>
+                  <option value="EXPENSE_UPDATE">EXPENSE_UPDATE</option>
+                  <option value="EXPENSE_PAYMENT">EXPENSE_PAYMENT</option>
+                  <option value="EXPENSE_DELETE">EXPENSE_DELETE</option>
+                  <option value="CUSTOMER_CREATE">CUSTOMER_CREATE</option>
+                  <option value="CUSTOMER_UPDATE">CUSTOMER_UPDATE</option>
+                  <option value="CUSTOMER_DELETE">CUSTOMER_DELETE</option>
+                  <option value="USER_CREATE">USER_CREATE</option>
+                  <option value="USER_UPDATE">USER_UPDATE</option>
+                  <option value="USER_DELETE">USER_DELETE</option>
+                </select>
+                <input id="act-from" class="input" type="date" style="width:135px;" />
+                <input id="act-to" class="input" type="date" style="width:135px;" />
+                <button id="btn-act-refresh" type="button" class="btn btn-sm btn-primary">Filter</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>User</th>
+                    <th>Role</th>
+                    <th>Action</th>
+                    <th>Entity</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody id="activity-tbody"></tbody>
+              </table>
             </div>
           </div>
-          <div id="logs-summary" class="logs-summary"></div>
-          <div id="logs-viewer" class="logs-viewer"></div>
+
+          <div id="logs-errors-pane" class="hidden">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <div>
+                <h3 style="margin:0 0 2px;">Unhandled Exception &amp; Crash Queue</h3>
+                <div id="err-meta" class="small muted">Queued reports retry automatically every 5 minutes when online.</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <input id="err-issue-token" class="input mono" type="password" style="width:210px;" placeholder="Optional GitHub Issues token" />
+                <button id="btn-err-save-token" type="button" class="btn btn-sm">Save Token</button>
+                <button id="btn-err-clear-token" type="button" class="btn btn-sm btn-ghost">Clear</button>
+                <button id="btn-err-refresh" type="button" class="btn btn-sm btn-primary">Refresh</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Source</th>
+                    <th>Error &amp; Details</th>
+                    <th>By</th>
+                    <th>Status</th>
+                    <th>Attempts</th>
+                    <th class="text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="errors-tbody"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
 
         <div id="set-updates-wrap" class="card hidden" style="max-width:740px;">

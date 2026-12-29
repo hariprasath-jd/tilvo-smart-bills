@@ -602,6 +602,130 @@ pub fn ensure_os_app_registration(db_path: &str, version: &str, force: bool) -> 
     )))
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn format_pick_folder_vbs() -> &'static str {
+    // Opens native Windows Shell folder browser dialog (Win7 SP1 - Win11) with no console window.
+    // Outputs UTF-8 path (or empty file when cancelled) to WScript.Arguments(0).
+    "\
+Option Explicit\r\n\
+Dim sh, folder, outPath, title, path\r\n\
+outPath = WScript.Arguments(0)\r\n\
+title = WScript.Arguments(1)\r\n\
+Set sh = CreateObject(\"Shell.Application\")\r\n\
+On Error Resume Next\r\n\
+Set folder = sh.BrowseForFolder(0, title, &H0051, 0)\r\n\
+On Error GoTo 0\r\n\
+path = \"\"\r\n\
+If Not folder Is Nothing Then\r\n\
+  On Error Resume Next\r\n\
+  path = folder.Self.Path\r\n\
+  On Error GoTo 0\r\n\
+End If\r\n\
+WriteOut outPath, path\r\n\
+\r\n\
+Sub WriteOut(p, text)\r\n\
+  On Error Resume Next\r\n\
+  Dim stm, fso, f\r\n\
+  Set stm = CreateObject(\"ADODB.Stream\")\r\n\
+  If Err.Number = 0 Then\r\n\
+    stm.Type = 2\r\n\
+    stm.Charset = \"utf-8\"\r\n\
+    stm.Open\r\n\
+    stm.WriteText text\r\n\
+    stm.SaveToFile p, 2\r\n\
+    Dim saveErr\r\n\
+    saveErr = Err.Number\r\n\
+    stm.Close\r\n\
+    If saveErr = 0 Then\r\n\
+      On Error GoTo 0\r\n\
+      Exit Sub\r\n\
+    End If\r\n\
+  End If\r\n\
+  Err.Clear\r\n\
+  Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n\
+  Set f = fso.CreateTextFile(p, True, False)\r\n\
+  If Err.Number = 0 Then\r\n\
+    f.Write text\r\n\
+    f.Close\r\n\
+  End If\r\n\
+  Err.Clear\r\n\
+  On Error GoTo 0\r\n\
+End Sub\r\n"
+}
+
+#[cfg(target_os = "windows")]
+pub fn pick_folder_dialog(title: &str) -> Result<Option<String>, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let nonce = format!("{}_{}", std::process::id(), pos_core::security::random_hex(4));
+    let tmp = env::temp_dir();
+    let vbs_path = tmp.join(format!("tilvo_pick_folder_{}.vbs", nonce));
+    let out_path = tmp.join(format!("tilvo_pick_folder_{}.txt", nonce));
+    fs::write(&vbs_path, format_pick_folder_vbs())
+        .map_err(|e| format!("Failed to prepare folder dialog script: {}", e))?;
+    let safe_title = if title.trim().is_empty() {
+        "Select Database Backup Folder"
+    } else {
+        title.trim()
+    };
+    let status = Command::new("wscript.exe")
+        .args(["//B", "//NoLogo"])
+        .arg(&vbs_path)
+        .arg(&out_path)
+        .arg(safe_title)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    let _ = fs::remove_file(&vbs_path);
+    match status {
+        Ok(_) => {
+            let raw = fs::read_to_string(&out_path).unwrap_or_default();
+            let _ = fs::remove_file(&out_path);
+            let cleaned = raw.trim_start_matches('\u{feff}').trim().to_string();
+            if cleaned.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(cleaned))
+            }
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&out_path);
+            Err(format!("Failed to launch folder picker: {}", e))
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pick_folder_dialog(title: &str) -> Result<Option<String>, String> {
+    use std::process::Command;
+    let safe_title = if title.trim().is_empty() {
+        "Select Database Backup Folder"
+    } else {
+        title.trim()
+    };
+    if let Ok(out) = Command::new("zenity")
+        .args(["--file-selection", "--directory", &format!("--title={}", safe_title)])
+        .output()
+    {
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Ok(if p.is_empty() { None } else { Some(p) });
+        }
+        return Ok(None);
+    }
+    if let Ok(out) = Command::new("kdialog")
+        .args(["--getexistingdirectory", ".", "--title", safe_title])
+        .output()
+    {
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Ok(if p.is_empty() { None } else { Some(p) });
+        }
+        return Ok(None);
+    }
+    Err("No native folder dialog utility found on this system. Please type or paste the backup folder path.".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

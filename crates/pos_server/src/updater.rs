@@ -650,6 +650,158 @@ pub fn open_release_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn percent_encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// Checks whether the GitHub API endpoint (or configured local test base) is reachable.
+pub fn check_internet_connected() -> bool {
+    let base = github_api_base();
+    let probe = format!("{}/zen", base);
+    match minreq::get(&probe)
+        .with_header("User-Agent", &format!("TilvoSmartBills/{}", APP_VERSION))
+        .with_timeout(4)
+        .send()
+    {
+        Ok(resp) => resp.status_code > 0 && resp.status_code < 600,
+        Err(_) => false,
+    }
+}
+
+/// Builds a safe pre-filled GitHub New Issue URL (truncated to stay URL-safe on Win7).
+pub fn build_github_new_issue_url(repo: &str, title: &str, body: &str) -> String {
+    let clean_repo = if repo.trim().is_empty() {
+        "hariprasath-jd/tilvo-smart-bills"
+    } else {
+        repo.trim().trim_matches('/')
+    };
+    let short_title: String = title.trim().chars().take(120).collect();
+    let short_body: String = body.trim().chars().take(1200).collect();
+    format!(
+        "https://github.com/{}/issues/new?title={}&body={}",
+        clean_repo,
+        percent_encode_component(&short_title),
+        percent_encode_component(&short_body)
+    )
+}
+
+/// Outcome of attempting to submit an unhandled exception report to GitHub Issues.
+pub enum IssueSubmitOutcome {
+    /// Successfully created a GitHub issue via REST API; holds html_url.
+    Sent(String),
+    /// Online, but no API token is configured; holds pre-filled browser new-issue URL.
+    NeedsManualBrowser(String),
+    /// Offline (cannot reach GitHub API); caller should keep in DB queue and retry later.
+    Offline(String),
+    /// Reachable API returned an error; caller can keep in DB queue and retry later.
+    Failed(String),
+}
+
+pub fn submit_github_issue(
+    repo: &str,
+    token: &str,
+    title: &str,
+    body: &str,
+) -> IssueSubmitOutcome {
+    if !check_internet_connected() {
+        return IssueSubmitOutcome::Offline(
+            "No internet connection detected. Saved in local queue for automatic retry.".to_string(),
+        );
+    }
+    let clean_repo = if repo.trim().is_empty() {
+        "hariprasath-jd/tilvo-smart-bills"
+    } else {
+        repo.trim().trim_matches('/')
+    };
+    let eff_token = if !token.trim().is_empty() {
+        token.trim().to_string()
+    } else {
+        env::var("POS_GITHUB_ISSUE_TOKEN").unwrap_or_default().trim().to_string()
+    };
+    if eff_token.is_empty() {
+        let manual_url = build_github_new_issue_url(clean_repo, title, body);
+        return IssueSubmitOutcome::NeedsManualBrowser(manual_url);
+    }
+
+    let url = format!("{}/repos/{}/issues", github_api_base(), clean_repo);
+    let payload = serde_json::json!({
+        "title": title.chars().take(180).collect::<String>(),
+        "body": body.chars().take(18000).collect::<String>(),
+        "labels": ["bug", "auto-report"]
+    });
+    let body_bytes = match serde_json::to_vec(&payload) {
+        Ok(b) => b,
+        Err(e) => return IssueSubmitOutcome::Failed(format!("JSON encode error: {}", e)),
+    };
+    let resp = minreq::post(&url)
+        .with_header("User-Agent", &format!("TilvoSmartBills/{}", APP_VERSION))
+        .with_header("Accept", "application/vnd.github+json")
+        .with_header("Content-Type", "application/json")
+        .with_header("Authorization", &format!("Bearer {}", eff_token))
+        .with_timeout(12)
+        .with_body(body_bytes)
+        .send();
+
+    match resp {
+        Ok(r) if r.status_code == 200 || r.status_code == 201 => {
+            let parsed = serde_json::from_slice::<Value>(r.as_bytes()).unwrap_or(Value::Null);
+            let html_url = parsed
+                .get("html_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            IssueSubmitOutcome::Sent(html_url)
+        }
+        Ok(r) => {
+            let msg = r.as_str().unwrap_or("").chars().take(240).collect::<String>();
+            IssueSubmitOutcome::Failed(format!("GitHub API HTTP {}: {}", r.status_code, msg))
+        }
+        Err(e) => IssueSubmitOutcome::Offline(format!("Network error: {}", e)),
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn open_github_issue_url(url: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let u = url.trim();
+    if !u.starts_with("https://github.com/")
+        || u.len() > 4096
+        || !u.is_ascii()
+        || u.bytes().any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\'' | b'<' | b'>' | b'`' | b'\\'))
+    {
+        return Err("Refused to open non-GitHub issue URL.".to_string());
+    }
+    Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", u])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to open browser: {}", e))?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn open_github_issue_url(url: &str) -> Result<(), String> {
+    let u = url.trim();
+    if !u.starts_with("https://github.com/")
+        || u.len() > 4096
+        || !u.is_ascii()
+        || u.bytes().any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\'' | b'<' | b'>' | b'`' | b'\\'))
+    {
+        return Err("Refused to open non-GitHub issue URL.".to_string());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

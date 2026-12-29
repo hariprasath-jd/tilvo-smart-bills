@@ -212,10 +212,77 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         );
 
         CREATE INDEX IF NOT EXISTS idx_credit_notes_date ON credit_notes(refunded_at);
+
+        CREATE TABLE IF NOT EXISTS expense_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            expense_id INTEGER NOT NULL,
+            amount_paise INTEGER NOT NULL,
+            payment_method TEXT NOT NULL DEFAULT 'cash',
+            paid_at TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (expense_id) REFERENCES expenses(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_expense_payments_exp ON expense_payments(expense_id);
+        CREATE INDEX IF NOT EXISTS idx_expense_payments_date ON expense_payments(paid_at);
+
+        CREATE TABLE IF NOT EXISTS sale_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sale_id INTEGER NOT NULL,
+            customer_id INTEGER,
+            amount_paise INTEGER NOT NULL,
+            payment_method TEXT NOT NULL DEFAULT 'cash',
+            paid_at TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE,
+            FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sale_payments_sale ON sale_payments(sale_id);
+        CREATE INDEX IF NOT EXISTS idx_sale_payments_cust ON sale_payments(customer_id);
+        CREATE INDEX IF NOT EXISTS idx_sale_payments_date ON sale_payments(paid_at);
+
+        CREATE TABLE IF NOT EXISTS activity_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            username TEXT NOT NULL DEFAULT '',
+            role TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL,
+            entity_type TEXT NOT NULL DEFAULT '',
+            entity_id TEXT NOT NULL DEFAULT '',
+            details TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_activity_logs_user_date ON activity_logs(username, created_at);
+        CREATE INDEX IF NOT EXISTS idx_activity_logs_date ON activity_logs(created_at);
+
+        CREATE TABLE IF NOT EXISTS error_reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            exception_msg TEXT NOT NULL,
+            stack_or_context TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'frontend',
+            system_info TEXT NOT NULL DEFAULT '',
+            log_excerpt TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT NOT NULL DEFAULT '',
+            issue_url TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            sent_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_error_reports_status ON error_reports(status);
         ",
     )?;
 
-    // Safe migrations for older databases
+    // Safe migrations for older databases (additive only - never clears existing data)
     let table_has_col = |table: &str, col: &str| -> PosResult<bool> {
         let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
         let cols = stmt
@@ -239,10 +306,70 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
     if !table_has_col("sales", "refund_method")? {
         conn.execute("ALTER TABLE sales ADD COLUMN refund_method TEXT", [])?;
     }
+    let added_sale_paid = !table_has_col("sales", "paid_amount_paise")?;
+    if added_sale_paid {
+        conn.execute(
+            "ALTER TABLE sales ADD COLUMN paid_amount_paise INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_col("sales", "balance_due_paise")? {
+        conn.execute(
+            "ALTER TABLE sales ADD COLUMN balance_due_paise INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_col("sales", "payment_status")? {
+        conn.execute(
+            "ALTER TABLE sales ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'paid'",
+            [],
+        )?;
+    }
+    if added_sale_paid {
+        conn.execute(
+            "UPDATE sales SET
+                paid_amount_paise = CASE WHEN status = 'refunded' THEN 0 ELSE grand_total_paise END,
+                balance_due_paise = 0,
+                payment_status = CASE WHEN status = 'refunded' THEN 'refunded' ELSE 'paid' END",
+            [],
+        )?;
+    }
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_repurchased_from ON sales(repurchased_from_id) WHERE repurchased_from_id IS NOT NULL",
         [],
     )?;
+
+    let added_exp_paid = !table_has_col("expenses", "paid_amount_paise")?;
+    if added_exp_paid {
+        conn.execute(
+            "ALTER TABLE expenses ADD COLUMN paid_amount_paise INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_col("expenses", "balance_due_paise")? {
+        conn.execute(
+            "ALTER TABLE expenses ADD COLUMN balance_due_paise INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_col("expenses", "due_date")? {
+        conn.execute(
+            "ALTER TABLE expenses ADD COLUMN due_date TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !table_has_col("expenses", "status")? {
+        conn.execute(
+            "ALTER TABLE expenses ADD COLUMN status TEXT NOT NULL DEFAULT 'paid'",
+            [],
+        )?;
+    }
+    if added_exp_paid {
+        conn.execute(
+            "UPDATE expenses SET paid_amount_paise = amount_paise, balance_due_paise = 0, status = 'paid'",
+            [],
+        )?;
+    }
 
     if !table_has_col("sale_items", "raw_line_discount_paise")? {
         conn.execute(
@@ -369,7 +496,7 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
     Ok(())
 }
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 fn ensure_build_su_admin(conn: &Connection, now: &str) -> PosResult<()> {
     let su_hash = option_env!("TILVO_BUILD_SU_HASH");
