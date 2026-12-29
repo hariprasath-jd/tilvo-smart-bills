@@ -12,6 +12,31 @@ pub fn init_schema_and_seed(conn: &Connection) -> PosResult<()> {
 }
 
 pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> PosResult<()> {
+    // Refuse to silently downgrade a database created by a newer app version.
+    let has_settings: bool = conn
+        .query_row(
+            "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if has_settings {
+        if let Ok(ver_str) = conn.query_row::<String, _, _>(
+            "SELECT value FROM settings WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        ) {
+            if let Ok(ver) = ver_str.trim().parse::<u32>() {
+                if ver > CURRENT_SCHEMA_VERSION {
+                    return Err(crate::error::PosError::Validation(format!(
+                        "Database uses newer schema v{} (this app supports up to v{}). Please upgrade Tilvo Smart Bills.",
+                        ver, CURRENT_SCHEMA_VERSION
+                    )));
+                }
+            }
+        }
+    }
+
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
@@ -200,7 +225,7 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         CREATE TABLE IF NOT EXISTS credit_notes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             credit_note_no TEXT NOT NULL UNIQUE,
-            sale_id INTEGER NOT NULL UNIQUE,
+            sale_id INTEGER NOT NULL,
             invoice_no TEXT NOT NULL,
             refund_amount_paise INTEGER NOT NULL,
             refund_tax_paise INTEGER NOT NULL DEFAULT 0,
@@ -212,6 +237,7 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         );
 
         CREATE INDEX IF NOT EXISTS idx_credit_notes_date ON credit_notes(refunded_at);
+        CREATE INDEX IF NOT EXISTS idx_credit_notes_sale ON credit_notes(sale_id);
 
         CREATE TABLE IF NOT EXISTS expense_payments (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -279,6 +305,137 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         );
 
         CREATE INDEX IF NOT EXISTS idx_error_reports_status ON error_reports(status);
+
+        CREATE TABLE IF NOT EXISTS shifts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            username TEXT NOT NULL DEFAULT '',
+            display_name TEXT NOT NULL DEFAULT '',
+            opening_float_paise INTEGER NOT NULL DEFAULT 0 CHECK (opening_float_paise >= 0),
+            expected_cash_paise INTEGER NOT NULL DEFAULT 0,
+            counted_cash_paise INTEGER,
+            variance_paise INTEGER,
+            cash_in_paise INTEGER NOT NULL DEFAULT 0,
+            cash_out_paise INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+            notes TEXT NOT NULL DEFAULT '',
+            opened_at TEXT NOT NULL,
+            closed_at TEXT,
+            closed_by TEXT,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_shifts_status ON shifts(status);
+        CREATE INDEX IF NOT EXISTS idx_shifts_user ON shifts(user_id);
+
+        CREATE TABLE IF NOT EXISTS shift_cash_movements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            shift_id INTEGER NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('pay_in', 'drop')),
+            amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+            reason TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (shift_id) REFERENCES shifts(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_shift_cash_shift ON shift_cash_movements(shift_id);
+
+        CREATE TABLE IF NOT EXISTS day_closes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            business_date TEXT NOT NULL UNIQUE,
+            closed_by TEXT NOT NULL DEFAULT '',
+            closed_at TEXT NOT NULL,
+            bill_count INTEGER NOT NULL DEFAULT 0,
+            void_count INTEGER NOT NULL DEFAULT 0,
+            refund_count INTEGER NOT NULL DEFAULT 0,
+            gross_sales_paise INTEGER NOT NULL DEFAULT 0,
+            net_sales_paise INTEGER NOT NULL DEFAULT 0,
+            total_tax_paise INTEGER NOT NULL DEFAULT 0,
+            total_discounts_paise INTEGER NOT NULL DEFAULT 0,
+            cash_collected_paise INTEGER NOT NULL DEFAULT 0,
+            upi_collected_paise INTEGER NOT NULL DEFAULT 0,
+            card_collected_paise INTEGER NOT NULL DEFAULT 0,
+            bank_collected_paise INTEGER NOT NULL DEFAULT 0,
+            refunds_paid_paise INTEGER NOT NULL DEFAULT 0,
+            expenses_paid_paise INTEGER NOT NULL DEFAULT 0,
+            notes TEXT NOT NULL DEFAULT '',
+            z_report_json TEXT NOT NULL DEFAULT '{}'
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_day_closes_date ON day_closes(business_date);
+
+        CREATE TABLE IF NOT EXISTS sale_returns (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            return_no TEXT NOT NULL UNIQUE,
+            sale_id INTEGER NOT NULL,
+            invoice_no TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'partial' CHECK (kind IN ('partial', 'full')),
+            refund_tax_reversal_paise INTEGER NOT NULL CHECK (refund_tax_reversal_paise >= 0),
+            refund_tax_paise INTEGER NOT NULL DEFAULT 0,
+            cash_refund_paise INTEGER NOT NULL DEFAULT 0 CHECK (cash_refund_paise >= 0),
+            refund_method TEXT NOT NULL DEFAULT 'cash',
+            reason TEXT NOT NULL DEFAULT '',
+            refunded_by TEXT NOT NULL DEFAULT '',
+            refunded_at TEXT NOT NULL,
+            FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sale_returns_sale ON sale_returns(sale_id);
+        CREATE INDEX IF NOT EXISTS idx_sale_returns_date ON sale_returns(refunded_at);
+
+        CREATE TABLE IF NOT EXISTS sale_return_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            return_id INTEGER NOT NULL,
+            sale_item_id INTEGER NOT NULL,
+            product_id INTEGER,
+            sku TEXT NOT NULL,
+            name TEXT NOT NULL,
+            qty REAL NOT NULL CHECK (qty > 0),
+            taxable_paise INTEGER NOT NULL DEFAULT 0,
+            cgst_paise INTEGER NOT NULL DEFAULT 0,
+            sgst_paise INTEGER NOT NULL DEFAULT 0,
+            igst_paise INTEGER NOT NULL DEFAULT 0,
+            total_paise INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (return_id) REFERENCES sale_returns(id) ON DELETE CASCADE,
+            FOREIGN KEY (sale_item_id) REFERENCES sale_items(id) ON DELETE CASCADE,
+            FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sale_return_items_ret ON sale_return_items(return_id);
+
+        CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);
+        CREATE INDEX IF NOT EXISTS idx_sale_items_product ON sale_items(product_id);
+        CREATE INDEX IF NOT EXISTS idx_stock_movements_product ON stock_movements(product_id);
+        CREATE INDEX IF NOT EXISTS idx_stock_movements_date ON stock_movements(created_at);
+        CREATE INDEX IF NOT EXISTS idx_sales_customer ON sales(customer_id);
+        CREATE INDEX IF NOT EXISTS idx_sales_cashier ON sales(cashier_id);
+        CREATE INDEX IF NOT EXISTS idx_sales_status ON sales(status);
+        CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+        CREATE INDEX IF NOT EXISTS idx_held_bills_customer ON held_bills(customer_id);
+
+        CREATE TABLE IF NOT EXISTS refund_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sale_id INTEGER NOT NULL,
+            invoice_no TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'full' CHECK (kind IN ('full', 'partial')),
+            items_json TEXT NOT NULL DEFAULT '[]',
+            refund_method TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL DEFAULT '',
+            requested_by_id INTEGER,
+            requested_by TEXT NOT NULL DEFAULT '',
+            requested_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+            reviewed_by TEXT,
+            reviewed_at TEXT,
+            review_notes TEXT NOT NULL DEFAULT '',
+            return_no TEXT,
+            FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE,
+            FOREIGN KEY (requested_by_id) REFERENCES users(id) ON DELETE SET NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_refund_requests_status ON refund_requests(status, requested_at);
+        CREATE INDEX IF NOT EXISTS idx_refund_requests_sale ON refund_requests(sale_id);
         ",
     )?;
 
@@ -325,6 +482,10 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
             [],
         )?;
     }
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sales_payment_status ON sales(payment_status)",
+        [],
+    )?;
     if added_sale_paid {
         conn.execute(
             "UPDATE sales SET
@@ -390,6 +551,84 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         )?;
     }
 
+    // Schema v4 additive columns (never clears existing data)
+    if !table_has_col("sales", "bank_paise")? {
+        conn.execute(
+            "ALTER TABLE sales ADD COLUMN bank_paise INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_col("sales", "client_request_id")? {
+        conn.execute("ALTER TABLE sales ADD COLUMN client_request_id TEXT", [])?;
+    }
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_client_req ON sales(client_request_id) WHERE client_request_id IS NOT NULL",
+        [],
+    )?;
+    if !table_has_col("sales", "voided_at")? {
+        conn.execute("ALTER TABLE sales ADD COLUMN voided_at TEXT", [])?;
+    }
+    if !table_has_col("sales", "voided_by")? {
+        conn.execute("ALTER TABLE sales ADD COLUMN voided_by TEXT", [])?;
+    }
+    if !table_has_col("sales", "void_reason")? {
+        conn.execute("ALTER TABLE sales ADD COLUMN void_reason TEXT", [])?;
+    }
+    if !table_has_col("sales", "refunded_cash_paise")? {
+        conn.execute(
+            "ALTER TABLE sales ADD COLUMN refunded_cash_paise INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_col("sale_items", "returned_qty")? {
+        conn.execute(
+            "ALTER TABLE sale_items ADD COLUMN returned_qty REAL NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_col("sale_payments", "kind")? {
+        conn.execute(
+            "ALTER TABLE sale_payments ADD COLUMN kind TEXT NOT NULL DEFAULT 'payment'",
+            [],
+        )?;
+    }
+
+    // Drop UNIQUE constraint on credit_notes.sale_id so multiple partial/full credit notes can reference one invoice
+    let cn_sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'credit_notes'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if cn_sql.to_ascii_uppercase().contains("SALE_ID INTEGER NOT NULL UNIQUE") {
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             BEGIN;
+             CREATE TABLE credit_notes_new (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 credit_note_no TEXT NOT NULL UNIQUE,
+                 sale_id INTEGER NOT NULL,
+                 invoice_no TEXT NOT NULL,
+                 refund_amount_paise INTEGER NOT NULL,
+                 refund_tax_paise INTEGER NOT NULL DEFAULT 0,
+                 refund_method TEXT NOT NULL DEFAULT 'cash',
+                 reason TEXT NOT NULL DEFAULT '',
+                 refunded_by TEXT NOT NULL DEFAULT '',
+                 refunded_at TEXT NOT NULL,
+                 FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE
+             );
+             INSERT INTO credit_notes_new (id, credit_note_no, sale_id, invoice_no, refund_amount_paise, refund_tax_paise, refund_method, reason, refunded_by, refunded_at)
+             SELECT id, credit_note_no, sale_id, invoice_no, refund_amount_paise, refund_tax_paise, refund_method, reason, refunded_by, refunded_at FROM credit_notes;
+             DROP TABLE credit_notes;
+             ALTER TABLE credit_notes_new RENAME TO credit_notes;
+             CREATE INDEX IF NOT EXISTS idx_credit_notes_date ON credit_notes(refunded_at);
+             CREATE INDEX IF NOT EXISTS idx_credit_notes_sale ON credit_notes(sale_id);
+             COMMIT;
+             PRAGMA foreign_keys = ON;",
+        )?;
+    }
+
     // Safe migration for older databases created before superadmin role or font_size existed
     let users_sql: String = conn
         .query_row(
@@ -425,8 +664,12 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
              COMMIT;",
             font_expr
         );
-        conn.execute_batch(&migrate_sql)?;
-        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        let res = conn.execute_batch(&migrate_sql);
+        if res.is_err() {
+            let _ = conn.execute_batch("ROLLBACK;");
+        }
+        let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        res?;
     } else if !has_font_col {
         conn.execute(
             "ALTER TABLE users ADD COLUMN font_size TEXT NOT NULL DEFAULT 'normal'",
@@ -496,7 +739,7 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
     Ok(())
 }
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 fn ensure_build_su_admin(conn: &Connection, now: &str) -> PosResult<()> {
     let su_hash = option_env!("TILVO_BUILD_SU_HASH");
@@ -595,7 +838,8 @@ fn seed_demo_data(conn: &Connection, now: &str) -> PosResult<()> {
 
     let prod_count: i64 = conn.query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))?;
     if prod_count == 0 {
-        let samples: &[(&str, &str, &str, &str, &str, &str, i64, i64, i32, f64, f64)] = &[
+        type SampleProduct<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, &'a str, i64, i64, i32, f64, f64);
+        let samples: &[SampleProduct<'_>] = &[
             ("GRC-001", "8901058851234", "India Gate Basmati Rice 5kg", "Staples", "1006", "bag", 54500, 46000, 500, 28.0, 6.0),
             ("GRC-002", "8901725123456", "Aashirvaad Atta 10kg", "Staples", "1101", "bag", 46000, 39500, 0, 22.0, 5.0),
             ("GRC-003", "8901491101837", "Fortune Sunlite Oil 1L", "Staples", "1512", "pkt", 14500, 12200, 500, 42.0, 10.0),

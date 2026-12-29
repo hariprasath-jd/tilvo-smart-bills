@@ -79,6 +79,7 @@ fn cash_checkout_req(items: Vec<CartLineInput>, tendered_paise: i64) -> Checkout
         notes: String::new(),
         held_bill_id: None,
         invoice_date: None,
+        client_request_id: None,
     }
 }
 
@@ -764,6 +765,7 @@ fn end_to_end_retail_day_sales_expenses_refunds_and_net_cash_flow() {
                 notes: String::new(),
                 held_bill_id: None,
         invoice_date: None,
+        client_request_id: None,
             },
         )
         .unwrap();
@@ -792,6 +794,7 @@ fn end_to_end_retail_day_sales_expenses_refunds_and_net_cash_flow() {
                 notes: String::new(),
                 held_bill_id: None,
         invoice_date: None,
+        client_request_id: None,
             },
         )
         .unwrap();
@@ -1139,6 +1142,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 notes: String::new(),
                 held_bill_id: None,
         invoice_date: None,
+        client_request_id: None,
             },
         )
         .is_err());
@@ -1225,6 +1229,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 notes: String::new(),
                 held_bill_id: None,
         invoice_date: None,
+        client_request_id: None,
             },
         )
         .is_err());
@@ -1253,6 +1258,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 notes: String::new(),
                 held_bill_id: None,
         invoice_date: None,
+        client_request_id: None,
             },
         )
         .unwrap();
@@ -1375,6 +1381,7 @@ fn credit_note_repurchase_preserves_raw_line_discount_and_no_double_discount() {
                 notes: String::new(),
                 held_bill_id: None,
         invoice_date: None,
+        client_request_id: None,
             },
         )
         .unwrap();
@@ -1485,6 +1492,7 @@ fn held_bill_double_checkout_conflict_and_customer_delete_guard() {
             notes: String::new(),
             held_bill_id: Some(held.id),
         invoice_date: None,
+        client_request_id: None,
         },
     );
     assert!(first.is_ok());
@@ -1512,6 +1520,7 @@ fn held_bill_double_checkout_conflict_and_customer_delete_guard() {
             notes: String::new(),
             held_bill_id: Some(held.id),
         invoice_date: None,
+        client_request_id: None,
         },
     );
     assert!(matches!(second, Err(pos_core::PosError::Conflict(_))));
@@ -1772,6 +1781,7 @@ fn expense_installments_and_customer_credit_partial_ledgers() {
                 notes: String::new(),
                 held_bill_id: None,
                 invoice_date: None,
+        client_request_id: None,
             },
         )
         .is_err());
@@ -1799,6 +1809,7 @@ fn expense_installments_and_customer_credit_partial_ledgers() {
                 notes: String::new(),
                 held_bill_id: None,
                 invoice_date: None,
+        client_request_id: None,
             },
         )
         .unwrap();
@@ -1868,6 +1879,7 @@ fn backdated_invoices_delete_user_activity_logs_and_error_queue() {
         notes: String::new(),
         held_bill_id: None,
         invoice_date: Some(dt.to_string()),
+        client_request_id: None,
     };
 
     // Cashier forbidden, future forbidden, >3 months forbidden, valid 45-day backdate succeeds
@@ -1887,10 +1899,11 @@ fn backdated_invoices_delete_user_activity_logs_and_error_queue() {
     assert!(admin_logs.iter().any(|l| l.action == "SALE_BACKDATED"));
     assert!(admin_logs.iter().all(|l| l.username == "admin"));
 
-    // Task 11: Backup exports user_activity_logs.csv into backup dir
+    // Task 11: Backup exports user_activity_logs.csv into separate logs/ subfolder
     let _bk = svc.backup_database(&su.token, &bk_dir.to_string_lossy()).unwrap();
-    assert!(bk_dir.join("user_activity_logs.csv").is_file());
-    let csv_txt = std::fs::read_to_string(bk_dir.join("user_activity_logs.csv")).unwrap();
+    let logs_csv = bk_dir.join("logs").join("user_activity_logs.csv");
+    assert!(logs_csv.is_file(), "expected {}", logs_csv.display());
+    let csv_txt = std::fs::read_to_string(&logs_csv).unwrap();
     assert!(csv_txt.contains("SALE_BACKDATED"));
 
     // Task 5: Offline error report queue
@@ -1911,4 +1924,379 @@ fn backdated_invoices_delete_user_activity_logs_and_error_queue() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v4_void_partial_return_and_refund_requests_workflow() {
+    use pos_core::models::{
+        CreateRefundRequestPayload, PartialReturnLineInput, PartialReturnRequest,
+        ReviewRefundRequestPayload, VoidSaleRequest,
+    };
+    let dir = std::env::temp_dir().join(format!("tilvo_v4_ret_{}", pos_core::security::random_hex(6)));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let svc = PosService::open_with_mode(dir.join("retail_pos.db.enc"), true).unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+    let cashier = svc.login("cashier", "cashier123").unwrap();
+
+    let p = add_product(&svc, &admin.token, "RET-SKU-1", 10000, 20.0);
+
+    // 1. Checkout idempotency via client_request_id
+    let req_id = "req-idem-001".to_string();
+    let mk_checkout = |qty: f64, cid: Option<String>| CheckoutRequest {
+        customer_id: None,
+        items: vec![CartLineInput {
+            product_id: p.id,
+            qty,
+            unit_price_paise: None,
+            line_discount_paise: 0,
+        }],
+        supply_type: SupplyType::Intra,
+        tax_inclusive: Some(true),
+        discount_type: DiscountType::None,
+        discount_value: 0.0,
+        payment_method: "cash".into(),
+        cash_paise: 0,
+        upi_paise: 0,
+        card_paise: 0,
+        tendered_paise: (qty as i64) * 10000,
+        notes: "".into(),
+        held_bill_id: None,
+        invoice_date: None,
+        client_request_id: cid,
+    };
+
+    let s1 = svc.checkout(&cashier.token, mk_checkout(2.0, Some(req_id.clone()))).unwrap();
+    let s1_dup = svc.checkout(&cashier.token, mk_checkout(2.0, Some(req_id))).unwrap();
+    assert_eq!(s1.id, s1_dup.id, "duplicate client_request_id must return original invoice");
+    assert_eq!(s1.invoice_no, s1_dup.invoice_no);
+    let after_s1 = svc.list_products(&admin.token, Some("RET-SKU-1"), None, false, true).unwrap();
+    assert!((after_s1[0].stock_qty - 18.0).abs() < 0.001, "stock must be deducted only once");
+
+    // 2. Void same-day sale (cashier forbidden, admin succeeds without credit note)
+    assert!(svc
+        .void_sale(
+            &cashier.token,
+            VoidSaleRequest { id: s1.id, reason: "oops".into(), password: None }
+        )
+        .is_err());
+    let voided = svc
+        .void_sale(
+            &admin.token,
+            VoidSaleRequest {
+                id: s1.id,
+                reason: "Wrong bill".into(),
+                password: Some("admin123".into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(voided.status, "voided");
+    assert!(voided.credit_note_no.is_none());
+    let after_void = svc.list_products(&admin.token, Some("RET-SKU-1"), None, false, true).unwrap();
+    assert!((after_void[0].stock_qty - 20.0).abs() < 0.001, "void must restore stock");
+    // Double void rejected
+    assert!(svc
+        .void_sale(
+            &admin.token,
+            VoidSaleRequest {
+                id: s1.id,
+                reason: "again".into(),
+                password: Some("admin123".into()),
+            },
+        )
+        .is_err());
+
+    // 3. Partial return followed by full refund with proportional tax reversal & custom payout method
+    let s2 = svc.checkout(&cashier.token, mk_checkout(4.0, None)).unwrap();
+    let s2_item_id = s2.items[0].id;
+    let ret = svc
+        .partial_return_sale(
+            &admin.token,
+            PartialReturnRequest {
+                sale_id: s2.id,
+                items: vec![PartialReturnLineInput { sale_item_id: s2_item_id, qty: 1.0 }],
+                refund_method: Some("upi".into()),
+                reason: "One damaged".into(),
+                password: Some("admin123".into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(ret.kind, "partial");
+    assert_eq!(ret.refund_method, "upi");
+    assert!(ret.return_no.starts_with("CN-"));
+    assert_eq!(ret.cash_refund_paise, 10000);
+    // Cannot void after partial return
+    assert!(svc
+        .void_sale(
+            &admin.token,
+            VoidSaleRequest {
+                id: s2.id,
+                reason: "try void".into(),
+                password: Some("admin123".into()),
+            },
+        )
+        .is_err());
+    // Full refund remaining 3 units via bank
+    let ref_s2 = svc
+        .refund_sale_with_method(&admin.token, s2.id, "Return rest", Some("admin123"), Some("bank"))
+        .unwrap();
+    assert_eq!(ref_s2.status, "refunded");
+    let after_s2_ref = svc.list_products(&admin.token, Some("RET-SKU-1"), None, false, true).unwrap();
+    assert!((after_s2_ref[0].stock_qty - 20.0).abs() < 0.001, "partial + full return must restore all 4 units");
+
+    // 4. Staff Refund Request workflow: Cashier requests -> Admin rejects -> Cashier re-requests -> Admin approves
+    let s3 = svc.checkout(&cashier.token, mk_checkout(2.0, None)).unwrap();
+    let rr1 = svc
+        .create_refund_request(
+            &cashier.token,
+            CreateRefundRequestPayload {
+                sale_id: s3.id,
+                kind: "full".into(),
+                items: vec![],
+                refund_method: Some("cash".into()),
+                reason: "Customer changed mind".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(rr1.status, "pending");
+    // Duplicate pending request blocked
+    assert!(svc
+        .create_refund_request(
+            &cashier.token,
+            CreateRefundRequestPayload {
+                sale_id: s3.id,
+                kind: "full".into(),
+                items: vec![],
+                refund_method: Some("cash".into()),
+                reason: "dup".into(),
+            },
+        )
+        .is_err());
+    // Cashier cannot review
+    assert!(svc
+        .review_refund_request(
+            &cashier.token,
+            ReviewRefundRequestPayload {
+                id: rr1.id,
+                approve: true,
+                refund_method: None,
+                review_notes: "".into(),
+                password: None,
+            },
+        )
+        .is_err());
+    // Admin rejects
+    let rej = svc
+        .review_refund_request(
+            &admin.token,
+            ReviewRefundRequestPayload {
+                id: rr1.id,
+                approve: false,
+                refund_method: None,
+                review_notes: "No receipt".into(),
+                password: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(rej.status, "rejected");
+    assert_eq!(svc.get_sale(&admin.token, s3.id).unwrap().status, "completed");
+
+    // Re-request & Admin approves
+    let rr2 = svc
+        .create_refund_request(
+            &cashier.token,
+            CreateRefundRequestPayload {
+                sale_id: s3.id,
+                kind: "full".into(),
+                items: vec![],
+                refund_method: Some("upi".into()),
+                reason: "Verified defective".into(),
+            },
+        )
+        .unwrap();
+    let app = svc
+        .review_refund_request(
+            &admin.token,
+            ReviewRefundRequestPayload {
+                id: rr2.id,
+                approve: true,
+                refund_method: Some("upi".into()),
+                review_notes: "Approved".into(),
+                password: Some("admin123".into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(app.status, "approved");
+    assert!(app.return_no.is_some());
+    assert_eq!(svc.get_sale(&admin.token, s3.id).unwrap().status, "refunded");
+
+    // 5. Loyalty points permanently removed (always 0)
+    let custs = svc.list_customers(&admin.token, None).unwrap();
+    assert!(custs.iter().all(|c| c.loyalty_points == 0));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v4_shifts_day_end_lock_and_cashier_customer_installment_rule() {
+    use pos_core::models::{
+        CloseDayRequest, CloseShiftRequest, OpenShiftRequest, RecordSalePaymentRequest,
+        ShiftCashMovementRequest, UpsertCustomerRequest,
+    };
+    let dir = std::env::temp_dir().join(format!("tilvo_v4_shf_{}", pos_core::security::random_hex(6)));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let svc = PosService::open_with_mode(dir.join("retail_pos.db.enc"), true).unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+    let cashier = svc.login("cashier", "cashier123").unwrap();
+
+    let p = add_product(&svc, &admin.token, "SHF-1", 50000, 10.0);
+    let cust = svc
+        .upsert_customer(
+            &admin.token,
+            UpsertCustomerRequest {
+                id: None,
+                name: "Credit Buyer".into(),
+                phone: "9876543210".into(),
+                email: "".into(),
+                gstin: "".into(),
+                state_code: "29".into(),
+                address: "".into(),
+            },
+        )
+        .unwrap();
+
+    // Open shift with Rs 1000 float
+    let sh = svc
+        .open_shift(
+            &cashier.token,
+            OpenShiftRequest { opening_float_paise: 100000, notes: "Morning shift".into() },
+        )
+        .unwrap();
+    assert_eq!(sh.status, "open");
+    // Cannot open duplicate shift
+    assert!(svc
+        .open_shift(
+            &cashier.token,
+            OpenShiftRequest { opening_float_paise: 50000, notes: "".into() },
+        )
+        .is_err());
+
+    // Pay-in Rs 200 and Drop Rs 100
+    svc.record_shift_cash_movement(
+        &cashier.token,
+        ShiftCashMovementRequest { kind: "pay_in".into(), amount_paise: 20000, reason: "Change".into() },
+    )
+    .unwrap();
+    svc.record_shift_cash_movement(
+        &cashier.token,
+        ShiftCashMovementRequest { kind: "drop".into(), amount_paise: 10000, reason: "Safe drop".into() },
+    )
+    .unwrap();
+
+    // Credit bill (partial cash Rs 200, balance Rs 300)
+    let credit_sale = svc
+        .checkout(
+            &cashier.token,
+            CheckoutRequest {
+                customer_id: Some(cust.id),
+                items: vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                supply_type: SupplyType::Intra,
+                tax_inclusive: Some(true),
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                payment_method: "partial".into(),
+                cash_paise: 20000,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 20000,
+                notes: "Credit test".into(),
+                held_bill_id: None,
+                invoice_date: None,
+                client_request_id: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(credit_sale.balance_due_paise, 30000);
+
+    // User Rule 1.B: Cashier can view customer detail and collect installment
+    let cd = svc.get_customer_detail(&cashier.token, cust.id).unwrap();
+    assert_eq!(cd.total_due_paise, 30000);
+    let after_pay = svc
+        .record_sale_payment(
+            &cashier.token,
+            RecordSalePaymentRequest {
+                sale_id: credit_sale.id,
+                amount_paise: 15000,
+                payment_method: "cash".into(),
+                paid_at: String::new(),
+                notes: "Installment 1".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(after_pay.balance_due_paise, 15000);
+
+    // Close shift: float 1000 + pay_in 200 - drop 100 + cash sales (200 + 150) = 1450
+    let active = svc.get_active_shift(&cashier.token).unwrap().unwrap();
+    assert_eq!(active.expected_cash_paise, 145000);
+    let closed_sh = svc
+        .close_shift(
+            &cashier.token,
+            CloseShiftRequest { counted_cash_paise: 144000, notes: "Short Rs 10".into() },
+        )
+        .unwrap();
+    assert_eq!(closed_sh.status, "closed");
+    assert_eq!(closed_sh.variance_paise, Some(-1000));
+
+    // Preview & Close day -> locks further checkout on today
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let preview = svc.preview_day_end(&admin.token, Some(&today)).unwrap();
+    assert!(!preview.is_closed);
+    assert_eq!(preview.open_shift_count, 0);
+    assert_eq!(preview.bill_count, 1);
+
+    let dc = svc
+        .close_day(
+            &admin.token,
+            CloseDayRequest { business_date: today.clone(), notes: "EOD".into() },
+        )
+        .unwrap();
+    assert_eq!(dc.business_date, today);
+
+    // Closed day rejects new checkout on that date
+    assert!(svc
+        .checkout(
+            &cashier.token,
+            CheckoutRequest {
+                customer_id: None,
+                items: vec![CartLineInput {
+                    product_id: p.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                supply_type: SupplyType::Intra,
+                tax_inclusive: Some(true),
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                payment_method: "cash".into(),
+                cash_paise: 0,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 50000,
+                notes: "".into(),
+                held_bill_id: None,
+                invoice_date: None,
+                client_request_id: None,
+            },
+        )
+        .is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 

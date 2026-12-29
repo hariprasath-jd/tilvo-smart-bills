@@ -4,13 +4,15 @@ mod os_integration;
 mod updater;
 
 use pos_core::{
-    CheckoutRequest, CreateErrorReportRequest, CreateUserRequest, ErrorReportEntry,
-    HoldBillRequest, InitialSetupRequest, PosError, PosService, QuoteRequest,
-    RecordExpensePaymentRequest, RecordSalePaymentRequest, RepurchaseSaleRequest,
-    RestoreBackupRequest, SaveBackupConfigRequest, SaveUpdateConfigRequest, SetFontSizeRequest,
-    StockAdjustmentRequest, StoreSettings, SubmitFeedbackRequest, UpdateFeedbackStatusRequest,
-    UpdateSaleRequest, UpdateUserRequest, UpsertCategoryRequest, UpsertCustomerRequest,
-    UpsertExpenseRequest, UpsertProductRequest,
+    CheckoutRequest, CloseDayRequest, CloseShiftRequest, CreateErrorReportRequest,
+    CreateRefundRequestPayload, CreateUserRequest, ErrorReportEntry, HoldBillRequest,
+    InitialSetupRequest, OpenShiftRequest, PartialReturnRequest, PosError, PosService,
+    QuoteRequest, RecordExpensePaymentRequest, RecordSalePaymentRequest, RepurchaseSaleRequest,
+    RestoreBackupRequest, ReviewRefundRequestPayload, SaveBackupConfigRequest,
+    SaveUpdateConfigRequest, SetFontSizeRequest, ShiftCashMovementRequest, StockAdjustmentRequest,
+    StoreSettings, SubmitFeedbackRequest, UpdateFeedbackStatusRequest, UpdateSaleRequest,
+    UpdateUserRequest, UpsertCategoryRequest, UpsertCustomerRequest, UpsertExpenseRequest,
+    UpsertProductRequest, VoidSaleRequest,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -24,6 +26,7 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 static LOG_MUTEX: Mutex<()> = Mutex::new(());
 static ACTIVE_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+static UNAUTH_ERR_RATE: Mutex<Vec<std::time::Instant>> = Mutex::new(Vec::new());
 const MAX_CONCURRENT_REQUESTS: usize = 64;
 
 struct RequestGuard;
@@ -38,6 +41,7 @@ struct AppCtx {
     update_state: updater::SharedUpdateState,
     boot_id: String,
     installing: AtomicBool,
+    folder_picker_open: AtomicBool,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +70,8 @@ struct RefundReq {
     reason: String,
     #[serde(default)]
     password: Option<String>,
+    #[serde(default)]
+    refund_method: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +110,34 @@ struct IssueTokenReq {
     clear: bool,
 }
 
+fn scrub_sensitive_text(raw: &str) -> String {
+    let mut s = raw.to_string();
+    for var in ["USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "USERNAME", "USER"] {
+        if let Ok(val) = env::var(var) {
+            let trimmed = val.trim();
+            if trimmed.len() >= 3 && !trimmed.eq_ignore_ascii_case("root") {
+                s = s.replace(trimmed, &format!("<{}>", var));
+            }
+        }
+    }
+    s
+}
+
+fn allow_unauth_error_report() -> bool {
+    let Ok(mut stamps) = UNAUTH_ERR_RATE.lock() else {
+        return false;
+    };
+    let cutoff = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(3600))
+        .unwrap_or_else(std::time::Instant::now);
+    stamps.retain(|t| *t >= cutoff);
+    if stamps.len() >= 5 {
+        return false;
+    }
+    stamps.push(std::time::Instant::now());
+    true
+}
+
 fn read_recent_log_tail(db_path: &str, max_lines: usize) -> String {
     let log_path = Path::new(db_path)
         .parent()
@@ -112,7 +146,7 @@ fn read_recent_log_tail(db_path: &str, max_lines: usize) -> String {
     let raw = fs::read_to_string(&log_path).unwrap_or_default();
     let lines: Vec<&str> = raw.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
-    lines[start..].join("\n")
+    scrub_sensitive_text(&lines[start..].join("\n"))
 }
 
 fn collect_system_info() -> String {
@@ -133,22 +167,29 @@ fn format_error_issue_body(report: &ErrorReportEntry) -> String {
     body.push_str(&format!("- **Reported At:** {}\n", report.created_at));
     body.push_str(&format!("- **User:** {}\n\n", report.created_by));
     body.push_str("#### Exception Message\n```\n");
-    body.push_str(&report.exception_msg);
+    body.push_str(&scrub_sensitive_text(&report.exception_msg));
     body.push_str("\n```\n\n");
     if !report.stack_or_context.trim().is_empty() {
         body.push_str("#### Stack / Context\n```\n");
-        body.push_str(&report.stack_or_context);
+        body.push_str(&scrub_sensitive_text(&report.stack_or_context));
         body.push_str("\n```\n\n");
     }
     body.push_str("#### System Information\n```\n");
-    body.push_str(&report.system_info);
+    body.push_str(&scrub_sensitive_text(&report.system_info));
     body.push_str("\n```\n\n");
     if !report.log_excerpt.trim().is_empty() {
-        body.push_str("#### Recent Logs (Last 80 lines)\n```\n");
-        body.push_str(&report.log_excerpt);
+        body.push_str("#### Recent Logs (Last 80 lines, scrubbed)\n```\n");
+        body.push_str(&scrub_sensitive_text(&report.log_excerpt));
         body.push_str("\n```\n");
     }
     body
+}
+
+fn is_permanent_http_4xx(err_msg: &str) -> bool {
+    err_msg.contains("HTTP 401")
+        || err_msg.contains("HTTP 403")
+        || err_msg.contains("HTTP 404")
+        || err_msg.contains("HTTP 422")
 }
 
 fn try_deliver_error_report(svc: &PosService, report: &ErrorReportEntry) -> ErrorReportEntry {
@@ -192,13 +233,14 @@ fn try_deliver_error_report(svc: &PosService, report: &ErrorReportEntry) -> Erro
                 .unwrap_or_else(|_| report.clone())
         }
         updater::IssueSubmitOutcome::Failed(msg) => {
+            let next_status = if is_permanent_http_4xx(&msg) { "failed" } else { "pending" };
             log_event(
                 svc.db_path(),
                 "ERROR",
                 "ERROR_REPORT",
-                &format!("Report #{} submission failed: {}", report.id, msg),
+                &format!("Report #{} submission failed ({}): {}", report.id, next_status, msg),
             );
-            svc.update_error_report_delivery(report.id, "pending", &msg, "", true)
+            svc.update_error_report_delivery(report.id, next_status, &msg, "", true)
                 .unwrap_or_else(|_| report.clone())
         }
     }
@@ -828,8 +870,40 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             .and_then(|b| svc.update_sale(&token, b))
             .and_then(|r| Ok(serde_json::to_value(r)?)),
         (Method::Post, "/api/sales/refund") => read_json::<RefundReq>(&mut req)
-            .and_then(|b| svc.refund_sale(&token, b.id, &b.reason, b.password.as_deref()))
+            .and_then(|b| {
+                svc.refund_sale_with_method(
+                    &token,
+                    b.id,
+                    &b.reason,
+                    b.password.as_deref(),
+                    b.refund_method.as_deref(),
+                )
+            })
             .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/sales/void") => read_json::<VoidSaleRequest>(&mut req)
+            .and_then(|b| svc.void_sale(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/sales/return") => read_json::<PartialReturnRequest>(&mut req)
+            .and_then(|b| svc.partial_return_sale(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/sales/returns") => {
+            let sid = query.get("sale_id").and_then(|s| s.parse().ok());
+            svc.list_sale_returns(&token, sid)
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Post, "/api/refund-requests/create") => {
+            read_json::<CreateRefundRequestPayload>(&mut req)
+                .and_then(|b| svc.create_refund_request(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Get, "/api/refund-requests") => svc
+            .list_refund_requests(&token, query.get("status").map(|s| s.as_str()))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/refund-requests/review") => {
+            read_json::<ReviewRefundRequestPayload>(&mut req)
+                .and_then(|b| svc.review_refund_request(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
         (Method::Post, "/api/sales/repurchase") => read_json::<RepurchaseSaleRequest>(&mut req)
             .and_then(|b| svc.repurchase_sale(&token, b))
             .and_then(|r| Ok(serde_json::to_value(r)?)),
@@ -848,6 +922,42 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 query.get("to").map(|s| s.as_str()),
             )
             .map(|csv| json!({ "csv": csv })),
+
+        // Shifts (Cash Drawer Float, Pay-In / Drop, X-Report)
+        (Method::Get, "/api/shifts/active") => svc
+            .get_active_shift(&token)
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/shifts/open") => read_json::<OpenShiftRequest>(&mut req)
+            .and_then(|b| svc.open_shift(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/shifts/cash-movement") => {
+            read_json::<ShiftCashMovementRequest>(&mut req)
+                .and_then(|b| svc.record_shift_cash_movement(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Post, "/api/shifts/close") => read_json::<CloseShiftRequest>(&mut req)
+            .and_then(|b| svc.close_shift(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/shifts") => svc
+            .list_shifts(
+                &token,
+                query.get("limit").and_then(|s| s.parse().ok()).unwrap_or(50),
+            )
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+
+        // Day-End Close (Z-Report)
+        (Method::Get, "/api/day-end/preview") => svc
+            .preview_day_end(&token, query.get("date").map(|s| s.as_str()))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/day-end/close") => read_json::<CloseDayRequest>(&mut req)
+            .and_then(|b| svc.close_day(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/day-end/history") => svc
+            .list_day_closes(
+                &token,
+                query.get("limit").and_then(|s| s.parse().ok()).unwrap_or(90),
+            )
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
 
         // Shop Expenses (Admin Only)
         (Method::Get, "/api/expenses") => svc
@@ -916,7 +1026,23 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Post, "/api/backups/pick-folder") => svc
             .require_super_admin_token(&token)
             .and_then(|_| {
-                match os_integration::pick_folder_dialog("Select Database Backup Folder") {
+                if ctx
+                    .folder_picker_open
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    return Err(PosError::Conflict(
+                        "A folder selection dialog is already open.".into(),
+                    ));
+                }
+                struct PickerGuard<'a>(&'a AtomicBool);
+                impl<'a> Drop for PickerGuard<'a> {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
+                }
+                let _pg = PickerGuard(&ctx.folder_picker_open);
+                match os_integration::pick_folder_dialog("Select Database Backup Folder", svc.db_path()) {
                     Ok(Some(path)) => Ok(json!({ "path": path, "cancelled": false })),
                     Ok(None) => Ok(json!({ "path": Value::Null, "cancelled": true })),
                     Err(e) => Err(PosError::Validation(e)),
@@ -999,6 +1125,17 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         // Unhandled Exception / Error Report Queue (Task 5)
         (Method::Post, "/api/errors/report") => read_json::<CreateErrorReportRequest>(&mut req)
             .and_then(|mut b| {
+                let is_authed = !token.trim().is_empty() && svc.get_session(&token).is_ok();
+                if !is_authed && !allow_unauth_error_report() {
+                    return Err(PosError::Conflict(
+                        "Error report rate limit exceeded. Please sign in or wait before retrying.".into(),
+                    ));
+                }
+                if svc.pending_error_reports(50).map(|v| v.len()).unwrap_or(0) >= 50 {
+                    return Err(PosError::Conflict(
+                        "Error report queue is full. Ask Super Admin to review pending reports.".into(),
+                    ));
+                }
                 if b.system_info.trim().is_empty() {
                     b.system_info = collect_system_info();
                 } else {
@@ -1006,9 +1143,11 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 }
                 if b.log_excerpt.trim().is_empty() {
                     b.log_excerpt = read_recent_log_tail(svc.db_path(), 80);
+                } else {
+                    b.log_excerpt = scrub_sensitive_text(&b.log_excerpt);
                 }
                 let submit_now = b.submit_now;
-                let tok_opt = if token.trim().is_empty() { None } else { Some(token.as_str()) };
+                let tok_opt = if is_authed { Some(token.as_str()) } else { None };
                 let created = svc.create_error_report(tok_opt, b)?;
                 log_event(
                     svc.db_path(),
@@ -1025,14 +1164,14 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             }),
         (Method::Get, "/api/errors/reports") => svc
             .list_error_reports(&token)
-            .and_then(|r| {
+            .map(|r| {
                 let (repo, eff_tok) = svc.load_issue_token_internal();
                 let has_token = !eff_tok.is_empty() || env::var("POS_GITHUB_ISSUE_TOKEN").map(|v| !v.trim().is_empty()).unwrap_or(false);
-                Ok(json!({
+                json!({
                     "repo": repo,
                     "has_issue_token": has_token,
                     "reports": r,
-                }))
+                })
             }),
         (Method::Post, "/api/errors/retry") => read_json::<IdReq>(&mut req)
             .and_then(|b| {
@@ -1102,6 +1241,13 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 let _g = LOG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = fs::write(&log_path, "");
             }
+            let _ = svc.log_system_activity(
+                &token,
+                "LOGS_CLEAR",
+                "logs",
+                "tilvosmartbills.log",
+                &format!("Application log cleared by {}", su.username),
+            );
             log_event(svc.db_path(), "INFO", "LOGS", &format!("Log cleared by {}", su.username));
             json!({ "ok": true })
         }),
@@ -1264,6 +1410,10 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 let exit_log = db_log.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(650));
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while ACTIVE_REQUESTS.load(Ordering::Acquire) > 0 && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
                     log_event(&exit_log, "INFO", "SYSTEM", "Exiting old process for update handoff");
                     std::process::exit(0);
                 });
@@ -1514,10 +1664,16 @@ fn log_event(db_path: &str, level: &str, category: &str, msg: &str) {
         .unwrap_or_else(|| PathBuf::from("tilvosmartbills.log"));
     let iso = updater::now_iso_utc();
     let ts = iso.replace('T', " ").trim_end_matches('Z').to_string();
-    let lvl = format!("{:<5}", sanitize_log_field(level).to_ascii_uppercase());
-    let cat = format!("{:<8}", sanitize_log_field(category).to_ascii_uppercase());
+    let lvl: String = format!("{:<5}", sanitize_log_field(level).to_ascii_uppercase())
+        .chars()
+        .take(5)
+        .collect();
+    let cat: String = format!("{:<8}", sanitize_log_field(category).to_ascii_uppercase())
+        .chars()
+        .take(8)
+        .collect();
     let clean_msg = sanitize_log_field(msg);
-    let line = format!("{} UTC | [{}] | [{}] | {}", ts, &lvl[..5], &cat[..8], clean_msg);
+    let line = format!("{} UTC | [{}] | [{}] | {}", ts, lvl, cat, clean_msg);
     {
         let _g = LOG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(parent) = log_path.parent() {
@@ -1758,7 +1914,40 @@ fn main() {
         update_state,
         boot_id,
         installing: AtomicBool::new(false),
+        folder_picker_open: AtomicBool::new(false),
     });
+
+    // Ingest any lock-free crash report captured by the panic hook during a previous run
+    {
+        let crash_path = Path::new(&db_path)
+            .parent()
+            .map(|p| p.join("crash.log"))
+            .unwrap_or_else(|| PathBuf::from("crash.log"));
+        if crash_path.is_file() {
+            if let Ok(raw) = fs::read_to_string(&crash_path) {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    let _ = svc.create_error_report(
+                        None,
+                        CreateErrorReportRequest {
+                            title: format!(
+                                "Previous crash panic: {}",
+                                trimmed.lines().next().unwrap_or("panic").chars().take(100).collect::<String>()
+                            ),
+                            exception_msg: scrub_sensitive_text(trimmed),
+                            stack_or_context: "Ingested from lock-free crash.log on startup".to_string(),
+                            source: "backend".to_string(),
+                            system_info: collect_system_info(),
+                            log_excerpt: read_recent_log_tail(&db_path, 80),
+                            submit_now: false,
+                        },
+                    );
+                    log_event(&db_path, "WARN", "PANIC", "Ingested prior crash.log into error report queue");
+                }
+            }
+            let _ = fs::remove_file(&crash_path);
+        }
+    }
 
     if init_update_cfg.auto_check {
         let ctx_bg = Arc::clone(&ctx);
@@ -1771,26 +1960,23 @@ fn main() {
         log_event(&db_path, "INFO", "UPDATE", "Automatic startup update check is disabled");
     }
 
-    // Install panic hook so unhandled Rust panics are logged to tilvosmartbills.log and DB queue
+    // Lock-free panic hook: never lock PosService::conn or LOG_MUTEX inside a panic handler!
     {
-        let panic_log_db = db_path.clone();
-        let panic_svc = Arc::clone(&svc);
+        let crash_path = Path::new(&db_path)
+            .parent()
+            .map(|p| p.join("crash.log"))
+            .unwrap_or_else(|| PathBuf::from("crash.log"));
         let default_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let msg = format!("{}", info);
-            log_event(&panic_log_db, "ERROR", "PANIC", &msg);
-            let _ = panic_svc.create_error_report(
-                None,
-                CreateErrorReportRequest {
-                    title: format!("Unhandled Rust panic: {}", msg.chars().take(100).collect::<String>()),
-                    exception_msg: msg.clone(),
-                    stack_or_context: "Backend server panic hook".to_string(),
-                    source: "backend".to_string(),
-                    system_info: collect_system_info(),
-                    log_excerpt: read_recent_log_tail(&panic_log_db, 80),
-                    submit_now: false,
-                },
-            );
+            use std::io::Write;
+            let msg = format!("{}\n", info);
+            if let Some(parent) = crash_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&crash_path) {
+                let _ = f.write_all(msg.as_bytes());
+                let _ = f.flush();
+            }
             default_hook(info);
         }));
     }
@@ -1803,20 +1989,18 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_secs(30));
             loop {
                 if let Ok(pending) = svc_err.pending_error_reports(10) {
-                    if !pending.is_empty() {
-                        if updater::check_internet_connected() {
-                            log_event(
-                                &err_log,
-                                "INFO",
-                                "ERROR_REPORT",
-                                &format!("Internet connected - retrying {} queued error report(s)", pending.len()),
-                            );
-                            for report in pending {
-                                let updated = try_deliver_error_report(&svc_err, &report);
-                                // If still manual (no token), don't loop forever
-                                if updated.status == "manual" {
-                                    break;
-                                }
+                    if !pending.is_empty() && updater::check_internet_connected() {
+                        log_event(
+                            &err_log,
+                            "INFO",
+                            "ERROR_REPORT",
+                            &format!("Internet connected - retrying {} queued error report(s)", pending.len()),
+                        );
+                        for report in pending {
+                            let updated = try_deliver_error_report(&svc_err, &report);
+                            // If still manual (no token), don't loop forever
+                            if updated.status == "manual" {
+                                break;
                             }
                         }
                     }

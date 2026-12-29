@@ -12,7 +12,27 @@ pub struct PricingLine<'a> {
     pub line_discount_paise: i64,
 }
 
-/// Round half-away-from-zero for f64 -> i64.
+/// Max line gross allowed (Rs. 10,000 crore = 1e13 paise), safely inside i64 & i128.
+const MAX_LINE_GROSS_PAISE: i128 = 1_000_000_000_000;
+
+/// Exact half-away-from-zero integer calculation for `(a * b) / d` (where `d > 0`).
+fn mul_div_round_i128(a: i128, b: i128, d: i128) -> PosResult<i64> {
+    if d <= 0 {
+        return Err(PosError::Validation("Division by zero in GST calculation".into()));
+    }
+    let num = a
+        .checked_mul(b)
+        .ok_or_else(|| PosError::Validation("Arithmetic overflow in GST calculation".into()))?;
+    let rounded = if num >= 0 {
+        (num + d / 2) / d
+    } else {
+        (num - d / 2) / d
+    };
+    i64::try_from(rounded)
+        .map_err(|_| PosError::Validation("Calculated amount exceeds supported range".into()))
+}
+
+/// Round half-away-from-zero for f64 -> i64 (only used to convert user input `qty` / `discount_value` once).
 fn round_i64(v: f64) -> i64 {
     if v >= 0.0 {
         (v + 0.5).floor() as i64
@@ -33,13 +53,7 @@ fn split_tax(total_tax_paise: i64, supply_type: &SupplyType) -> (i64, i64, i64) 
     }
 }
 
-/// Compute a full GST-compliant retail quote in exact integer paise.
-///
-/// - When `tax_inclusive` is true (common Indian MRP billing), `unit_price_paise`
-///   includes GST, so tax is extracted via `amount * rate / (10000 + rate)`.
-/// - When `tax_inclusive` is false, GST is added on top of taxable value.
-/// - Bill-level discounts (flat Rs. or %) are allocated proportionally across line
-///   net amounts so GST slab totals and HSN summaries remain exact.
+/// Compute a full GST-compliant retail quote in exact integer paise (using i128 intermediate math).
 pub fn compute_quote(
     lines: &[PricingLine<'_>],
     supply_type: &SupplyType,
@@ -64,6 +78,9 @@ pub fn compute_quote(
 
     let mut subtotal_paise: i64 = 0;
     let mut line_discount_total_paise: i64 = 0;
+    let mut gross_per_line: Vec<i64> = Vec::with_capacity(lines.len());
+    let mut line_disc_per_line: Vec<i64> = Vec::with_capacity(lines.len());
+    let mut qty_milli_per_line: Vec<i64> = Vec::with_capacity(lines.len());
     let mut net_after_line: Vec<i64> = Vec::with_capacity(lines.len());
 
     for l in lines {
@@ -73,8 +90,15 @@ pub fn compute_quote(
                 l.product.name
             )));
         }
-        let qty_rounded = (l.qty * 1000.0).round() / 1000.0;
-        if qty_rounded < 0.001 {
+        let qty_milli_f = l.qty * 1000.0;
+        if !qty_milli_f.is_finite() || qty_milli_f > (i64::MAX / 4) as f64 {
+            return Err(PosError::Validation(format!(
+                "Quantity too large for {}",
+                l.product.name
+            )));
+        }
+        let qty_milli = round_i64(qty_milli_f);
+        if qty_milli < 1 {
             return Err(PosError::Validation(format!(
                 "Quantity must be at least 0.001 for {}",
                 l.product.name
@@ -99,14 +123,17 @@ pub fn compute_quote(
                 l.product.name
             )));
         }
-        let gross_f = l.unit_price_paise as f64 * qty_rounded;
-        if !gross_f.is_finite() || gross_f > (i64::MAX / 4) as f64 {
+        let gross_num = (l.unit_price_paise as i128)
+            .checked_mul(qty_milli as i128)
+            .ok_or_else(|| PosError::Validation(format!("Line amount too large for {}", l.product.name)))?;
+        let gross_i128 = (gross_num + 500) / 1000;
+        if gross_i128 > MAX_LINE_GROSS_PAISE {
             return Err(PosError::Validation(format!(
                 "Line amount too large for {}",
                 l.product.name
             )));
         }
-        let gross = round_i64(gross_f);
+        let gross = gross_i128 as i64;
         let ld = l.line_discount_paise.min(gross);
         let net = gross - ld;
         subtotal_paise = subtotal_paise
@@ -115,6 +142,9 @@ pub fn compute_quote(
         line_discount_total_paise = line_discount_total_paise
             .checked_add(ld)
             .ok_or_else(|| PosError::Validation("Discount total overflow".to_string()))?;
+        gross_per_line.push(gross);
+        line_disc_per_line.push(ld);
+        qty_milli_per_line.push(qty_milli);
         net_after_line.push(net);
     }
 
@@ -128,15 +158,26 @@ pub fn compute_quote(
     let bill_discount_paise: i64 = match discount_type {
         DiscountType::None => 0,
         DiscountType::Flat => {
-            let requested = round_i64(discount_value * 100.0);
-            requested.max(0).min(total_net_before_bill_disc)
+            if discount_value * 100.0 > (i64::MAX / 4) as f64 {
+                total_net_before_bill_disc
+            } else {
+                round_i64(discount_value * 100.0)
+                    .max(0)
+                    .min(total_net_before_bill_disc)
+            }
         }
-        DiscountType::Percent => round_i64(total_net_before_bill_disc as f64 * discount_value / 100.0)
-            .min(total_net_before_bill_disc),
+        DiscountType::Percent => {
+            let pct_scaled = round_i64(discount_value * 10_000.0).clamp(0, 1_000_000);
+            mul_div_round_i128(
+                total_net_before_bill_disc as i128,
+                pct_scaled as i128,
+                1_000_000,
+            )?
+            .min(total_net_before_bill_disc)
+        }
     };
 
-    // Allocate bill discount proportionally across lines, absorbing rounding remainder on last non-zero line
-    // and redistributing any overflow backwards so sum(allocated_shares) == bill_discount_paise always holds.
+    // Allocate bill discount proportionally using exact i128 math, absorbing rounding remainder on last non-zero line.
     let mut allocated_shares = vec![0i64; lines.len()];
     if bill_discount_paise > 0 && total_net_before_bill_disc > 0 {
         let mut remaining = bill_discount_paise;
@@ -150,9 +191,11 @@ pub fn compute_quote(
                 allocated_shares[i] = take;
                 remaining -= take;
             } else {
-                let share = round_i64(
-                    bill_discount_paise as f64 * (net as f64 / total_net_before_bill_disc as f64),
-                )
+                let share = mul_div_round_i128(
+                    bill_discount_paise as i128,
+                    net as i128,
+                    total_net_before_bill_disc as i128,
+                )?
                 .min(net)
                 .min(remaining);
                 allocated_shares[i] = share;
@@ -184,9 +227,9 @@ pub fn compute_quote(
     let mut hsn_map: BTreeMap<(String, i32), HsnSummaryRow> = BTreeMap::new();
 
     for (i, l) in lines.iter().enumerate() {
-        let qty_rounded = (l.qty * 1000.0).round() / 1000.0;
-        let gross = round_i64(l.unit_price_paise as f64 * qty_rounded);
-        let ld = l.line_discount_paise.max(0).min(gross);
+        let qty_rounded = qty_milli_per_line[i] as f64 / 1000.0;
+        let gross = gross_per_line[i];
+        let ld = line_disc_per_line[i];
         let bd_share = allocated_shares[i];
         let effective_amount = (net_after_line[i] - bd_share).max(0);
         let rate_bps = l.product.gst_rate_bps as i64;
@@ -194,12 +237,14 @@ pub fn compute_quote(
         let (taxable, tax) = if rate_bps == 0 || effective_amount == 0 {
             (effective_amount, 0)
         } else if tax_inclusive {
-            let tax = round_i64(
-                effective_amount as f64 * rate_bps as f64 / (10_000.0 + rate_bps as f64),
-            );
+            let tax = mul_div_round_i128(
+                effective_amount as i128,
+                rate_bps as i128,
+                10_000 + rate_bps as i128,
+            )?;
             (effective_amount - tax, tax)
         } else {
-            let tax = round_i64(effective_amount as f64 * rate_bps as f64 / 10_000.0);
+            let tax = mul_div_round_i128(effective_amount as i128, rate_bps as i128, 10_000)?;
             (effective_amount, tax)
         };
 

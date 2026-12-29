@@ -65,11 +65,18 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> PosResult<()> {
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("file");
-    let nonce = crate::security::random_hex(4);
+    let nonce = crate::security::try_random_hex(4)
+        .map_err(|e| PosError::Validation(format!("CSPRNG failed: {}", e)))?;
     let tmp = path.with_file_name(format!(".{}.{}.tmp", fname, nonce));
     let write_res = (|| -> PosResult<()> {
-        let mut f = fs::File::create(&tmp)?;
-        restrict_file_permissions(&tmp);
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
         f.write_all(bytes)?;
         let _ = f.sync_all();
         Ok(())
@@ -189,8 +196,10 @@ mod dpapi {
     }
 
     pub fn protect(data: &[u8]) -> PosResult<Vec<u8>> {
+        let len_u32 = u32::try_from(data.len())
+            .map_err(|_| PosError::Validation("DPAPI payload exceeds 4 GB".into()))?;
         let mut input = DataBlob {
-            cb_data: data.len() as u32,
+            cb_data: len_u32,
             pb_data: data.as_ptr() as *mut u8,
         };
         let mut output = DataBlob {
@@ -220,8 +229,10 @@ mod dpapi {
     }
 
     pub fn unprotect(data: &[u8]) -> PosResult<Vec<u8>> {
+        let len_u32 = u32::try_from(data.len())
+            .map_err(|_| PosError::Validation("DPAPI payload exceeds 4 GB".into()))?;
         let mut input = DataBlob {
-            cb_data: data.len() as u32,
+            cb_data: len_u32,
             pb_data: data.as_ptr() as *mut u8,
         };
         let mut output = DataBlob {
@@ -288,11 +299,17 @@ fn restrict_file_permissions(path: &Path) {
 
 /// Overwrite a legacy plaintext file with zeros before deleting it during migration.
 pub fn shred_legacy_file(path: &Path) {
+    use std::io::Write;
+    const MAX_SHRED_BYTES: u64 = 64 * 1024 * 1024;
     if let Ok(meta) = fs::metadata(path) {
-        let len = meta.len() as usize;
-        if len > 0 && len < 64 * 1024 * 1024 {
+        let len_u64 = meta.len();
+        if len_u64 > 0 && len_u64 < MAX_SHRED_BYTES {
+            let len = len_u64 as usize;
             let zeros = vec![0u8; len];
-            let _ = fs::write(path, zeros);
+            if let Ok(mut f) = fs::OpenOptions::new().write(true).open(path) {
+                let _ = f.write_all(&zeros);
+                let _ = f.sync_all();
+            }
         }
     }
     let _ = fs::remove_file(path);

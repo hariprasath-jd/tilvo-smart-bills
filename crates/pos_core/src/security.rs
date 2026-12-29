@@ -1,17 +1,33 @@
 use sha2::{Digest, Sha256};
 
-const LEGACY_HASH_ITERATIONS: u32 = 25_000;
 #[cfg(not(debug_assertions))]
 const PBKDF2_ITERATIONS: u32 = 100_000;
 #[cfg(debug_assertions)]
 const PBKDF2_ITERATIONS: u32 = 10_000;
 
-/// Generate a cryptographically random hex string of `byte_len` bytes.
-pub fn random_hex(byte_len: usize) -> String {
+/// Fallible cryptographically random hex generator.
+pub fn try_random_hex(byte_len: usize) -> Result<String, getrandom::Error> {
     let mut buf = vec![0u8; byte_len];
     // getrandom supports Windows 7 SP1 via RtlGenRandom (SystemFunction036).
-    getrandom::getrandom(&mut buf).expect("OS CSPRNG unavailable");
-    hex::encode(buf)
+    getrandom::getrandom(&mut buf)?;
+    let out = hex::encode(&buf);
+    volatile_zero(&mut buf);
+    Ok(out)
+}
+
+/// Generate a cryptographically random hex string of `byte_len` bytes.
+pub fn random_hex(byte_len: usize) -> String {
+    try_random_hex(byte_len).expect("OS CSPRNG unavailable")
+}
+
+/// Best-effort volatile zeroization of sensitive byte slices without extra dependencies.
+pub fn volatile_zero(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        unsafe {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Compute lowercase hex SHA-256 digest of `bytes`.
@@ -23,8 +39,10 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Format: `pbkdf2$iter$salt_hex$digest_hex`
 pub fn hash_password(password: &str) -> String {
     let salt_hex = random_hex(16);
-    let digest = pbkdf2_hmac_sha256(password.as_bytes(), salt_hex.as_bytes(), PBKDF2_ITERATIONS);
-    format!("pbkdf2${}${}${}", PBKDF2_ITERATIONS, salt_hex, hex::encode(digest))
+    let mut digest = pbkdf2_hmac_sha256(password.as_bytes(), salt_hex.as_bytes(), PBKDF2_ITERATIONS);
+    let digest_hex = hex::encode(digest);
+    volatile_zero(&mut digest);
+    format!("pbkdf2${}${}${}", PBKDF2_ITERATIONS, salt_hex, digest_hex)
 }
 
 /// Return true if a stored password hash uses an older format or lower iteration count.
@@ -53,11 +71,9 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
         if iters == 0 || iters > 500_000 {
             return false;
         }
-        let actual_hex = hex::encode(pbkdf2_hmac_sha256(
-            password.as_bytes(),
-            salt_hex.as_bytes(),
-            iters,
-        ));
+        let mut actual = pbkdf2_hmac_sha256(password.as_bytes(), salt_hex.as_bytes(), iters);
+        let actual_hex = hex::encode(actual);
+        volatile_zero(&mut actual);
         return constant_time_eq(actual_hex.as_bytes(), expected_hex.as_bytes());
     }
 
@@ -79,7 +95,12 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
 
 /// Dummy verification to equalize timing when a username does not exist.
 pub fn verify_dummy(password: &str) {
-    let _ = pbkdf2_hmac_sha256(password.as_bytes(), b"00000000000000000000000000000000", LEGACY_HASH_ITERATIONS);
+    let mut out = pbkdf2_hmac_sha256(
+        password.as_bytes(),
+        b"00000000000000000000000000000000",
+        PBKDF2_ITERATIONS,
+    );
+    volatile_zero(&mut out);
 }
 
 fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
@@ -107,6 +128,7 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let out = outer.finalize();
     let mut res = [0u8; 32];
     res.copy_from_slice(&out);
+    volatile_zero(&mut k_pad);
     res
 }
 
@@ -122,6 +144,7 @@ fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32]
             out[i] ^= u[i];
         }
     }
+    volatile_zero(&mut u);
     out
 }
 
@@ -150,4 +173,47 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pbkdf2_hash_verify_and_rehash_detection() {
+        let h = hash_password("S3cur3!Pass");
+        assert!(h.starts_with("pbkdf2$"));
+        assert!(verify_password("S3cur3!Pass", &h));
+        assert!(!verify_password("wrong", &h));
+        assert!(!needs_rehash(&h));
+
+        let legacy = format!("25000$00112233445566778899aabbccddeeff${}", stretch_hash_legacy("oldpw", "00112233445566778899aabbccddeeff", 25_000));
+        assert!(verify_password("oldpw", &legacy));
+        assert!(!verify_password("nope", &legacy));
+        assert!(needs_rehash(&legacy));
+    }
+
+    #[test]
+    fn constant_time_eq_and_malformed_hashes() {
+        assert!(constant_time_eq(b"abcdef", b"abcdef"));
+        assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+        assert!(!verify_password("pw", "pbkdf2$0$salt$hash"));
+        assert!(!verify_password("pw", "pbkdf2$999999$salt$hash"));
+        assert!(!verify_password("pw", "garbage"));
+        let r1 = try_random_hex(16).unwrap();
+        let r2 = try_random_hex(16).unwrap();
+        assert_eq!(r1.len(), 32);
+        assert_ne!(r1, r2);
+    }
+
+    #[test]
+    fn rfc6070_style_hmac_sha256_vector() {
+        // RFC 4231 Test Case 2: key="Jefe", data="what do ya want for nothing?"
+        let mac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(
+            hex::encode(mac),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+    }
 }

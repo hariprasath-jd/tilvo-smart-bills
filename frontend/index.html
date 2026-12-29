@@ -186,7 +186,8 @@
           </button>
           <h1 id="app-page-title" class="app-page-title">Billing</h1>
         </div>
-        <div class="app-topbar-right">
+        <div class="app-topbar-right" style="display:flex;align-items:center;gap:8px;">
+          <button id="btn-topbar-shift" type="button" class="btn btn-sm" title="Cash drawer shift (Open / Pay-In / Drop / Close)">Shift</button>
           <span id="topbar-role-pill" class="badge badge-gray">ADMIN</span>
         </div>
       </header>
@@ -283,7 +284,7 @@
         <div class="page-header">
           <div>
             <h2>Sales Invoices</h2>
-            <p>View past bills, reprint 58mm / 80mm / A4 GST invoices, export CSV, or issue refunds.</p>
+            <p>View past bills, reprint 58mm / 80mm / A4 GST invoices, export CSV, void, return, or review staff refund requests.</p>
           </div>
           <div class="toolbar">
             <input id="inv-search" class="input" style="width:200px;" placeholder="Invoice #, customer..." />
@@ -294,7 +295,11 @@
             <button id="btn-inv-backdate" type="button" class="btn btn-primary admin-only">+ Backdated Bill</button>
           </div>
         </div>
-        <div class="table-wrap">
+        <div class="sub-tabs" role="tablist" aria-label="Invoice sections">
+          <button type="button" class="sub-tab active" data-sales-tab="invoices">Invoices</button>
+          <button type="button" class="sub-tab" data-sales-tab="refund-requests">Refund Requests <span id="badge-ref-reqs" class="badge badge-amber hidden" style="margin-left:4px;">0</span></button>
+        </div>
+        <div id="inv-sales-wrap" class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
@@ -310,6 +315,35 @@
               </tr>
             </thead>
             <tbody id="invoices-tbody"></tbody>
+          </table>
+        </div>
+        <div id="inv-refund-reqs-wrap" class="table-wrap hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface-alt);gap:8px;flex-wrap:wrap;">
+            <strong id="ref-reqs-heading">Staff Refund Requests</strong>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <select id="ref-req-status-filter" class="select" style="width:140px;">
+                <option value="all">All Statuses</option>
+                <option value="pending">Pending Only</option>
+                <option value="approved">Approved</option>
+                <option value="rejected">Rejected</option>
+              </select>
+              <button id="btn-ref-reqs-refresh" type="button" class="btn btn-sm">Refresh</button>
+            </div>
+          </div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Invoice #</th>
+                <th>Type</th>
+                <th>Requested By</th>
+                <th>Requested At</th>
+                <th>Reason</th>
+                <th>Status</th>
+                <th>Notes / CN</th>
+                <th class="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="refund-requests-tbody"></tbody>
           </table>
         </div>
       </section>
@@ -397,7 +431,6 @@
                 <th>Phone</th>
                 <th>GSTIN</th>
                 <th>State</th>
-                <th class="text-right">Points</th>
                 <th class="text-right">Total Spent</th>
                 <th class="text-right">Balance Due</th>
                 <th class="text-right">Actions</th>
@@ -483,6 +516,13 @@
           </div>
         </div>
 
+        <div class="sub-tabs" role="tablist" aria-label="Report sections">
+          <button type="button" class="sub-tab active" data-rep-tab="summary">Sales &amp; GST</button>
+          <button type="button" class="sub-tab" data-rep-tab="day-end">Day-End (Z-Report)</button>
+          <button type="button" class="sub-tab" data-rep-tab="shifts">Shift History</button>
+        </div>
+
+        <div id="rep-summary-wrap">
         <div id="rep-kpis" class="kpi-grid"></div>
 
         <div class="two-col">
@@ -540,6 +580,65 @@
               <tbody id="rep-top-tbody"></tbody>
             </table>
           </div>
+        </div>
+        </div>
+
+        <div id="rep-dayend-wrap" class="hidden">
+          <div class="card" style="margin-bottom:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+              <div>
+                <h3 style="margin:0 0 2px;">Day-End Close (Z-Report)</h3>
+                <div class="small muted">Finalize the business day to lock invoice creation, edits, voids, and returns for that date.</div>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input id="dayend-date" class="input" type="date" style="width:145px;" />
+                <button id="btn-dayend-preview" type="button" class="btn">Preview</button>
+              </div>
+            </div>
+            <div id="dayend-preview-body"></div>
+          </div>
+          <div class="table-wrap">
+            <div style="padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface-alt);"><strong>Closed Days History</strong></div>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Closed By</th>
+                  <th class="text-right">Bills</th>
+                  <th class="text-right">Voids</th>
+                  <th class="text-right">Returns</th>
+                  <th class="text-right">Gross Sales</th>
+                  <th class="text-right">Net Sales</th>
+                  <th class="text-right">Refunds Paid</th>
+                  <th>Notes</th>
+                </tr>
+              </thead>
+              <tbody id="dayend-history-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="rep-shifts-wrap" class="table-wrap hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface-alt);">
+            <strong>Cash Drawer Shift History</strong>
+            <button id="btn-rep-shifts-refresh" type="button" class="btn btn-sm">Refresh</button>
+          </div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Shift</th>
+                <th>User</th>
+                <th>Opened</th>
+                <th>Closed</th>
+                <th class="text-right">Float</th>
+                <th class="text-right">Expected</th>
+                <th class="text-right">Counted</th>
+                <th class="text-right">Variance</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="rep-shifts-tbody"></tbody>
+          </table>
         </div>
       </section>
 
@@ -826,7 +925,7 @@
         <div id="set-backup-wrap" class="hidden" style="max-width:920px;">
           <div class="card" style="margin-bottom:16px;">
             <h3 style="margin-top:0;">Encrypted Backup Schedule &amp; Controls (Super Admin)</h3>
-            <p class="muted small">Database is encrypted at rest with <strong>AES-256-GCM</strong>. Daily scheduled backups run automatically and save user activity logs and application logs in the same backup folder.</p>
+            <p class="muted small">Database is encrypted at rest with <strong>AES-256-GCM</strong>. Daily scheduled backups run automatically and save user activity logs and application logs in a separate <code>logs/</code> subfolder.</p>
             <div class="field" style="margin:10px 0;">
               <label>Active Encrypted Database Location</label>
               <div id="active-db-path" class="input mono small" style="background:var(--surface-alt);color:var(--ink-2);word-break:break-all;">-</div>
@@ -938,9 +1037,19 @@
                   <option value="SALE_CREATE">SALE_CREATE</option>
                   <option value="SALE_BACKDATED">SALE_BACKDATED</option>
                   <option value="SALE_EDIT">SALE_EDIT</option>
+                  <option value="SALE_VOID">SALE_VOID</option>
                   <option value="SALE_REFUND">SALE_REFUND</option>
+                  <option value="SALE_PARTIAL_RETURN">SALE_PARTIAL_RETURN</option>
                   <option value="SALE_REPURCHASE">SALE_REPURCHASE</option>
                   <option value="SALE_PAYMENT">SALE_PAYMENT</option>
+                  <option value="REFUND_REQ_CREATE">REFUND_REQ_CREATE</option>
+                  <option value="REFUND_REQ_APPROVE">REFUND_REQ_APPROVE</option>
+                  <option value="REFUND_REQ_REJECT">REFUND_REQ_REJECT</option>
+                  <option value="SHIFT_OPEN">SHIFT_OPEN</option>
+                  <option value="SHIFT_CASH_MOVE">SHIFT_CASH_MOVE</option>
+                  <option value="SHIFT_CLOSE">SHIFT_CLOSE</option>
+                  <option value="DAY_CLOSE">DAY_CLOSE</option>
+                  <option value="LOGS_CLEAR">LOGS_CLEAR</option>
                   <option value="EXPENSE_CREATE">EXPENSE_CREATE</option>
                   <option value="EXPENSE_UPDATE">EXPENSE_UPDATE</option>
                   <option value="EXPENSE_PAYMENT">EXPENSE_PAYMENT</option>

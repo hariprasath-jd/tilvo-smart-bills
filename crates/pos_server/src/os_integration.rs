@@ -202,6 +202,7 @@ Sub WriteOut(path, text)\r\n\
 End Sub\r\n"
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ShortcutReport {
     desktop_ok: Option<String>,
@@ -210,6 +211,7 @@ struct ShortcutReport {
     menu_err: Option<String>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn parse_shortcut_report(raw: &str) -> ShortcutReport {
     let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let mut rep = ShortcutReport::default();
@@ -654,14 +656,23 @@ End Sub\r\n"
 }
 
 #[cfg(target_os = "windows")]
-pub fn pick_folder_dialog(title: &str) -> Result<Option<String>, String> {
+pub fn pick_folder_dialog(title: &str, db_path: &str) -> Result<Option<String>, String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let nonce = format!("{}_{}", std::process::id(), pos_core::security::random_hex(4));
-    let tmp = env::temp_dir();
-    let vbs_path = tmp.join(format!("tilvo_pick_folder_{}.vbs", nonce));
-    let out_path = tmp.join(format!("tilvo_pick_folder_{}.txt", nonce));
+    let nonce = format!(
+        "{}_{}",
+        std::process::id(),
+        pos_core::security::try_random_hex(4).unwrap_or_else(|_| "0".to_string())
+    );
+    let script_dir = Path::new(db_path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(env::temp_dir);
+    let _ = fs::create_dir_all(&script_dir);
+    let vbs_path = script_dir.join(format!("tilvo_pick_folder_{}.vbs", nonce));
+    let out_path = script_dir.join(format!("tilvo_pick_folder_{}.txt", nonce));
     fs::write(&vbs_path, format_pick_folder_vbs())
         .map_err(|e| format!("Failed to prepare folder dialog script: {}", e))?;
     let safe_title = if title.trim().is_empty() {
@@ -696,13 +707,14 @@ pub fn pick_folder_dialog(title: &str) -> Result<Option<String>, String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn pick_folder_dialog(title: &str) -> Result<Option<String>, String> {
+pub fn pick_folder_dialog(title: &str, _db_path: &str) -> Result<Option<String>, String> {
     use std::process::Command;
     let safe_title = if title.trim().is_empty() {
         "Select Database Backup Folder"
     } else {
         title.trim()
     };
+    let mut last_err: Option<String> = None;
     if let Ok(out) = Command::new("zenity")
         .args(["--file-selection", "--directory", &format!("--title={}", safe_title)])
         .output()
@@ -711,7 +723,15 @@ pub fn pick_folder_dialog(title: &str) -> Result<Option<String>, String> {
             let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
             return Ok(if p.is_empty() { None } else { Some(p) });
         }
-        return Ok(None);
+        if out.status.code() == Some(1) {
+            return Ok(None);
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        last_err = Some(if stderr.is_empty() {
+            format!("zenity failed with status {}", out.status)
+        } else {
+            stderr
+        });
     }
     if let Ok(out) = Command::new("kdialog")
         .args(["--getexistingdirectory", ".", "--title", safe_title])
@@ -721,7 +741,21 @@ pub fn pick_folder_dialog(title: &str) -> Result<Option<String>, String> {
             let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
             return Ok(if p.is_empty() { None } else { Some(p) });
         }
-        return Ok(None);
+        if out.status.code() == Some(1) {
+            return Ok(None);
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        last_err = Some(if stderr.is_empty() {
+            format!("kdialog failed with status {}", out.status)
+        } else {
+            stderr
+        });
+    }
+    if let Some(err) = last_err {
+        return Err(format!(
+            "Could not open native folder dialog ({}). Please type or paste the backup folder path.",
+            err
+        ));
     }
     Err("No native folder dialog utility found on this system. Please type or paste the backup folder path.".to_string())
 }

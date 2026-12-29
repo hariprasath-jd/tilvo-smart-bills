@@ -234,6 +234,7 @@ pub fn is_safe_release_url(url: &str) -> bool {
     {
         return true;
     }
+    #[cfg(any(debug_assertions, test))]
     if let Ok(base) = env::var("POS_GITHUB_API_BASE") {
         let trimmed = base.trim().trim_end_matches('/');
         if trimmed.starts_with("http://127.0.0.1:")
@@ -246,11 +247,14 @@ pub fn is_safe_release_url(url: &str) -> bool {
 }
 
 fn github_api_base() -> String {
-    env::var("POS_GITHUB_API_BASE")
-        .ok()
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "https://api.github.com".to_string())
+    #[cfg(any(debug_assertions, test))]
+    if let Ok(s) = env::var("POS_GITHUB_API_BASE") {
+        let trimmed = s.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    "https://api.github.com".to_string()
 }
 
 pub fn check_latest_release(repo: &str, token: &str) -> Result<ReleaseInfo, String> {
@@ -388,44 +392,27 @@ pub fn download_release_asset(
         req = req.with_header("Authorization", format!("Bearer {}", token.trim()));
     }
 
-    let resp = req.send().map_err(|e| {
-        format!(
-            "Failed to download update: {}",
-            e.to_string().chars().take(120).collect::<String>()
-        )
-    })?;
-    if resp.status_code != 200 {
-        return Err(format!("Asset download failed (HTTP {}).", resp.status_code));
-    }
-
-    let bytes = resp.as_bytes();
-    if bytes.is_empty() {
-        return Err("Downloaded update file is empty.".to_string());
-    }
-    if bytes.len() > 100 * 1024 * 1024 {
-        return Err("Downloaded update file exceeds 100 MB safety limit.".to_string());
-    }
-    if asset.size > 0 && bytes.len() as u64 != asset.size {
-        return Err(format!(
-            "Downloaded update size mismatch (expected {} bytes, got {} bytes).",
-            asset.size,
-            bytes.len()
-        ));
-    }
-    if let Some(ref raw_digest) = asset.digest {
-        if let Some(expected_hex) = raw_digest.trim().strip_prefix("sha256:") {
-            let actual_hex = pos_core::security::sha256_hex(bytes);
-            if !pos_core::security::constant_time_eq(
-                actual_hex.as_bytes(),
-                expected_hex.trim().to_ascii_lowercase().as_bytes(),
-            ) {
-                return Err("Downloaded update failed SHA-256 integrity verification.".to_string());
+    use std::io::{Read, Write};
+    const MAX_UPDATE_BYTES: u64 = 100 * 1024 * 1024;
+    let expected_hex = match asset.digest.as_deref() {
+        Some(raw) => match raw.trim().strip_prefix("sha256:") {
+            Some(h) if h.trim().len() == 64 && h.trim().bytes().all(|b| b.is_ascii_hexdigit()) => {
+                h.trim().to_ascii_lowercase()
             }
+            _ => {
+                return Err(
+                    "Release asset has an invalid SHA-256 digest; refusing unverified download."
+                        .to_string(),
+                );
+            }
+        },
+        None => {
+            return Err(
+                "Release asset is missing a SHA-256 digest; refusing unverified download."
+                    .to_string(),
+            );
         }
-    }
-    if asset.is_exe && (bytes.len() < 2 || &bytes[..2] != b"MZ") {
-        return Err("Downloaded .exe failed Windows PE header check.".to_string());
-    }
+    };
 
     let dir = updates_dir(db_path);
     fs::create_dir_all(&dir)
@@ -436,16 +423,91 @@ pub fn download_release_asset(
         .collect();
     let ext = if asset.is_exe { "exe" } else { "zip" };
     let target = dir.join(format!("TilvoSmartBills-{}.{}", safe_ver, ext));
-    let nonce = pos_core::security::random_hex(4);
+    let nonce = pos_core::security::try_random_hex(4)
+        .map_err(|e| format!("RNG error preparing update file: {}", e))?;
     let part = dir.join(format!("TilvoSmartBills-{}.{}.{}.part", safe_ver, ext, nonce));
 
-    fs::write(&part, bytes).map_err(|e| format!("Failed to write update file: {}", e))?;
+    let resp = req.send_lazy().map_err(|e| {
+        format!(
+            "Failed to download update: {}",
+            e.to_string().chars().take(120).collect::<String>()
+        )
+    })?;
+    if resp.status_code != 200 {
+        return Err(format!("Asset download failed (HTTP {}).", resp.status_code));
+    }
+
+    let mut file = fs::File::create(&part)
+        .map_err(|e| format!("Failed to create temporary update file: {}", e))?;
+    let mut total_written: u64 = 0;
+    let mut first_two = [0u8; 2];
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut reader = resp;
+    let read_res: Result<(), String> = (|| {
+        loop {
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) => return Err(format!("Failed while downloading update: {}", e)),
+            };
+            let next_total = total_written.saturating_add(n as u64);
+            if next_total > MAX_UPDATE_BYTES {
+                return Err("Downloaded update file exceeds 100 MB safety limit.".to_string());
+            }
+            if total_written < 2 {
+                let start = total_written as usize;
+                let need = (2 - start).min(n);
+                first_two[start..start + need].copy_from_slice(&buf[..need]);
+            }
+            total_written = next_total;
+            file.write_all(&buf[..n])
+                .map_err(|e| format!("Failed to write update file: {}", e))?;
+        }
+        file.sync_all()
+            .map_err(|e| format!("Failed to flush update file: {}", e))
+    })();
+    drop(file);
+    if let Err(e) = read_res {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+
+    if total_written == 0 {
+        let _ = fs::remove_file(&part);
+        return Err("Downloaded update file is empty.".to_string());
+    }
+    if asset.size > 0 && total_written != asset.size {
+        let _ = fs::remove_file(&part);
+        return Err(format!(
+            "Downloaded update size mismatch (expected {} bytes, got {} bytes).",
+            asset.size, total_written
+        ));
+    }
+    if asset.is_exe && (total_written < 2 || &first_two != b"MZ") {
+        let _ = fs::remove_file(&part);
+        return Err("Downloaded .exe failed Windows PE header check.".to_string());
+    }
+
+    let part_bytes = match fs::read(&part) {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = fs::remove_file(&part);
+            return Err(format!("Failed to verify update file: {}", e));
+        }
+    };
+    let actual_hex = pos_core::security::sha256_hex(&part_bytes);
+    drop(part_bytes);
+    if !pos_core::security::constant_time_eq(actual_hex.as_bytes(), expected_hex.as_bytes()) {
+        let _ = fs::remove_file(&part);
+        return Err("Downloaded update failed SHA-256 integrity verification.".to_string());
+    }
+
     if let Err(e) = fs::rename(&part, &target) {
         let _ = fs::remove_file(&part);
         return Err(format!("Failed to finalize update file: {}", e));
     }
 
-    Ok((target, bytes.len(), started.elapsed().as_millis()))
+    Ok((target, total_written as usize, started.elapsed().as_millis()))
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -667,7 +729,7 @@ pub fn check_internet_connected() -> bool {
     let base = github_api_base();
     let probe = format!("{}/zen", base);
     match minreq::get(&probe)
-        .with_header("User-Agent", &format!("TilvoSmartBills/{}", APP_VERSION))
+        .with_header("User-Agent", format!("TilvoSmartBills/{}", APP_VERSION))
         .with_timeout(4)
         .send()
     {
@@ -742,10 +804,10 @@ pub fn submit_github_issue(
         Err(e) => return IssueSubmitOutcome::Failed(format!("JSON encode error: {}", e)),
     };
     let resp = minreq::post(&url)
-        .with_header("User-Agent", &format!("TilvoSmartBills/{}", APP_VERSION))
+        .with_header("User-Agent", format!("TilvoSmartBills/{}", APP_VERSION))
         .with_header("Accept", "application/vnd.github+json")
         .with_header("Content-Type", "application/json")
-        .with_header("Authorization", &format!("Bearer {}", eff_token))
+        .with_header("Authorization", format!("Bearer {}", eff_token))
         .with_timeout(12)
         .with_body(body_bytes)
         .send();
@@ -768,17 +830,36 @@ pub fn submit_github_issue(
     }
 }
 
+pub fn is_safe_github_issue_url(url: &str) -> bool {
+    let u = url.trim();
+    if !u.starts_with("https://github.com/")
+        || u.len() > 4096
+        || !u.is_ascii()
+        || u.bytes().any(|b| {
+            b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\'' | b'<' | b'>' | b'`' | b'\\')
+        })
+    {
+        return false;
+    }
+    let path_part = u.split(['?', '#']).next().unwrap_or(u);
+    let segments: Vec<&str> = path_part
+        .trim_start_matches("https://github.com/")
+        .split('/')
+        .collect();
+    // Require https://github.com/<owner>/<repo>/issues/new or /issues/<num>
+    if segments.len() != 4 || segments[0].is_empty() || segments[1].is_empty() || segments[2] != "issues" {
+        return false;
+    }
+    segments[3] == "new" || (!segments[3].is_empty() && segments[3].bytes().all(|b| b.is_ascii_digit()))
+}
+
 #[cfg(target_os = "windows")]
 pub fn open_github_issue_url(url: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     let u = url.trim();
-    if !u.starts_with("https://github.com/")
-        || u.len() > 4096
-        || !u.is_ascii()
-        || u.bytes().any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\'' | b'<' | b'>' | b'`' | b'\\'))
-    {
+    if !is_safe_github_issue_url(u) {
         return Err("Refused to open non-GitHub issue URL.".to_string());
     }
     Command::new("rundll32.exe")
@@ -792,11 +873,7 @@ pub fn open_github_issue_url(url: &str) -> Result<(), String> {
 #[cfg(not(target_os = "windows"))]
 pub fn open_github_issue_url(url: &str) -> Result<(), String> {
     let u = url.trim();
-    if !u.starts_with("https://github.com/")
-        || u.len() > 4096
-        || !u.is_ascii()
-        || u.bytes().any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\'' | b'<' | b'>' | b'`' | b'\\'))
-    {
+    if !is_safe_github_issue_url(u) {
         return Err("Refused to open non-GitHub issue URL.".to_string());
     }
     Ok(())
@@ -877,5 +954,40 @@ mod tests {
         assert!(s.contains("call :log INFO"));
         assert!(s.contains("call :log WARN"));
         assert!(s.contains("call :log ERROR"));
+    }
+
+    #[test]
+    fn issue_url_validation_requires_issues_new_or_number() {
+        assert!(is_safe_github_issue_url(
+            "https://github.com/hariprasath-jd/tilvo-smart-bills/issues/new?title=Bug&body=Details"
+        ));
+        assert!(is_safe_github_issue_url(
+            "https://github.com/hariprasath-jd/tilvo-smart-bills/issues/42"
+        ));
+        assert!(!is_safe_github_issue_url("https://github.com/hariprasath-jd/tilvo-smart-bills"));
+        assert!(!is_safe_github_issue_url("https://github.com/hariprasath-jd/tilvo-smart-bills/releases"));
+        assert!(!is_safe_github_issue_url("https://github.com/a/b/issues/abc"));
+        assert!(!is_safe_github_issue_url("https://evil.example.com/a/b/issues/new"));
+    }
+
+    #[test]
+    fn download_fails_closed_without_valid_sha256_digest() {
+        let asset_no_digest = ReleaseAsset {
+            name: "TilvoSmartBills.exe".to_string(),
+            size: 100,
+            browser_download_url: "https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v1.0.7/TilvoSmartBills.exe".to_string(),
+            api_url: String::new(),
+            is_exe: true,
+            digest: None,
+        };
+        let err = download_release_asset(&asset_no_digest, "1.0.7", "", ":memory:")
+            .expect_err("missing digest must fail closed");
+        assert!(err.contains("missing a SHA-256 digest"));
+
+        let mut asset_bad_digest = asset_no_digest;
+        asset_bad_digest.digest = Some("sha256:not-hex".to_string());
+        let err2 = download_release_asset(&asset_bad_digest, "1.0.7", "", ":memory:")
+            .expect_err("invalid digest must fail closed");
+        assert!(err2.contains("invalid SHA-256 digest"));
     }
 }

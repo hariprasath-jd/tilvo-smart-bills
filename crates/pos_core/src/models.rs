@@ -225,7 +225,7 @@ impl StoreSettings {
         let d = Self::default_clean_retail();
         let get = |k: &str, fallback: &str| {
             m.get(k)
-                .map(|v| v.clone())
+                .cloned()
                 .unwrap_or_else(|| fallback.to_string())
         };
         let get_bool = |k: &str, fallback: bool| match m.get(k).map(|s| s.as_str()) {
@@ -538,6 +538,9 @@ pub struct CheckoutRequest {
     /// Optional backdated invoice date in YYYY-MM-DD (admin only, up to 3 months ago)
     #[serde(default)]
     pub invoice_date: Option<String>,
+    /// Optional client-generated idempotency key to prevent duplicate bills on retry
+    #[serde(default)]
+    pub client_request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -549,6 +552,8 @@ pub struct SaleItemRecord {
     pub hsn_code: String,
     pub unit: String,
     pub qty: f64,
+    #[serde(default)]
+    pub returned_qty: f64,
     pub unit_price_paise: i64,
     pub line_discount_paise: i64,
     #[serde(default)]
@@ -603,11 +608,25 @@ pub struct SaleRecord {
     #[serde(default)]
     pub refund_method: Option<String>,
     #[serde(default)]
+    pub bank_paise: i64,
+    #[serde(default)]
+    pub refunded_cash_paise: i64,
+    #[serde(default)]
     pub paid_amount_paise: i64,
     #[serde(default)]
     pub balance_due_paise: i64,
     #[serde(default = "default_payment_status")]
     pub payment_status: String,
+    #[serde(default)]
+    pub voided_at: Option<String>,
+    #[serde(default)]
+    pub voided_by: Option<String>,
+    #[serde(default)]
+    pub void_reason: Option<String>,
+    #[serde(default)]
+    pub is_repurchased: bool,
+    #[serde(default)]
+    pub repurchased_invoice_no: Option<String>,
     pub created_at: String,
     pub items: Vec<SaleItemRecord>,
     pub hsn_summary: Vec<HsnSummaryRow>,
@@ -752,7 +771,15 @@ pub struct SalesReport {
     pub cash_paise: i64,
     pub upi_paise: i64,
     pub card_paise: i64,
+    #[serde(default)]
+    pub bank_paise: i64,
+    #[serde(default)]
+    pub void_count: i64,
     pub refund_total_paise: i64,
+    #[serde(default)]
+    pub cash_refunds_paise: i64,
+    #[serde(default)]
+    pub returns_total_paise: i64,
     pub total_expenses_paise: i64,
     #[serde(default)]
     pub pending_expense_due_paise: i64,
@@ -987,10 +1014,16 @@ pub struct SalePayment {
     pub customer_id: Option<i64>,
     pub amount_paise: i64,
     pub payment_method: String,
+    #[serde(default = "default_sale_payment_kind")]
+    pub kind: String,
     pub paid_at: String,
     pub notes: String,
     pub created_by: String,
     pub created_at: String,
+}
+
+fn default_sale_payment_kind() -> String {
+    "payment".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1061,4 +1094,218 @@ pub struct CreateErrorReportRequest {
     pub log_excerpt: String,
     #[serde(default)]
     pub submit_now: bool,
+}
+
+// -----------------------------------------------------------------------------
+// Schema v4: Void, Partial Returns, Shifts, and Day-End Close
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoidSaleRequest {
+    pub id: i64,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartialReturnLineInput {
+    pub sale_item_id: i64,
+    pub qty: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartialReturnRequest {
+    pub sale_id: i64,
+    pub items: Vec<PartialReturnLineInput>,
+    #[serde(default)]
+    pub refund_method: Option<String>,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaleReturnItemRecord {
+    pub id: i64,
+    pub sale_item_id: i64,
+    pub product_id: Option<i64>,
+    pub sku: String,
+    pub name: String,
+    pub qty: f64,
+    pub taxable_paise: i64,
+    pub cgst_paise: i64,
+    pub sgst_paise: i64,
+    pub igst_paise: i64,
+    pub total_paise: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaleReturnRecord {
+    pub id: i64,
+    pub return_no: String,
+    pub sale_id: i64,
+    pub invoice_no: String,
+    pub kind: String, // "partial" | "full"
+    pub refund_tax_reversal_paise: i64,
+    pub refund_tax_paise: i64,
+    pub cash_refund_paise: i64,
+    pub refund_method: String,
+    pub reason: String,
+    pub refunded_by: String,
+    pub refunded_at: String,
+    pub items: Vec<SaleReturnItemRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShiftCashMovement {
+    pub id: i64,
+    pub shift_id: i64,
+    pub kind: String, // "pay_in" | "drop"
+    pub amount_paise: i64,
+    pub reason: String,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShiftRecord {
+    pub id: i64,
+    pub user_id: Option<i64>,
+    pub username: String,
+    pub display_name: String,
+    pub opening_float_paise: i64,
+    pub cash_sales_paise: i64,
+    pub cash_refunds_paise: i64,
+    pub cash_in_paise: i64,
+    pub cash_out_paise: i64,
+    pub expected_cash_paise: i64,
+    pub counted_cash_paise: Option<i64>,
+    pub variance_paise: Option<i64>,
+    pub status: String, // "open" | "closed"
+    pub notes: String,
+    pub opened_at: String,
+    pub closed_at: Option<String>,
+    pub closed_by: Option<String>,
+    #[serde(default)]
+    pub movements: Vec<ShiftCashMovement>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenShiftRequest {
+    pub opening_float_paise: i64,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShiftCashMovementRequest {
+    pub kind: String, // "pay_in" | "drop"
+    pub amount_paise: i64,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloseShiftRequest {
+    pub counted_cash_paise: i64,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DayCloseRecord {
+    pub id: i64,
+    pub business_date: String,
+    pub closed_by: String,
+    pub closed_at: String,
+    pub bill_count: i64,
+    pub void_count: i64,
+    pub refund_count: i64,
+    pub gross_sales_paise: i64,
+    pub net_sales_paise: i64,
+    pub total_tax_paise: i64,
+    pub total_discounts_paise: i64,
+    pub cash_collected_paise: i64,
+    pub upi_collected_paise: i64,
+    pub card_collected_paise: i64,
+    pub bank_collected_paise: i64,
+    pub refunds_paid_paise: i64,
+    pub expenses_paid_paise: i64,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloseDayRequest {
+    #[serde(default)]
+    pub business_date: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DayEndPreview {
+    pub business_date: String,
+    pub is_closed: bool,
+    pub closed_record: Option<DayCloseRecord>,
+    pub open_shift_count: i64,
+    pub bill_count: i64,
+    pub void_count: i64,
+    pub refund_count: i64,
+    pub gross_sales_paise: i64,
+    pub net_sales_paise: i64,
+    pub total_tax_paise: i64,
+    pub total_discounts_paise: i64,
+    pub cash_collected_paise: i64,
+    pub upi_collected_paise: i64,
+    pub card_collected_paise: i64,
+    pub bank_collected_paise: i64,
+    pub refunds_paid_paise: i64,
+    pub expenses_paid_paise: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefundRequestRecord {
+    pub id: i64,
+    pub sale_id: i64,
+    pub invoice_no: String,
+    pub kind: String, // "full" | "partial"
+    pub items: Vec<PartialReturnLineInput>,
+    pub refund_method: String,
+    pub reason: String,
+    pub requested_by_id: Option<i64>,
+    pub requested_by: String,
+    pub requested_at: String,
+    pub status: String, // "pending" | "approved" | "rejected"
+    pub reviewed_by: Option<String>,
+    pub reviewed_at: Option<String>,
+    pub review_notes: String,
+    pub return_no: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRefundRequestPayload {
+    pub sale_id: i64,
+    #[serde(default)]
+    pub kind: String, // "full" | "partial"
+    #[serde(default)]
+    pub items: Vec<PartialReturnLineInput>,
+    #[serde(default)]
+    pub refund_method: Option<String>,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewRefundRequestPayload {
+    pub id: i64,
+    pub approve: bool,
+    #[serde(default)]
+    pub refund_method: Option<String>,
+    #[serde(default)]
+    pub review_notes: String,
+    #[serde(default)]
+    pub password: Option<String>,
 }

@@ -1,12 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use pos_core::{
-    CategoryRecord, CheckoutRequest, CreateUserRequest, CsvImportResult, Customer,
-    DashboardSnapshot, ExpenseRecord, HeldBill, HoldBillRequest, InitialSetupRequest, PosService,
-    Product, QuoteRequest, RepurchaseSaleRequest, SaleQuote, SaleRecord, SaleSummary, SalesReport,
-    StockAdjustmentRequest, StockMovement, StoreSettings, UpdateSaleRequest, UpdateUserRequest,
-    UpsertCategoryRequest, UpsertCustomerRequest, UpsertExpenseRequest, UpsertProductRequest, User,
-    UserRole,
+    CategoryRecord, CheckoutRequest, CloseDayRequest, CloseShiftRequest,
+    CreateRefundRequestPayload, CreateUserRequest, CsvImportResult, Customer, CustomerDetail,
+    DashboardSnapshot, DayCloseRecord, DayEndPreview, ExpensePayment, ExpenseRecord, HeldBill,
+    HoldBillRequest, InitialSetupRequest, OpenShiftRequest, PartialReturnRequest, PosService,
+    Product, QuoteRequest, RecordExpensePaymentRequest, RecordSalePaymentRequest,
+    RefundRequestRecord, RepurchaseSaleRequest, ReviewRefundRequestPayload, SalePayment,
+    SaleQuote, SaleRecord, SaleReturnRecord, SaleSummary, SalesReport, ShiftCashMovementRequest,
+    ShiftRecord, StockAdjustmentRequest, StockMovement, StoreSettings, UpdateSaleRequest,
+    UpdateUserRequest, UpsertCategoryRequest, UpsertCustomerRequest, UpsertExpenseRequest,
+    UpsertProductRequest, User, UserRole, VoidSaleRequest,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -86,13 +90,26 @@ fn api_update_user(state: State<'_, AppState>, token: String, payload: UpdateUse
 }
 
 #[tauri::command]
+fn api_delete_user(state: State<'_, AppState>, token: String, id: i64) -> Result<(), String> {
+    state.svc.delete_user(&token, id).map_err(map_err)
+}
+
+#[tauri::command]
 fn api_get_settings(state: State<'_, AppState>, token: String) -> Result<StoreSettings, String> {
     state.svc.get_settings(&token).map_err(map_err)
 }
 
 #[tauri::command]
-fn api_update_settings(state: State<'_, AppState>, token: String, payload: StoreSettings) -> Result<StoreSettings, String> {
-    state.svc.update_settings(&token, payload).map_err(map_err)
+fn api_update_settings(
+    state: State<'_, AppState>,
+    token: String,
+    payload: StoreSettings,
+    confirm_password: Option<String>,
+) -> Result<StoreSettings, String> {
+    state
+        .svc
+        .update_settings_confirmed(&token, payload, Some(confirm_password.as_deref().unwrap_or("")))
+        .map_err(map_err)
 }
 
 #[tauri::command]
@@ -162,6 +179,11 @@ fn api_list_customers(state: State<'_, AppState>, token: String, search: Option<
 }
 
 #[tauri::command]
+fn api_get_customer_detail(state: State<'_, AppState>, token: String, id: i64) -> Result<CustomerDetail, String> {
+    state.svc.get_customer_detail(&token, id).map_err(map_err)
+}
+
+#[tauri::command]
 fn api_upsert_customer(state: State<'_, AppState>, token: String, payload: UpsertCustomerRequest) -> Result<Customer, String> {
     state.svc.upsert_customer(&token, payload).map_err(map_err)
 }
@@ -213,11 +235,76 @@ fn api_refund_sale(
     id: i64,
     reason: String,
     password: Option<String>,
+    refund_method: Option<String>,
 ) -> Result<SaleRecord, String> {
     state
         .svc
-        .refund_sale(&token, id, &reason, password.as_deref())
+        .refund_sale_with_method(&token, id, &reason, password.as_deref(), refund_method.as_deref())
         .map_err(map_err)
+}
+
+#[tauri::command]
+fn api_void_sale(state: State<'_, AppState>, token: String, payload: VoidSaleRequest) -> Result<SaleRecord, String> {
+    state.svc.void_sale(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_partial_return_sale(
+    state: State<'_, AppState>,
+    token: String,
+    payload: PartialReturnRequest,
+) -> Result<SaleReturnRecord, String> {
+    state.svc.partial_return_sale(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_list_sale_returns(
+    state: State<'_, AppState>,
+    token: String,
+    sale_id: Option<i64>,
+) -> Result<Vec<SaleReturnRecord>, String> {
+    state.svc.list_sale_returns(&token, sale_id).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_create_refund_request(
+    state: State<'_, AppState>,
+    token: String,
+    payload: CreateRefundRequestPayload,
+) -> Result<RefundRequestRecord, String> {
+    state.svc.create_refund_request(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_list_refund_requests(
+    state: State<'_, AppState>,
+    token: String,
+    status: Option<String>,
+) -> Result<Vec<RefundRequestRecord>, String> {
+    state.svc.list_refund_requests(&token, status.as_deref()).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_review_refund_request(
+    state: State<'_, AppState>,
+    token: String,
+    payload: ReviewRefundRequestPayload,
+) -> Result<RefundRequestRecord, String> {
+    state.svc.review_refund_request(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_record_sale_payment(
+    state: State<'_, AppState>,
+    token: String,
+    payload: RecordSalePaymentRequest,
+) -> Result<SaleRecord, String> {
+    state.svc.record_sale_payment(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_list_sale_payments(state: State<'_, AppState>, token: String, sale_id: i64) -> Result<Vec<SalePayment>, String> {
+    state.svc.list_sale_payments(&token, sale_id).map_err(map_err)
 }
 
 #[tauri::command]
@@ -284,6 +371,24 @@ fn api_upsert_expense(
 }
 
 #[tauri::command]
+fn api_record_expense_payment(
+    state: State<'_, AppState>,
+    token: String,
+    payload: RecordExpensePaymentRequest,
+) -> Result<ExpenseRecord, String> {
+    state.svc.record_expense_payment(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_list_expense_payments(
+    state: State<'_, AppState>,
+    token: String,
+    expense_id: i64,
+) -> Result<Vec<ExpensePayment>, String> {
+    state.svc.list_expense_payments(&token, expense_id).map_err(map_err)
+}
+
+#[tauri::command]
 fn api_delete_expense(state: State<'_, AppState>, token: String, id: i64) -> Result<(), String> {
     state.svc.delete_expense(&token, id).map_err(map_err)
 }
@@ -327,6 +432,58 @@ fn api_sales_report(state: State<'_, AppState>, token: String, from: Option<Stri
 }
 
 #[tauri::command]
+fn api_get_active_shift(state: State<'_, AppState>, token: String) -> Result<Option<ShiftRecord>, String> {
+    state.svc.get_active_shift(&token).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_open_shift(state: State<'_, AppState>, token: String, payload: OpenShiftRequest) -> Result<ShiftRecord, String> {
+    state.svc.open_shift(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_shift_cash_movement(
+    state: State<'_, AppState>,
+    token: String,
+    payload: ShiftCashMovementRequest,
+) -> Result<ShiftRecord, String> {
+    state.svc.record_shift_cash_movement(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_close_shift(state: State<'_, AppState>, token: String, payload: CloseShiftRequest) -> Result<ShiftRecord, String> {
+    state.svc.close_shift(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_list_shifts(state: State<'_, AppState>, token: String, limit: Option<i64>) -> Result<Vec<ShiftRecord>, String> {
+    state.svc.list_shifts(&token, limit.unwrap_or(50)).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_preview_day_end(
+    state: State<'_, AppState>,
+    token: String,
+    date: Option<String>,
+) -> Result<DayEndPreview, String> {
+    state.svc.preview_day_end(&token, date.as_deref()).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_close_day(state: State<'_, AppState>, token: String, payload: CloseDayRequest) -> Result<DayCloseRecord, String> {
+    state.svc.close_day(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_list_day_closes(
+    state: State<'_, AppState>,
+    token: String,
+    limit: Option<i64>,
+) -> Result<Vec<DayCloseRecord>, String> {
+    state.svc.list_day_closes(&token, limit.unwrap_or(90)).map_err(map_err)
+}
+
+#[tauri::command]
 fn api_backup_db(state: State<'_, AppState>, token: String, dest_dir: String) -> Result<String, String> {
     state.svc.backup_database(&token, &dest_dir).map_err(map_err)
 }
@@ -356,6 +513,7 @@ fn main() {
             api_list_users,
             api_create_user,
             api_update_user,
+            api_delete_user,
             api_get_settings,
             api_update_settings,
             api_dashboard,
@@ -371,6 +529,7 @@ fn main() {
             api_export_products_csv,
             api_import_products_csv,
             api_list_customers,
+            api_get_customer_detail,
             api_upsert_customer,
             api_delete_customer,
             api_quote,
@@ -379,9 +538,19 @@ fn main() {
             api_get_sale,
             api_update_sale,
             api_refund_sale,
+            api_void_sale,
+            api_partial_return_sale,
+            api_list_sale_returns,
+            api_create_refund_request,
+            api_list_refund_requests,
+            api_review_refund_request,
+            api_record_sale_payment,
+            api_list_sale_payments,
             api_repurchase_sale,
             api_list_expenses,
             api_upsert_expense,
+            api_record_expense_payment,
+            api_list_expense_payments,
             api_delete_expense,
             api_export_expenses_csv,
             api_export_sales_csv,
@@ -389,6 +558,14 @@ fn main() {
             api_hold_bill,
             api_delete_held_bill,
             api_sales_report,
+            api_get_active_shift,
+            api_open_shift,
+            api_shift_cash_movement,
+            api_close_shift,
+            api_list_shifts,
+            api_preview_day_end,
+            api_close_day,
+            api_list_day_closes,
             api_backup_db
         ])
         .run(tauri::generate_context!())

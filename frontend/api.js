@@ -131,7 +131,7 @@
       return httpJson('POST', '/api/users/update', payload);
     },
     deleteUser: function (id) {
-      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      if (isTauri()) return tauriInvoke('api_delete_user', { token: getToken(), id: id });
       return httpJson('POST', '/api/users/delete', { id: id });
     },
 
@@ -141,7 +141,13 @@
       return httpJson('GET', '/api/settings');
     },
     updateSettings: function (payload, confirmPassword) {
-      if (isTauri()) return tauriInvoke('api_update_settings', { token: getToken(), payload: payload });
+      if (isTauri()) {
+        return tauriInvoke('api_update_settings', {
+          token: getToken(),
+          payload: payload,
+          confirmPassword: confirmPassword !== undefined ? confirmPassword : null
+        });
+      }
       var body = payload;
       if (confirmPassword !== undefined && confirmPassword !== null) {
         body = Object.assign({}, payload, { confirm_password: confirmPassword });
@@ -215,7 +221,7 @@
       return httpJson('GET', '/api/customers' + qs({ search: search }));
     },
     getCustomerDetail: function (id) {
-      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      if (isTauri()) return tauriInvoke('api_get_customer_detail', { token: getToken(), id: id });
       return httpJson('GET', '/api/customers/detail' + qs({ id: id }));
     },
     upsertCustomer: function (payload) {
@@ -257,36 +263,96 @@
       if (isTauri()) return tauriInvoke('api_update_sale', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/sales/update', payload);
     },
-    refundSale: function (id, reason, password) {
+    refundSale: function (id, reason, password, refundMethod) {
       if (isTauri()) {
         return tauriInvoke('api_refund_sale', {
           token: getToken(),
           id: id,
           reason: reason || '',
-          password: password || null
+          password: password || null,
+          refundMethod: refundMethod || null
         });
       }
       return httpJson('POST', '/api/sales/refund', {
         id: id,
         reason: reason || '',
-        password: password || null
+        password: password || null,
+        refund_method: refundMethod || null
       });
+    },
+    voidSale: function (payload) {
+      if (isTauri()) return tauriInvoke('api_void_sale', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/sales/void', payload);
+    },
+    partialReturnSale: function (payload) {
+      if (isTauri()) return tauriInvoke('api_partial_return_sale', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/sales/return', payload);
+    },
+    listSaleReturns: function (saleId) {
+      if (isTauri()) return tauriInvoke('api_list_sale_returns', { token: getToken(), saleId: saleId || null });
+      return httpJson('GET', '/api/sales/returns' + qs({ sale_id: saleId || '' }));
+    },
+    createRefundRequest: function (payload) {
+      if (isTauri()) return tauriInvoke('api_create_refund_request', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/refund-requests/create', payload);
+    },
+    listRefundRequests: function (status) {
+      if (isTauri()) return tauriInvoke('api_list_refund_requests', { token: getToken(), status: status || null });
+      return httpJson('GET', '/api/refund-requests' + qs({ status: status || '' }));
+    },
+    reviewRefundRequest: function (payload) {
+      if (isTauri()) return tauriInvoke('api_review_refund_request', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/refund-requests/review', payload);
     },
     repurchaseSale: function (payload) {
       if (isTauri()) return tauriInvoke('api_repurchase_sale', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/sales/repurchase', payload);
     },
     recordSalePayment: function (payload) {
-      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      if (isTauri()) return tauriInvoke('api_record_sale_payment', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/sales/payment', payload);
     },
     listSalePayments: function (saleId) {
-      if (isTauri()) return Promise.resolve([]);
+      if (isTauri()) return tauriInvoke('api_list_sale_payments', { token: getToken(), saleId: saleId });
       return httpJson('GET', '/api/sales/payments' + qs({ sale_id: saleId }));
     },
     exportSalesCsv: function (from, to) {
       if (isTauri()) return tauriInvoke('api_export_sales_csv', { token: getToken(), from: from || null, to: to || null });
       return httpJson('GET', '/api/sales/export-csv' + qs({ from: from, to: to })).then(function (r) { return r.csv; });
+    },
+
+    // Shifts & Day-End Close
+    getActiveShift: function () {
+      if (isTauri()) return tauriInvoke('api_get_active_shift', { token: getToken() });
+      return httpJson('GET', '/api/shifts/active');
+    },
+    openShift: function (payload) {
+      if (isTauri()) return tauriInvoke('api_open_shift', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/shifts/open', payload);
+    },
+    shiftCashMovement: function (payload) {
+      if (isTauri()) return tauriInvoke('api_shift_cash_movement', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/shifts/cash-movement', payload);
+    },
+    closeShift: function (payload) {
+      if (isTauri()) return tauriInvoke('api_close_shift', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/shifts/close', payload);
+    },
+    listShifts: function (limit) {
+      if (isTauri()) return tauriInvoke('api_list_shifts', { token: getToken(), limit: limit || 50 });
+      return httpJson('GET', '/api/shifts' + qs({ limit: limit || 50 }));
+    },
+    previewDayEnd: function (date) {
+      if (isTauri()) return tauriInvoke('api_preview_day_end', { token: getToken(), date: date || null });
+      return httpJson('GET', '/api/day-end/preview' + qs({ date: date || '' }));
+    },
+    closeDay: function (payload) {
+      if (isTauri()) return tauriInvoke('api_close_day', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/day-end/close', payload);
+    },
+    listDayCloses: function (limit) {
+      if (isTauri()) return tauriInvoke('api_list_day_closes', { token: getToken(), limit: limit || 90 });
+      return httpJson('GET', '/api/day-end/history' + qs({ limit: limit || 90 }));
     },
 
     // Shop Expenses (Admin Only)
@@ -309,11 +375,11 @@
       return httpJson('POST', '/api/expenses/upsert', payload);
     },
     recordExpensePayment: function (payload) {
-      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      if (isTauri()) return tauriInvoke('api_record_expense_payment', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/expenses/payment', payload);
     },
     listExpensePayments: function (expenseId) {
-      if (isTauri()) return Promise.resolve([]);
+      if (isTauri()) return tauriInvoke('api_list_expense_payments', { token: getToken(), expenseId: expenseId });
       return httpJson('GET', '/api/expenses/payments' + qs({ expense_id: expenseId }));
     },
     deleteExpense: function (id) {

@@ -23,7 +23,9 @@
 
   function fmtPct(bps) {
     var v = Number(bps || 0) / 100;
-    return (v % 1 === 0 ? v.toFixed(0) : v.toFixed(1)) + '%';
+    if (v % 1 === 0) return v.toFixed(0) + '%';
+    if (Math.round(v * 10) === v * 10) return v.toFixed(1) + '%';
+    return v.toFixed(2) + '%';
   }
 
   function fmtQty(q) {
@@ -134,7 +136,7 @@
         '<div class="rcpt-row"><span><strong>Balance Due</strong></span><span><strong>' + sym + fmtNum(sale.balance_due_paise || 0) + '</strong></span></div>';
     }
     var stateLabel = formatStateLabel(settings.state_name, settings.state_code);
-    var isRepurchased = Boolean(sale.repurchased_invoice_no || (sale.notes && sale.notes.indexOf('Repurchased') !== -1));
+    var isRepurchased = Boolean(sale.is_repurchased || sale.repurchased_invoice_no);
 
     return (
       '<div class="receipt-doc ' + paperClass + '">' +
@@ -144,12 +146,14 @@
           (settings.store_phone ? '<div class="rcpt-small">Ph: ' + esc(settings.store_phone) + '</div>' : '') +
           (settings.gstin ? '<div class="rcpt-small">GSTIN: ' + esc(settings.gstin) + '</div>' : '') +
           '<div class="rcpt-title">TAX INVOICE</div>' +
+          (sale.status === 'voided' ? '<div class="rcpt-refund-stamp">VOIDED' + (sale.voided_at ? ' | ' + esc(sale.voided_at) : '') + '</div>' : '') +
           (sale.status === 'refunded' ? '<div class="rcpt-refund-stamp">REFUNDED' + (sale.credit_note_no ? ' | ' + esc(sale.credit_note_no) : '') + '</div>' : '') +
           (isRepurchased && sale.status === 'refunded' ? '<div class="rcpt-small"><strong>REPURCHASED</strong>' + (sale.repurchased_invoice_no ? ' (' + esc(sale.repurchased_invoice_no) + ')' : '') + '</div>' : '') +
           (sale.status === 'draft' ? '<div class="rcpt-draft-stamp">DRAFT - UNPAID PREVIEW</div>' : '') +
         '</div>' +
         '<div class="rcpt-hr"></div>' +
         '<div class="rcpt-row"><span>Bill: <strong>' + esc(sale.invoice_no) + '</strong></span><span>' + esc(sale.created_at) + '</span></div>' +
+        (sale.status === 'voided' && sale.void_reason ? '<div class="rcpt-small">Void Reason: ' + esc(sale.void_reason) + '</div>' : '') +
         (sale.status === 'refunded' && sale.refunded_at ? '<div class="rcpt-small">Refunded: ' + esc(sale.refunded_at) + '</div>' : '') +
         '<div class="rcpt-row"><span>Cashier: ' + esc(sale.cashier_name) + '</span><span>' + esc(sale.payment_method.toUpperCase()) + '</span></div>' +
         '<div class="rcpt-row"><span>Customer: ' + esc(sale.customer_name) + '</span>' +
@@ -189,7 +193,7 @@
     var isInter = sale.supply_type === 'inter';
     var stateLabel = formatStateLabel(settings.state_name, settings.state_code);
     var posLabel = isInter ? 'Inter-State (IGST)' : ('Intra-State' + (stateLabel ? ' - ' + stateLabel : ' (CGST + SGST)'));
-    var isRepurchased = Boolean(sale.repurchased_invoice_no || (sale.notes && sale.notes.indexOf('Repurchased') !== -1));
+    var isRepurchased = Boolean(sale.is_repurchased || sale.repurchased_invoice_no);
 
     var itemRows = sale.items.map(function (it, idx) {
       return (
@@ -234,10 +238,12 @@
           '</div>' +
           '<div class="a4-title-box">' +
             '<div class="a4-doc-type">TAX INVOICE</div>' +
+            (sale.status === 'voided' ? '<div class="rcpt-refund-stamp">VOIDED' + (sale.voided_at ? ' | ' + esc(sale.voided_at) : '') + '</div>' : '') +
             (sale.status === 'refunded' ? '<div class="rcpt-refund-stamp">REFUNDED' + (sale.credit_note_no ? ' | ' + esc(sale.credit_note_no) : '') + '</div>' : '') +
             (isRepurchased && sale.status === 'refunded' ? '<div class="a4-sub"><strong>REPURCHASED</strong>' + (sale.repurchased_invoice_no ? ' (' + esc(sale.repurchased_invoice_no) + ')' : '') + '</div>' : '') +
             (sale.status === 'draft' ? '<div class="rcpt-draft-stamp">DRAFT - UNPAID PREVIEW</div>' : '') +
             '<div class="a4-sub">Invoice No: <strong>' + esc(sale.invoice_no) + '</strong></div>' +
+            (sale.status === 'voided' && sale.void_reason ? '<div class="a4-sub">Void Reason: ' + esc(sale.void_reason) + '</div>' : '') +
             (sale.status === 'refunded' && sale.refunded_at ? '<div class="a4-sub">Refunded At: ' + esc(sale.refunded_at) + '</div>' : '') +
             '<div class="a4-sub">Date: ' + esc(sale.created_at) + '</div>' +
             '<div class="a4-sub">Place of Supply: ' + posLabel + '</div>' +

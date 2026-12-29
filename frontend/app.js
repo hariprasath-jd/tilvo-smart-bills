@@ -52,6 +52,9 @@
     cdTab: 'purchases',
     logsTab: 'system',
     invTab: 'all',
+    salesTab: 'invoices',
+    repTab: 'summary',
+    activeShift: null,
     setTab: 'store',
     activeView: 'pos',
     quoteSeq: 0
@@ -77,6 +80,23 @@
     var s = sym();
     var prefix = (s === 'Rs.' || /^[A-Za-z.]+$/.test(s)) ? (s + ' ') : s;
     return (neg ? '-' : '') + prefix + printer.fmtNum(Math.abs(n));
+  }
+
+  function parsePaiseExact(raw) {
+    var s = String(raw == null ? '' : raw).trim().replace(/,/g, '');
+    if (!s) return NaN;
+    if (!/^-?\d+(\.\d+)?$/.test(s)) return NaN;
+    var neg = s.charAt(0) === '-';
+    var abs = neg ? s.slice(1) : s;
+    var parts = abs.split('.');
+    var whole = parseInt(parts[0] || '0', 10);
+    var fracStr = parts[1] || '';
+    var p2 = (fracStr + '000').slice(0, 3);
+    var p = parseInt(p2.slice(0, 2), 10);
+    var roundUp = parseInt(p2.charAt(2), 10) >= 5 ? 1 : 0;
+    var total = whole * 100 + p + roundUp;
+    if (!isFinite(total)) return NaN;
+    return neg ? -total : total;
   }
 
   function todayIso() {
@@ -267,6 +287,7 @@
   }
 
   function closeModal() {
+    errorPromptOpen = false;
     var root = $('modal-root');
     root.classList.add('hidden');
     root.innerHTML = '';
@@ -741,6 +762,8 @@
     });
     loadCoreData().then(function () {
       switchView('pos');
+      refreshTopbarShift();
+      refreshRefundRequestBadge();
       setTimeout(function () { if ($('pos-search')) $('pos-search').focus(); }, 60);
     });
     // Check cached/background update status and prompt admin if newer release exists
@@ -847,7 +870,10 @@
     } else if (view === 'held') {
       loadHeldBills();
     } else if (view === 'invoices') {
-      loadInvoices();
+      renderSalesSubTabs();
+      if (state.salesTab === 'refund-requests') loadRefundRequestsView();
+      else loadInvoices();
+      refreshRefundRequestBadge();
     } else if (view === 'inventory') {
       loadInventory();
     } else if (view === 'customers') {
@@ -855,7 +881,10 @@
     } else if (view === 'customer-detail') {
       loadCustomerDetailView(state.selectedCustomerId);
     } else if (view === 'reports') {
-      loadReport();
+      renderReportSubTabs();
+      if (state.repTab === 'day-end') loadDayEndView();
+      else if (state.repTab === 'shifts') loadShiftHistoryView();
+      else loadReport();
     } else if (view === 'expenses') {
       loadExpensesView();
     } else if (view === 'settings') {
@@ -1311,7 +1340,8 @@
       unitOptions = ['L', 'ml'];
       defaultEntryUnit = 'ml';
     } else {
-      unitOptions = [p.unit || 'pcs', 'kg', 'g', 'L', 'ml'];
+      unitOptions = [p.unit || 'pcs'];
+      defaultEntryUnit = p.unit || 'pcs';
     }
     var curVal = (isMass && prodUnit === 'kg')
       ? Math.round(line.qty * 1000)
@@ -1348,12 +1378,14 @@
     function toProductQty(val, entryUnit) {
       var eu = (entryUnit || '').toLowerCase();
       var pu = prodUnit;
-      if (eu === 'g' && pu === 'kg') return val / 1000.0;
-      if (eu === 'kg' && (pu === 'g' || pu === 'gm' || pu === 'gms')) return val * 1000.0;
-      if (eu === 'ml' && (pu === 'l' || pu === 'ltr')) return val / 1000.0;
-      if (eu === 'l' && pu === 'ml') return val * 1000.0;
-      if (eu === 'g' && pu !== 'g' && pu !== 'gm' && pu !== 'gms') return val / 1000.0;
-      if (eu === 'ml' && pu !== 'ml') return val / 1000.0;
+      if (isMass) {
+        if (eu === 'g' && pu === 'kg') return val / 1000.0;
+        if (eu === 'kg' && (pu === 'g' || pu === 'gm' || pu === 'gms')) return val * 1000.0;
+      }
+      if (isVol) {
+        if (eu === 'ml' && (pu === 'l' || pu === 'ltr')) return val / 1000.0;
+        if (eu === 'l' && pu === 'ml') return val * 1000.0;
+      }
       return val;
     }
 
@@ -1494,7 +1526,10 @@
     var savedCash = (isEdit && state.editingSplitAmounts) ? (state.editingSplitAmounts.cash_paise / 100).toFixed(2) : totalRupees;
     var savedUpi = (isEdit && state.editingSplitAmounts) ? (state.editingSplitAmounts.upi_paise / 100).toFixed(2) : '0';
     var savedCard = (isEdit && state.editingSplitAmounts) ? (state.editingSplitAmounts.card_paise / 100).toFixed(2) : '0';
+    var savedPartialAmt = '0';
+    var savedPartialMethod = 'cash';
     var savedNotes = isEdit ? (state.editingNotes || '') : '';
+    var clientRequestId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
 
     // STEP 1: Printable Bill Preview FIRST (before payment)
     function showPreviewStep() {
@@ -1597,8 +1632,12 @@
           '<div id="pm-partial-pane"' + (method !== 'partial' ? ' class="hidden"' : '') + '>' +
             (!customer ? '<div class="small" style="color:var(--danger);margin-bottom:8px;"><strong>Customer required:</strong> Select or add a customer in the cart before saving a partial payment bill.</div>' : '<div class="small muted" style="margin-bottom:8px;">Customer: <strong>' + esc(customer.name) + '</strong>. Track balance installments on their Customer page.</div>') +
             '<div class="form-grid">' +
-              '<div class="field"><label>Paid Now - Method</label><select id="pt-method" class="select"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option></select></div>' +
-              '<div class="field"><label>Paid Now (' + esc(sym()) + ')</label><input id="pt-paid" class="input tabular" type="number" min="0.01" step="0.01" value="0" /></div>' +
+              '<div class="field"><label>Paid Now - Method</label><select id="pt-method" class="select">' +
+                '<option value="cash"' + (savedPartialMethod === 'cash' ? ' selected' : '') + '>Cash</option>' +
+                '<option value="upi"' + (savedPartialMethod === 'upi' ? ' selected' : '') + '>UPI</option>' +
+                '<option value="card"' + (savedPartialMethod === 'card' ? ' selected' : '') + '>Card</option>' +
+              '</select></div>' +
+              '<div class="field"><label>Paid Now (' + esc(sym()) + ')</label><input id="pt-paid" class="input tabular" type="number" min="0.01" step="0.01" value="' + esc(savedPartialAmt) + '" /></div>' +
             '</div>' +
             '<div class="change-box" style="margin-top:8px;"><span>Balance Due Later</span><strong id="pt-due" class="tabular">' + money(total) + '</strong></div>' +
           '</div>' +
@@ -1626,10 +1665,7 @@
       );
 
       function parsePaiseStrict(raw) {
-        var s = String(raw == null ? '' : raw).trim();
-        if (!s) return NaN;
-        var n = Number(s);
-        return isFinite(n) ? Math.round(n * 100) : NaN;
+        return parsePaiseExact(raw);
       }
 
       function updateCashChange() {
@@ -1655,10 +1691,10 @@
       }
 
       function updateSplitRem() {
-        var c = Math.round(Number($('sp-cash').value || 0) * 100);
-        var u = Math.round(Number($('sp-upi').value || 0) * 100);
-        var k = Math.round(Number($('sp-card').value || 0) * 100);
-        if (!isFinite(c) || !isFinite(u) || !isFinite(k) || c < 0 || u < 0 || k < 0) {
+        var c = parsePaiseStrict($('sp-cash').value || '0');
+        var u = parsePaiseStrict($('sp-upi').value || '0');
+        var k = parsePaiseStrict($('sp-card').value || '0');
+        if (isNaN(c) || isNaN(u) || isNaN(k) || c < 0 || u < 0 || k < 0) {
           $('sp-rem').textContent = 'Negative not allowed';
           $('sp-rem').style.color = 'var(--danger)';
           return;
@@ -1713,6 +1749,8 @@
         savedCash = $('sp-cash').value;
         savedUpi = $('sp-upi').value;
         savedCard = $('sp-card').value;
+        if ($('pt-paid')) savedPartialAmt = $('pt-paid').value;
+        if ($('pt-method')) savedPartialMethod = $('pt-method').value;
         savedNotes = $('chk-notes').value;
         showPreviewStep();
       });
@@ -1780,7 +1818,11 @@
         $('confirm-pay-btn').disabled = true;
         var reqPromise = isEdit
           ? api.updateSale(Object.assign({ id: state.editingSaleId }, basePayload))
-          : api.checkout(Object.assign({ held_bill_id: state.resumedHoldId, invoice_date: state.invoiceDate || null }, basePayload));
+          : api.checkout(Object.assign({
+              held_bill_id: state.resumedHoldId,
+              invoice_date: state.invoiceDate || null,
+              client_request_id: clientRequestId
+            }, basePayload));
 
         reqPromise.then(function (sale) {
           clearCart(false);
@@ -1918,6 +1960,336 @@
     return true;
   }
 
+  function renderSalesSubTabs() {
+    document.querySelectorAll('[data-sales-tab]').forEach(function (t) {
+      t.classList.toggle('active', t.getAttribute('data-sales-tab') === state.salesTab);
+    });
+    if ($('inv-sales-wrap')) $('inv-sales-wrap').classList.toggle('hidden', state.salesTab === 'refund-requests');
+    if ($('inv-refund-reqs-wrap')) $('inv-refund-reqs-wrap').classList.toggle('hidden', state.salesTab !== 'refund-requests');
+    if ($('ref-reqs-heading')) {
+      $('ref-reqs-heading').textContent = isAdmin() ? 'Staff Refund Requests (Admin Review Queue)' : 'My Refund Requests';
+    }
+  }
+
+  function refreshRefundRequestBadge() {
+    if (!state.user) return;
+    api.listRefundRequests('pending').then(function (rows) {
+      var n = (rows || []).length;
+      var badge = $('badge-ref-reqs');
+      if (badge) {
+        badge.textContent = String(n);
+        badge.classList.toggle('hidden', n === 0);
+      }
+    }).catch(function () {});
+  }
+
+  function loadRefundRequestsView() {
+    renderSalesSubTabs();
+    var statusFilter = $('ref-req-status-filter') ? $('ref-req-status-filter').value : 'all';
+    api.listRefundRequests(statusFilter === 'all' ? '' : statusFilter).then(function (rows) {
+      var list = rows || [];
+      var tb = $('refund-requests-tbody');
+      if (!tb) return;
+      if (!list.length) {
+        tb.innerHTML = '<tr><td colspan="8" class="text-center muted" style="padding:26px;">No refund requests found.</td></tr>';
+        return;
+      }
+      tb.innerHTML = list.map(function (r) {
+        var stBadge = r.status === 'pending'
+          ? '<span class="badge badge-amber">Pending</span>'
+          : (r.status === 'approved' ? '<span class="badge badge-green">Approved</span>' : '<span class="badge badge-red">Rejected</span>');
+        var typeBadge = r.kind === 'partial'
+          ? '<span class="badge badge-blue">Partial (' + (r.items ? r.items.length : 0) + ')</span>'
+          : '<span class="badge badge-gray">Full</span>';
+        var meta = '';
+        if (r.return_no) meta += '<div class="mono small"><strong>' + esc(r.return_no) + '</strong></div>';
+        if (r.review_notes) meta += '<div class="small muted">' + esc(r.review_notes) + '</div>';
+        if (r.reviewed_by) meta += '<div class="small muted">By ' + esc(r.reviewed_by) + '</div>';
+        var actions = '';
+        if (isAdmin() && r.status === 'pending') {
+          actions = '<button type="button" class="btn btn-sm btn-primary" data-review-rr="' + r.id + '">Review</button>';
+        } else {
+          actions = '<button type="button" class="btn btn-sm" data-rr-view-sale="' + r.sale_id + '">Receipt</button>';
+        }
+        return (
+          '<tr>' +
+            '<td class="mono" style="white-space:nowrap;"><strong>' + esc(r.invoice_no) + '</strong></td>' +
+            '<td>' + typeBadge + '</td>' +
+            '<td>' + esc(r.requested_by || '-') + '</td>' +
+            '<td class="small" style="white-space:nowrap;">' + esc(r.requested_at || '-') + '</td>' +
+            '<td class="small">' + esc(r.reason || '-') + '</td>' +
+            '<td>' + stBadge + '</td>' +
+            '<td>' + (meta || '-') + '</td>' +
+            '<td class="text-right" style="white-space:nowrap;">' + actions + '</td>' +
+          '</tr>'
+        );
+      }).join('');
+
+      tb.querySelectorAll('[data-review-rr]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var id = Number(b.getAttribute('data-review-rr'));
+          var row = list.filter(function (x) { return x.id === id; })[0];
+          if (row) openReviewRefundRequestModal(row);
+        });
+      });
+      tb.querySelectorAll('[data-rr-view-sale]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          api.getSale(Number(b.getAttribute('data-rr-view-sale'))).then(function (sale) {
+            openReceiptModal(sale);
+          }).catch(function (err) { toast(err.message, 'err'); });
+        });
+      });
+      refreshRefundRequestBadge();
+    }).catch(function (err) {
+      toast(err.message || 'Failed to load refund requests', 'err');
+    });
+  }
+
+  function openRequestRefundModal(sale) {
+    var items = (sale.items || []).filter(function (it) {
+      return (Number(it.qty) - Number(it.returned_qty || 0)) > 0.0005;
+    });
+    var itemRowsHtml = items.map(function (it, idx) {
+      var avail = Math.max(0, Number(it.qty) - Number(it.returned_qty || 0));
+      return (
+        '<tr>' +
+          '<td>' + esc(it.name) + '<div class="small muted mono">' + esc(it.sku) + '</div></td>' +
+          '<td class="text-right tabular">' + printer.fmtQty(avail) + '</td>' +
+          '<td class="text-right"><input type="number" class="input tabular rr-item-qty" data-sale-item-id="' + it.id + '" data-max-qty="' + avail + '" min="0" max="' + avail + '" step="0.001" value="0" style="width:90px;text-align:right;" id="rr-qty-' + idx + '" /></td>' +
+        '</tr>'
+      );
+    }).join('');
+    openModal(
+      '<div class="modal-head"><h3>Request Refund: ' + esc(sale.invoice_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-body">' +
+        '<p class="small muted" style="margin-top:0;">Submit a refund request for Administrator approval. Stock and credit notes are only updated if an Admin approves it.</p>' +
+        '<div class="form-grid" style="margin-bottom:10px;">' +
+          '<div class="field"><label for="rr-kind">Refund Type</label>' +
+            '<select id="rr-kind" class="select"><option value="full">Full Invoice Refund</option><option value="partial">Partial Item Return</option></select>' +
+          '</div>' +
+          '<div class="field"><label for="rr-method">Preferred Payout</label>' +
+            '<select id="rr-method" class="select"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="bank">Bank Transfer</option></select>' +
+          '</div>' +
+          '<div class="field span-2"><label for="rr-reason">Reason *</label><input id="rr-reason" class="input" placeholder="e.g. Customer returned damaged pack" /></div>' +
+        '</div>' +
+        '<div id="rr-items-wrap" class="hidden" style="margin-top:8px;">' +
+          '<div class="small" style="font-weight:600;margin-bottom:6px;">Select quantities to return:</div>' +
+          '<table class="data-table"><thead><tr><th>Item</th><th class="text-right">Remaining</th><th class="text-right">Return Qty</th></tr></thead><tbody>' + itemRowsHtml + '</tbody></table>' +
+        '</div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-primary" id="btn-rr-submit">Submit Request</button>' +
+      '</div>'
+    );
+    $('rr-kind').addEventListener('change', function () {
+      $('rr-items-wrap').classList.toggle('hidden', $('rr-kind').value !== 'partial');
+    });
+    $('btn-rr-submit').addEventListener('click', function () {
+      var kind = $('rr-kind').value;
+      var reason = ($('rr-reason').value || '').trim();
+      if (!reason) return toast('Please enter a reason for the refund request', 'warn');
+      var selItems = [];
+      if (kind === 'partial') {
+        document.querySelectorAll('.rr-item-qty').forEach(function (inp) {
+          var q = Number(inp.value || 0);
+          if (q > 0) {
+            selItems.push({ sale_item_id: Number(inp.getAttribute('data-sale-item-id')), qty: q });
+          }
+        });
+        if (!selItems.length) return toast('Enter return quantity for at least one item', 'warn');
+      }
+      var btn = $('btn-rr-submit');
+      btn.disabled = true;
+      api.createRefundRequest({
+        sale_id: sale.id,
+        kind: kind,
+        items: selItems,
+        refund_method: $('rr-method').value,
+        reason: reason
+      }).then(function () {
+        closeModal();
+        refreshRefundRequestBadge();
+        toast('Refund request submitted for Admin approval', 'ok');
+      }).catch(function (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      });
+    });
+  }
+
+  function openReviewRefundRequestModal(reqRow) {
+    var needPw = !(state.settings && state.settings.require_refund_password === false);
+    var itemsNote = reqRow.kind === 'partial'
+      ? ('Partial return of ' + (reqRow.items ? reqRow.items.length : 0) + ' line item(s)')
+      : 'Full invoice refund';
+    openModal(
+      '<div class="modal-head"><h3>Review Refund Request #' + reqRow.id + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-body">' +
+        '<div class="card" style="padding:10px 12px;margin-bottom:12px;background:var(--surface-alt);">' +
+          '<div><strong>Invoice:</strong> <span class="mono">' + esc(reqRow.invoice_no) + '</span> &nbsp;|&nbsp; <strong>Type:</strong> ' + esc(itemsNote) + '</div>' +
+          '<div class="small" style="margin-top:4px;"><strong>Requested by:</strong> ' + esc(reqRow.requested_by) + ' at ' + esc(reqRow.requested_at) + '</div>' +
+          '<div class="small" style="margin-top:4px;"><strong>Reason:</strong> ' + esc(reqRow.reason || '-') + '</div>' +
+        '</div>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label for="rv-method">Payout Method (if approving)</label>' +
+            '<select id="rv-method" class="select">' +
+              '<option value="cash"' + (reqRow.refund_method === 'cash' ? ' selected' : '') + '>Cash</option>' +
+              '<option value="upi"' + (reqRow.refund_method === 'upi' ? ' selected' : '') + '>UPI</option>' +
+              '<option value="card"' + (reqRow.refund_method === 'card' ? ' selected' : '') + '>Card</option>' +
+              '<option value="bank"' + (reqRow.refund_method === 'bank' ? ' selected' : '') + '>Bank Transfer</option>' +
+            '</select>' +
+          '</div>' +
+          (needPw
+            ? '<div class="field"><label for="rv-password">Admin Password (to approve)</label><input id="rv-password" class="input" type="password" autocomplete="off" data-lpignore="true" placeholder="Required to approve" /></div>'
+            : '<div class="field"></div>') +
+          '<div class="field span-2"><label for="rv-notes">Review Notes</label><input id="rv-notes" class="input" placeholder="Optional note for staff" /></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-danger" id="btn-rv-reject">Reject</button>' +
+        '<button type="button" class="btn btn-primary" id="btn-rv-approve">Approve &amp; Refund</button>' +
+      '</div>'
+    );
+    function submitReview(approve) {
+      var pw = (approve && needPw && $('rv-password')) ? ($('rv-password').value || '') : '';
+      if (approve && needPw && !pw) {
+        return toast('Administrator password is required to approve refund', 'warn');
+      }
+      var btnA = $('btn-rv-approve');
+      var btnR = $('btn-rv-reject');
+      if (btnA) btnA.disabled = true;
+      if (btnR) btnR.disabled = true;
+      api.reviewRefundRequest({
+        id: reqRow.id,
+        approve: approve,
+        refund_method: $('rv-method').value,
+        review_notes: $('rv-notes').value || '',
+        password: pw || null
+      }).then(function (updated) {
+        closeModal();
+        loadRefundRequestsView();
+        loadCoreData();
+        if (approve) {
+          toast('Request approved' + (updated.return_no ? (' (' + updated.return_no + ')') : ''), 'ok');
+        } else {
+          toast('Refund request rejected', 'ok');
+        }
+      }).catch(function (err) {
+        if (btnA) btnA.disabled = false;
+        if (btnR) btnR.disabled = false;
+        toast(err.message, 'err');
+      });
+    }
+    $('btn-rv-approve').addEventListener('click', function () { submitReview(true); });
+    $('btn-rv-reject').addEventListener('click', function () { submitReview(false); });
+  }
+
+  function openPartialReturnModal(sale) {
+    var needPw = !(state.settings && state.settings.require_refund_password === false);
+    var items = (sale.items || []).filter(function (it) {
+      return (Number(it.qty) - Number(it.returned_qty || 0)) > 0.0005;
+    });
+    if (!items.length) {
+      return toast('All items on this invoice have already been returned', 'warn');
+    }
+    var rowsHtml = items.map(function (it) {
+      var avail = Math.max(0, Number(it.qty) - Number(it.returned_qty || 0));
+      return (
+        '<tr>' +
+          '<td>' + esc(it.name) + '<div class="small muted mono">' + esc(it.sku) + '</div></td>' +
+          '<td class="text-right tabular">' + printer.fmtQty(avail) + '</td>' +
+          '<td class="text-right"><input type="number" class="input tabular pr-item-qty" data-sale-item-id="' + it.id + '" min="0" max="' + avail + '" step="0.001" value="0" style="width:90px;text-align:right;" /></td>' +
+        '</tr>'
+      );
+    }).join('');
+    openModal(
+      '<div class="modal-head"><h3>Partial Return: ' + esc(sale.invoice_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-body">' +
+        '<p class="small muted" style="margin-top:0;">Return selected item quantities, issue a credit note, and restore those units back to inventory.</p>' +
+        '<table class="data-table" style="margin-bottom:12px;"><thead><tr><th>Item</th><th class="text-right">Remaining</th><th class="text-right">Return Qty</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label for="pr-method">Refund Payout Method</label>' +
+            '<select id="pr-method" class="select"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="bank">Bank Transfer</option></select>' +
+          '</div>' +
+          '<div class="field"><label for="pr-reason">Reason</label><input id="pr-reason" class="input" placeholder="e.g. Damaged piece" /></div>' +
+          (needPw
+            ? '<div class="field span-2"><label for="pr-password">Administrator Password *</label><input id="pr-password" class="input" type="password" autocomplete="off" data-lpignore="true" placeholder="Enter your admin password" /></div>'
+            : '') +
+        '</div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-danger" id="btn-pr-confirm">Process Return</button>' +
+      '</div>'
+    );
+    $('btn-pr-confirm').addEventListener('click', function () {
+      var selItems = [];
+      document.querySelectorAll('.pr-item-qty').forEach(function (inp) {
+        var q = Number(inp.value || 0);
+        if (q > 0) selItems.push({ sale_item_id: Number(inp.getAttribute('data-sale-item-id')), qty: q });
+      });
+      if (!selItems.length) return toast('Enter return quantity for at least one item', 'warn');
+      var pw = needPw && $('pr-password') ? ($('pr-password').value || '') : '';
+      if (needPw && !pw) return toast('Administrator password is required', 'warn');
+      var btn = $('btn-pr-confirm');
+      btn.disabled = true;
+      api.partialReturnSale({
+        sale_id: sale.id,
+        items: selItems,
+        refund_method: $('pr-method').value,
+        reason: $('pr-reason').value || '',
+        password: pw || null
+      }).then(function (rec) {
+        closeModal();
+        loadInvoices();
+        loadCoreData();
+        toast('Partial return processed (' + rec.return_no + ')', 'ok');
+      }).catch(function (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      });
+    });
+  }
+
+  function openVoidModal(sale) {
+    var needPw = !(state.settings && state.settings.require_refund_password === false);
+    openModal(
+      '<div class="modal-head"><h3>Void Invoice ' + esc(sale.invoice_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+      '<div class="modal-body">' +
+        '<p class="small">Voiding cancels this <strong>same-day</strong> invoice without issuing a credit note, reverses collected payments, and restores stock. Use Refund / Partial Return for previous days.</p>' +
+        '<div class="field" style="margin-bottom:10px;"><label for="vd-reason">Reason</label><input id="vd-reason" class="input" placeholder="e.g. Wrong bill created" /></div>' +
+        (needPw
+          ? '<div class="field"><label for="vd-password">Administrator Password *</label><input id="vd-password" class="input" type="password" autocomplete="off" data-lpignore="true" placeholder="Enter your admin password" /></div>'
+          : '') +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-danger" id="btn-vd-confirm">Void Invoice</button>' +
+      '</div>'
+    );
+    $('btn-vd-confirm').addEventListener('click', function () {
+      var pw = needPw && $('vd-password') ? ($('vd-password').value || '') : '';
+      if (needPw && !pw) return toast('Administrator password is required to void', 'warn');
+      var btn = $('btn-vd-confirm');
+      btn.disabled = true;
+      api.voidSale({
+        id: sale.id,
+        reason: $('vd-reason').value || '',
+        password: pw || null
+      }).then(function () {
+        closeModal();
+        loadInvoices();
+        loadCoreData();
+        toast('Invoice ' + sale.invoice_no + ' voided & stock restored', 'ok');
+      }).catch(function (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      });
+    });
+  }
+
   function loadInvoices() {
     var fromVal = $('inv-from').value;
     var toVal = $('inv-to').value;
@@ -1933,9 +2305,12 @@
         tb.innerHTML = '<tr><td colspan="9" class="text-center muted" style="padding:26px;">No invoices found for the selected filter.</td></tr>';
         return;
       }
+      var today = todayIso();
       tb.innerHTML = rows.map(function (s) {
         var stBadge;
-        if (s.status === 'refunded') {
+        if (s.status === 'voided') {
+          stBadge = '<span class="badge badge-gray">Voided</span>';
+        } else if (s.status === 'refunded') {
           stBadge = '<span class="badge badge-red">Refunded</span>';
         } else if ((s.balance_due_paise || 0) > 0) {
           stBadge = s.payment_status === 'unpaid'
@@ -1944,6 +2319,7 @@
         } else {
           stBadge = '<span class="badge badge-green">Paid</span>';
         }
+        var isSameDay = String(s.created_at || '').slice(0, 10) === today;
         return (
           '<tr>' +
             '<td class="mono" style="white-space:nowrap;"><strong>' + esc(s.invoice_no) + '</strong></td>' +
@@ -1963,7 +2339,16 @@
               (s.editable
                 ? '<button type="button" class="btn btn-sm" data-edit-sale="' + s.id + '">Edit</button>'
                 : '') +
-              (isAdmin() && s.status !== 'refunded'
+              (!isAdmin() && s.status === 'completed'
+                ? '<button type="button" class="btn btn-sm btn-amber" data-req-refund="' + s.id + '">Request Refund</button>'
+                : '') +
+              (isAdmin() && s.status === 'completed'
+                ? '<button type="button" class="btn btn-sm" data-return-sale="' + s.id + '">Return</button>'
+                : '') +
+              (isAdmin() && s.status === 'completed' && isSameDay
+                ? '<button type="button" class="btn btn-sm" data-void-sale="' + s.id + '">Void</button>'
+                : '') +
+              (isAdmin() && s.status === 'completed'
                 ? '<button type="button" class="btn btn-sm" style="color:var(--danger);" data-refund-sale="' + s.id + '" data-inv-no="' + esc(s.invoice_no) + '">Refund</button>'
                 : '') +
               (isAdmin() && s.status === 'refunded'
@@ -2057,6 +2442,30 @@
         });
       });
 
+      tb.querySelectorAll('[data-req-refund]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          api.getSale(Number(b.getAttribute('data-req-refund'))).then(function (sale) {
+            openRequestRefundModal(sale);
+          }).catch(function (err) { toast(err.message, 'err'); });
+        });
+      });
+
+      tb.querySelectorAll('[data-return-sale]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          api.getSale(Number(b.getAttribute('data-return-sale'))).then(function (sale) {
+            openPartialReturnModal(sale);
+          }).catch(function (err) { toast(err.message, 'err'); });
+        });
+      });
+
+      tb.querySelectorAll('[data-void-sale]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          api.getSale(Number(b.getAttribute('data-void-sale'))).then(function (sale) {
+            openVoidModal(sale);
+          }).catch(function (err) { toast(err.message, 'err'); });
+        });
+      });
+
       tb.querySelectorAll('[data-refund-sale]').forEach(function (b) {
         b.addEventListener('click', function () {
           var id = Number(b.getAttribute('data-refund-sale'));
@@ -2065,7 +2474,10 @@
           openModal(
             '<div class="modal-head"><h3>Refund ' + esc(no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
             '<div class="modal-body">' +
-              '<p class="small">This marks the invoice as <strong>Refunded</strong>, issues a sequential credit note, restores sold quantities back to inventory, and deducts loyalty points.</p>' +
+              '<p class="small">This marks the invoice as <strong>Refunded</strong>, issues a sequential credit note, and restores remaining sold quantities back to inventory.</p>' +
+              '<div class="field" style="margin-bottom:10px;"><label for="ref-method">Refund Payout Method</label>' +
+                '<select id="ref-method" class="select"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="bank">Bank Transfer</option></select>' +
+              '</div>' +
               '<div class="field" style="margin-bottom:10px;"><label for="ref-reason">Reason</label><input id="ref-reason" class="input" placeholder="e.g. Damaged item returned" /></div>' +
               (needPw
                 ? '<div class="field"><label for="ref-password">Administrator Password *</label><input id="ref-password" class="input" type="password" autocomplete="off" data-lpignore="true" placeholder="Enter your admin password to confirm" /></div>'
@@ -2086,7 +2498,7 @@
             }
             var refBtn = $('btn-confirm-refund');
             refBtn.disabled = true;
-            api.refundSale(id, $('ref-reason').value, pw).then(function (refunded) {
+            api.refundSale(id, $('ref-reason').value, pw, $('ref-method').value).then(function (refunded) {
               closeModal();
               loadInvoices();
               loadCoreData();
@@ -2629,7 +3041,7 @@
       }
       var tb = $('customers-tbody');
       if (!list.length) {
-        tb.innerHTML = '<tr><td colspan="8" class="text-center muted" style="padding:24px;">No customers found.</td></tr>';
+        tb.innerHTML = '<tr><td colspan="7" class="text-center muted" style="padding:24px;">No customers found.</td></tr>';
         return;
       }
       tb.innerHTML = list.map(function (c) {
@@ -2640,7 +3052,6 @@
             '<td>' + esc(c.phone || '-') + '</td>' +
             '<td class="mono small">' + esc(c.gstin || '-') + '</td>' +
             '<td>' + esc(c.state_code || '-') + '</td>' +
-            '<td class="text-right tabular"><span class="badge badge-green">' + c.loyalty_points + ' pts</span></td>' +
             '<td class="text-right tabular"><strong>' + money(c.total_spent_paise) + '</strong></td>' +
             '<td class="text-right tabular">' + (due > 0 ? '<span class="badge badge-red">' + money(due) + ' (' + (c.unpaid_bill_count || 0) + ')</span>' : '<span class="badge badge-gray">Rs. 0.00</span>') + '</td>' +
             '<td class="text-right" style="white-space:nowrap;">' +
@@ -2698,7 +3109,7 @@
       if ($('cd-kpis')) {
         $('cd-kpis').innerHTML =
           '<div class="kpi-card"><div class="kpi-label">Total Purchases</div><div class="kpi-value">' + d.total_bills + '</div><div class="kpi-sub">Active bills</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(d.total_spent_paise) + '</div><div class="kpi-sub">Points: ' + c.loyalty_points + '</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(d.total_spent_paise) + '</div><div class="kpi-sub">Lifetime billed value</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(d.total_paid_paise) + '</div><div class="kpi-sub">' + (d.payments || []).length + ' payment entries</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (d.total_due_paise > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(d.total_due_paise) + '</div><div class="kpi-sub">' + d.unpaid_bill_count + ' unpaid/partial bill(s)</div></div>';
       }
@@ -2845,35 +3256,283 @@
   // Reports View
   // ---------------------------------------------------------------------------
 
+  function renderReportSubTabs() {
+    document.querySelectorAll('[data-rep-tab]').forEach(function (t) {
+      t.classList.toggle('active', t.getAttribute('data-rep-tab') === state.repTab);
+    });
+    if ($('rep-summary-wrap')) $('rep-summary-wrap').classList.toggle('hidden', state.repTab !== 'summary');
+    if ($('rep-dayend-wrap')) $('rep-dayend-wrap').classList.toggle('hidden', state.repTab !== 'day-end');
+    if ($('rep-shifts-wrap')) $('rep-shifts-wrap').classList.toggle('hidden', state.repTab !== 'shifts');
+  }
+
+  function refreshTopbarShift() {
+    if (!state.user) return;
+    api.getActiveShift().then(function (sh) {
+      state.activeShift = sh || null;
+      var btn = $('btn-topbar-shift');
+      if (!btn) return;
+      if (sh) {
+        btn.textContent = 'Shift Open';
+        btn.className = 'btn btn-sm btn-primary';
+        btn.title = 'Expected cash: ' + money(sh.expected_cash_paise) + ' (Click for Pay-In / Drop / Close)';
+      } else {
+        btn.textContent = 'Open Shift';
+        btn.className = 'btn btn-sm';
+        btn.title = 'No active cash drawer shift. Click to open.';
+      }
+    }).catch(function () {});
+  }
+
+  function openShiftModal() {
+    api.getActiveShift().then(function (sh) {
+      state.activeShift = sh || null;
+      if (!sh) {
+        openModal(
+          '<div class="modal-head"><h3>Open Cash Drawer Shift</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+          '<div class="modal-body">' +
+            '<p class="small muted" style="margin-top:0;">Enter your starting cash float in the drawer to begin tracking sales, refunds, pay-ins, and drops.</p>' +
+            '<div class="field" style="margin-bottom:10px;"><label for="sh-float">Opening Cash Float (' + esc(sym()) + ')</label><input id="sh-float" class="input tabular" type="number" min="0" step="0.01" value="0.00" /></div>' +
+            '<div class="field"><label for="sh-open-notes">Notes</label><input id="sh-open-notes" class="input" placeholder="e.g. Morning counter" /></div>' +
+          '</div>' +
+          '<div class="modal-foot">' +
+            '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+            '<button type="button" class="btn btn-primary" id="btn-sh-open">Open Shift</button>' +
+          '</div>'
+        );
+        $('btn-sh-open').addEventListener('click', function () {
+          var fl = parsePaiseExact($('sh-float').value || '0');
+          if (fl < 0) return toast('Opening float cannot be negative', 'warn');
+          var btn = $('btn-sh-open');
+          btn.disabled = true;
+          api.openShift({ opening_float_paise: fl, notes: $('sh-open-notes').value || '' }).then(function () {
+            closeModal();
+            refreshTopbarShift();
+            toast('Shift opened', 'ok');
+          }).catch(function (err) {
+            btn.disabled = false;
+            toast(err.message, 'err');
+          });
+        });
+        return;
+      }
+
+      var mvRows = (sh.movements || []).map(function (m) {
+        return '<tr><td class="small mono">' + esc(m.created_at) + '</td><td>' + (m.kind === 'pay_in' ? '<span class="badge badge-green">Pay-In</span>' : '<span class="badge badge-amber">Drop</span>') + '</td><td class="text-right tabular"><strong>' + money(m.amount_paise) + '</strong></td><td class="small">' + esc(m.reason || '-') + '</td></tr>';
+      }).join('');
+      openModal(
+        '<div class="modal-head"><h3>Active Shift #' + sh.id + ' (X-Report)</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>X</button></div>' +
+        '<div class="modal-body">' +
+          '<div class="kpi-grid" style="margin-bottom:12px;">' +
+            '<div class="kpi-card"><div class="kpi-label">Opening Float</div><div class="kpi-value">' + money(sh.opening_float_paise) + '</div></div>' +
+            '<div class="kpi-card"><div class="kpi-label">Cash Sales</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(sh.cash_sales_paise) + '</div></div>' +
+            '<div class="kpi-card"><div class="kpi-label">Cash Refunds</div><div class="kpi-value" style="color:var(--danger);">' + money(sh.cash_refunds_paise) + '</div></div>' +
+            '<div class="kpi-card"><div class="kpi-label">Expected Cash</div><div class="kpi-value">' + money(sh.expected_cash_paise) + '</div><div class="kpi-sub">In: ' + money(sh.cash_in_paise) + ' | Out: ' + money(sh.cash_out_paise) + '</div></div>' +
+          '</div>' +
+          '<div class="card" style="padding:10px 12px;margin-bottom:12px;background:var(--surface-alt);">' +
+            '<div class="small" style="font-weight:600;margin-bottom:6px;">Cash Pay-In / Safe Drop</div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">' +
+              '<select id="sh-mv-kind" class="select" style="width:110px;"><option value="pay_in">Pay-In</option><option value="drop">Safe Drop</option></select>' +
+              '<input id="sh-mv-amt" class="input tabular" type="number" min="0.01" step="0.01" placeholder="Amount" style="width:110px;" />' +
+              '<input id="sh-mv-reason" class="input" placeholder="Reason" style="flex:1;min-width:140px;" />' +
+              '<button type="button" class="btn btn-sm" id="btn-sh-mv-add">Record</button>' +
+            '</div>' +
+          '</div>' +
+          (mvRows ? '<div class="table-wrap" style="margin-bottom:12px;"><table class="data-table"><thead><tr><th>Time</th><th>Type</th><th class="text-right">Amount</th><th>Reason</th></tr></thead><tbody>' + mvRows + '</tbody></table></div>' : '') +
+          '<div class="card" style="padding:10px 12px;">' +
+            '<div class="small" style="font-weight:600;margin-bottom:6px;">Close Shift</div>' +
+            '<div class="form-grid">' +
+              '<div class="field"><label for="sh-counted">Counted Cash in Drawer (' + esc(sym()) + ')</label><input id="sh-counted" class="input tabular" type="number" min="0" step="0.01" value="' + (sh.expected_cash_paise / 100).toFixed(2) + '" /></div>' +
+              '<div class="field"><label for="sh-close-notes">Closing Notes</label><input id="sh-close-notes" class="input" placeholder="Optional variance note" /></div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="modal-foot">' +
+          '<button type="button" class="btn" data-close-modal>Done</button>' +
+          '<button type="button" class="btn btn-danger" id="btn-sh-close">Close Shift</button>' +
+        '</div>'
+      );
+      $('btn-sh-mv-add').addEventListener('click', function () {
+        var amt = parsePaiseExact($('sh-mv-amt').value || '0');
+        if (amt <= 0) return toast('Enter a positive amount', 'warn');
+        var btn = $('btn-sh-mv-add');
+        btn.disabled = true;
+        api.shiftCashMovement({
+          kind: $('sh-mv-kind').value,
+          amount_paise: amt,
+          reason: $('sh-mv-reason').value || ''
+        }).then(function () {
+          refreshTopbarShift();
+          openShiftModal();
+          toast('Cash movement recorded', 'ok');
+        }).catch(function (err) {
+          btn.disabled = false;
+          toast(err.message, 'err');
+        });
+      });
+      $('btn-sh-close').addEventListener('click', function () {
+        var counted = parsePaiseExact($('sh-counted').value || '0');
+        if (counted < 0) return toast('Counted cash cannot be negative', 'warn');
+        var btn = $('btn-sh-close');
+        btn.disabled = true;
+        api.closeShift({
+          counted_cash_paise: counted,
+          notes: $('sh-close-notes').value || ''
+        }).then(function (closed) {
+          closeModal();
+          refreshTopbarShift();
+          var v = closed.variance_paise || 0;
+          toast('Shift closed (variance: ' + money(v) + ')', 'ok');
+          if (state.activeView === 'reports' && state.repTab === 'shifts') loadShiftHistoryView();
+        }).catch(function (err) {
+          btn.disabled = false;
+          toast(err.message, 'err');
+        });
+      });
+    }).catch(function (err) {
+      toast(err.message || 'Failed to load shift', 'err');
+    });
+  }
+
+  function loadDayEndView() {
+    if (!isAdmin()) return;
+    renderReportSubTabs();
+    var dtInput = $('dayend-date');
+    var dateVal = (dtInput && dtInput.value) ? dtInput.value : todayIso();
+    if (dtInput && !dtInput.value) dtInput.value = dateVal;
+    Promise.all([
+      api.previewDayEnd(dateVal),
+      api.listDayCloses(90)
+    ]).then(function (results) {
+      var p = results[0];
+      var hist = results[1] || [];
+      var body = $('dayend-preview-body');
+      if (body) {
+        var statusHtml = p.is_closed
+          ? '<span class="badge badge-green">Day Closed &amp; Locked</span>'
+          : (p.open_shift_count > 0
+              ? '<span class="badge badge-amber">' + p.open_shift_count + ' open shift(s) - close shifts first</span>'
+              : '<span class="badge badge-blue">Ready to Close</span>');
+        body.innerHTML =
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">' +
+            '<div><strong>Business Date:</strong> <span class="mono">' + esc(p.business_date) + '</span> &nbsp; ' + statusHtml + '</div>' +
+          '</div>' +
+          '<div class="kpi-grid" style="margin-bottom:12px;">' +
+            '<div class="kpi-card"><div class="kpi-label">Bills / Voids / Returns</div><div class="kpi-value">' + p.bill_count + ' / ' + p.void_count + ' / ' + p.refund_count + '</div></div>' +
+            '<div class="kpi-card"><div class="kpi-label">Gross Sales</div><div class="kpi-value">' + money(p.gross_sales_paise) + '</div></div>' +
+            '<div class="kpi-card"><div class="kpi-label">Net Sales</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(p.net_sales_paise) + '</div><div class="kpi-sub">GST: ' + money(p.total_tax_paise) + '</div></div>' +
+            '<div class="kpi-card"><div class="kpi-label">Refunds Paid</div><div class="kpi-value" style="color:var(--danger);">' + money(p.refunds_paid_paise) + '</div><div class="kpi-sub">Expenses: ' + money(p.expenses_paid_paise) + '</div></div>' +
+          '</div>' +
+          '<div class="small muted" style="margin-bottom:10px;">Collections &mdash; Cash: <strong>' + money(p.cash_collected_paise) + '</strong> | UPI: <strong>' + money(p.upi_collected_paise) + '</strong> | Card: <strong>' + money(p.card_collected_paise) + '</strong> | Bank: <strong>' + money(p.bank_collected_paise) + '</strong></div>' +
+          (!p.is_closed
+            ? '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">' +
+                '<input id="dayend-notes" class="input" placeholder="Optional day-end notes" style="flex:1;min-width:200px;" />' +
+                '<button type="button" class="btn btn-primary" id="btn-dayend-close"' + (p.open_shift_count > 0 ? ' disabled' : '') + '>Close &amp; Lock Day (' + esc(p.business_date) + ')</button>' +
+              '</div>'
+            : '');
+        if ($('btn-dayend-close')) {
+          $('btn-dayend-close').addEventListener('click', function () {
+            if (!window.confirm('Close and lock business day ' + p.business_date + '? No new bills, edits, voids, or returns will be allowed on this date.')) return;
+            var btn = $('btn-dayend-close');
+            btn.disabled = true;
+            api.closeDay({
+              business_date: p.business_date,
+              notes: ($('dayend-notes') ? $('dayend-notes').value : '') || ''
+            }).then(function () {
+              toast('Day ' + p.business_date + ' closed and locked', 'ok');
+              loadDayEndView();
+            }).catch(function (err) {
+              btn.disabled = false;
+              toast(err.message, 'err');
+            });
+          });
+        }
+      }
+      var tb = $('dayend-history-tbody');
+      if (tb) {
+        tb.innerHTML = hist.length
+          ? hist.map(function (d) {
+              return '<tr>' +
+                '<td class="mono"><strong>' + esc(d.business_date) + '</strong></td>' +
+                '<td>' + esc(d.closed_by) + '<div class="small muted">' + esc(d.closed_at) + '</div></td>' +
+                '<td class="text-right tabular">' + d.bill_count + '</td>' +
+                '<td class="text-right tabular">' + d.void_count + '</td>' +
+                '<td class="text-right tabular">' + d.refund_count + '</td>' +
+                '<td class="text-right tabular">' + money(d.gross_sales_paise) + '</td>' +
+                '<td class="text-right tabular"><strong>' + money(d.net_sales_paise) + '</strong></td>' +
+                '<td class="text-right tabular">' + money(d.refunds_paid_paise) + '</td>' +
+                '<td class="small">' + esc(d.notes || '-') + '</td>' +
+              '</tr>';
+            }).join('')
+          : '<tr><td colspan="9" class="text-center muted" style="padding:20px;">No closed days yet.</td></tr>';
+      }
+    }).catch(function (err) {
+      toast(err.message || 'Failed to load Day-End Z-Report', 'err');
+    });
+  }
+
+  function loadShiftHistoryView() {
+    if (!isAdmin()) return;
+    renderReportSubTabs();
+    api.listShifts(60).then(function (rows) {
+      var list = rows || [];
+      var tb = $('rep-shifts-tbody');
+      if (!tb) return;
+      tb.innerHTML = list.length
+        ? list.map(function (s) {
+            var varVal = s.variance_paise;
+            var varHtml = varVal === null || varVal === undefined
+              ? '-'
+              : '<span style="color:' + (varVal === 0 ? 'var(--accent-ink)' : 'var(--danger)') + ';font-weight:600;">' + money(varVal) + '</span>';
+            return '<tr>' +
+              '<td class="mono">#' + s.id + '</td>' +
+              '<td>' + esc(s.display_name || s.username) + '</td>' +
+              '<td class="small">' + esc(s.opened_at) + '</td>' +
+              '<td class="small">' + esc(s.closed_at || '-') + '</td>' +
+              '<td class="text-right tabular">' + money(s.opening_float_paise) + '</td>' +
+              '<td class="text-right tabular">' + money(s.expected_cash_paise) + '</td>' +
+              '<td class="text-right tabular">' + (s.counted_cash_paise !== null && s.counted_cash_paise !== undefined ? money(s.counted_cash_paise) : '-') + '</td>' +
+              '<td class="text-right tabular">' + varHtml + '</td>' +
+              '<td>' + (s.status === 'open' ? '<span class="badge badge-blue">Open</span>' : '<span class="badge badge-gray">Closed</span>') + '</td>' +
+            '</tr>';
+          }).join('')
+        : '<tr><td colspan="9" class="text-center muted" style="padding:20px;">No shift records yet.</td></tr>';
+    }).catch(function (err) {
+      toast(err.message || 'Failed to load shifts', 'err');
+    });
+  }
+
   function loadReport() {
     if (!isAdmin()) return;
     var fromVal = $('rep-from').value;
     var toVal = $('rep-to').value;
     if (!checkDateRange(fromVal, toVal)) return;
     api.salesReport(fromVal, toVal).then(function (r) {
+      var bankPaise = r.bank_paise || 0;
       var kpiHtml =
-        '<div class="kpi-card"><div class="kpi-label">Gross Sales</div><div class="kpi-value">' + money(r.gross_sales_paise) + '</div><div class="kpi-sub">' + r.bill_count + ' paid bills</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">Gross Sales</div><div class="kpi-value">' + money(r.gross_sales_paise) + '</div><div class="kpi-sub">' + r.bill_count + ' paid bills | ' + (r.void_count || 0) + ' voided</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">Total GST Collected</div><div class="kpi-value">' + money(r.total_tax_paise) + '</div><div class="kpi-sub">Taxable: ' + money(r.taxable_paise) + '</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">Average Bill</div><div class="kpi-value">' + money(r.avg_bill_paise) + '</div><div class="kpi-sub">Discounts: ' + money(r.discount_paise) + '</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Refunds</div><div class="kpi-value">' + money(r.refund_total_paise) + '</div><div class="kpi-sub">' + r.refund_count + ' refunded | ' + r.low_stock_count + ' low stock</div></div>';
+        '<div class="kpi-card"><div class="kpi-label">Refunds &amp; Returns</div><div class="kpi-value">' + money((r.refund_total_paise || 0) + (r.returns_total_paise || 0)) + '</div><div class="kpi-sub">' + r.refund_count + ' full | Cash out: ' + money(r.cash_refunds_paise || 0) + '</div></div>';
       if (isAdmin()) {
         kpiHtml +=
           '<div class="kpi-card"><div class="kpi-label">Total Expenses</div><div class="kpi-value" style="color:var(--danger);">' + money(r.total_expenses_paise || 0) + '</div><div class="kpi-sub">Shop outflows in range</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Net (Sales - Expenses)</div><div class="kpi-value" style="color:' + ((r.net_cash_flow_paise || 0) >= 0 ? 'var(--accent-ink)' : 'var(--danger)') + ';">' + money(r.net_cash_flow_paise || 0) + '</div><div class="kpi-sub">Gross sales minus expenses</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">Net (Sales - Expenses)</div><div class="kpi-value" style="color:' + ((r.net_cash_flow_paise || 0) >= 0 ? 'var(--accent-ink)' : 'var(--danger)') + ';">' + money(r.net_cash_flow_paise || 0) + '</div><div class="kpi-sub">' + r.low_stock_count + ' low stock SKU(s)</div></div>';
       }
       $('rep-kpis').classList.toggle('kpi-grid-3', isAdmin());
       $('rep-kpis').innerHTML = kpiHtml;
 
-      var paySum = Math.max(1, r.cash_paise + r.upi_paise + r.card_paise);
+      var paySum = Math.max(1, r.cash_paise + r.upi_paise + r.card_paise + bankPaise);
       var paySegs = '';
       if (r.cash_paise > 0) paySegs += '<div class="pay-bar-seg pm-cash" style="width:' + (r.cash_paise * 100 / paySum).toFixed(2) + '%"></div>';
       if (r.upi_paise > 0) paySegs += '<div class="pay-bar-seg pm-upi" style="width:' + (r.upi_paise * 100 / paySum).toFixed(2) + '%"></div>';
       if (r.card_paise > 0) paySegs += '<div class="pay-bar-seg pm-card" style="width:' + (r.card_paise * 100 / paySum).toFixed(2) + '%"></div>';
+      if (bankPaise > 0) paySegs += '<div class="pay-bar-seg" style="background:#6d28d9;width:' + (bankPaise * 100 / paySum).toFixed(2) + '%"></div>';
       $('rep-pay-bar').innerHTML = paySegs;
       $('rep-pay-legend').innerHTML =
         '<span><span class="legend-dot" style="background:#0d7a5f"></span>Cash: <strong>' + money(r.cash_paise) + '</strong></span>' +
         '<span><span class="legend-dot" style="background:#1d4ed8"></span>UPI: <strong>' + money(r.upi_paise) + '</strong></span>' +
-        '<span><span class="legend-dot" style="background:#d97706"></span>Card: <strong>' + money(r.card_paise) + '</strong></span>';
+        '<span><span class="legend-dot" style="background:#d97706"></span>Card: <strong>' + money(r.card_paise) + '</strong></span>' +
+        '<span><span class="legend-dot" style="background:#6d28d9"></span>Bank: <strong>' + money(bankPaise) + '</strong></span>';
 
       $('rep-slabs-tbody').innerHTML = r.gst_slabs.length
         ? r.gst_slabs.map(function (s) {
@@ -3827,7 +4486,7 @@
         '<p class="small" style="margin-top:0;">Tilvo Smart Bills encountered an unhandled error. Would you like to send a diagnostic report to GitHub Issues (with error details, system info, and recent logs)? If you are offline, it will be saved securely and retried automatically once internet returns.</p>' +
         '<div class="field" style="margin-bottom:8px;"><label>Summary</label><input id="ue-title" class="input" value="' + esc(title) + '" /></div>' +
         '<div class="field" style="margin-bottom:8px;"><label>Error Details</label><pre class="err-detail-pre">' + esc(msg + (stack ? '\n\n' + stack : '')) + '</pre></div>' +
-        '<div class="small muted">Note: No passwords, customer data, or encryption keys are attached.</div>' +
+        '<div class="small muted">Note: No passwords, customer data, or encryption keys are attached. Diagnostic text is scrubbed for local usernames and home paths before sending.</div>' +
       '</div>' +
       '<div class="modal-foot">' +
         '<button type="button" class="btn" id="btn-ue-dismiss">Don\'t Send</button>' +
@@ -3957,7 +4616,18 @@
         state.selectedCategory = 'All';
         state.setTab = 'store';
         state.invTab = 'all';
+        state.salesTab = 'invoices';
+        state.repTab = 'summary';
+        state.activeShift = null;
         state.logsTab = 'system';
+        if ($('badge-ref-reqs')) {
+          $('badge-ref-reqs').textContent = '0';
+          $('badge-ref-reqs').classList.add('hidden');
+        }
+        if ($('btn-topbar-shift')) {
+          $('btn-topbar-shift').textContent = 'Shift';
+          $('btn-topbar-shift').className = 'btn btn-sm';
+        }
         state.invoiceDate = null;
         state.selectedCustomerId = null;
         state.currentCustomerDetail = null;
@@ -3966,10 +4636,10 @@
         state.quoteSeq += 1;
         if ($('active-db-path')) $('active-db-path').textContent = '-';
         if ($('print-zone')) $('print-zone').innerHTML = '';
-        ['logs-viewer', 'logs-summary', 'backup-result', 'rep-kpis', 'exp-kpis', 'cust-kpis', 'cd-kpis', 'rep-pay-bar', 'rep-pay-legend', 'pos-categories', 'pos-product-grid'].forEach(function (id) {
+        ['logs-viewer', 'logs-summary', 'backup-result', 'rep-kpis', 'exp-kpis', 'cust-kpis', 'cd-kpis', 'rep-pay-bar', 'rep-pay-legend', 'pos-categories', 'pos-product-grid', 'dayend-preview-body'].forEach(function (id) {
           if ($(id)) $(id).innerHTML = '';
         });
-        ['backups-tbody', 'users-tbody', 'expenses-tbody', 'invoices-tbody', 'feedback-tbody', 'held-bills-list', 'inventory-tbody', 'movements-tbody', 'customers-tbody', 'cd-sales-tbody', 'cd-payments-tbody', 'categories-tbody', 'rep-slabs-tbody', 'rep-hsn-tbody', 'rep-top-tbody', 'activity-tbody', 'errors-tbody'].forEach(function (id) {
+        ['backups-tbody', 'users-tbody', 'expenses-tbody', 'invoices-tbody', 'refund-requests-tbody', 'feedback-tbody', 'held-bills-list', 'inventory-tbody', 'movements-tbody', 'customers-tbody', 'cd-sales-tbody', 'cd-payments-tbody', 'categories-tbody', 'rep-slabs-tbody', 'rep-hsn-tbody', 'rep-top-tbody', 'dayend-history-tbody', 'rep-shifts-tbody', 'activity-tbody', 'errors-tbody'].forEach(function (id) {
           if ($(id)) $(id).innerHTML = '';
         });
         ['pos-search', 'inv-search', 'prod-search', 'cust-search', 'exp-search', 'fb-title', 'fb-desc', 'logs-filter', 'backup-dir', 'err-issue-token'].forEach(function (id) {
@@ -4214,7 +4884,24 @@
     });
     $('btn-refresh-held').addEventListener('click', loadHeldBills);
 
-    // Invoices
+    // Invoices & Staff Refund Requests
+    if ($('btn-topbar-shift')) {
+      $('btn-topbar-shift').addEventListener('click', openShiftModal);
+    }
+    document.querySelectorAll('[data-sales-tab]').forEach(function (t) {
+      t.addEventListener('click', function () {
+        state.salesTab = t.getAttribute('data-sales-tab') || 'invoices';
+        renderSalesSubTabs();
+        if (state.salesTab === 'refund-requests') loadRefundRequestsView();
+        else loadInvoices();
+      });
+    });
+    if ($('ref-req-status-filter')) {
+      $('ref-req-status-filter').addEventListener('change', loadRefundRequestsView);
+    }
+    if ($('btn-ref-reqs-refresh')) {
+      $('btn-ref-reqs-refresh').addEventListener('click', loadRefundRequestsView);
+    }
     $('btn-inv-filter').addEventListener('click', loadInvoices);
     $('inv-search').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadInvoices(); });
     $('btn-inv-csv').addEventListener('click', function () {
@@ -4250,7 +4937,22 @@
     $('cust-search').addEventListener('input', loadCustomersView);
     $('btn-cust-add').addEventListener('click', function () { openCustomerModal(null); });
 
-    // Reports
+    // Reports, Day-End (Z-Report) & Shift History
+    document.querySelectorAll('[data-rep-tab]').forEach(function (t) {
+      t.addEventListener('click', function () {
+        state.repTab = t.getAttribute('data-rep-tab') || 'summary';
+        renderReportSubTabs();
+        if (state.repTab === 'day-end') loadDayEndView();
+        else if (state.repTab === 'shifts') loadShiftHistoryView();
+        else loadReport();
+      });
+    });
+    if ($('btn-dayend-preview')) {
+      $('btn-dayend-preview').addEventListener('click', loadDayEndView);
+    }
+    if ($('btn-rep-shifts-refresh')) {
+      $('btn-rep-shifts-refresh').addEventListener('click', loadShiftHistoryView);
+    }
     $('btn-rep-run').addEventListener('click', loadReport);
     $('btn-rep-today').addEventListener('click', function () {
       $('rep-from').value = todayIso();
