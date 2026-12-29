@@ -2710,7 +2710,12 @@
       var totalPaid = 0;
       var totalDue = 0;
       var unpaidCount = 0;
+      var activeBills = 0;
+      var activeItems = 0;
       list.forEach(function (p) {
+        if (p.status === 'voided') return;
+        activeBills += 1;
+        activeItems += p.item_count || 0;
         totalBilled += p.total_paise || 0;
         totalPaid += p.paid_amount_paise || 0;
         totalDue += p.balance_due_paise || 0;
@@ -2718,10 +2723,10 @@
       });
       if ($('po-kpis')) {
         $('po-kpis').innerHTML =
-          '<div class="kpi-card"><div class="kpi-label">Total Stock-In Billed</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">' + list.length + ' purchase bill(s)</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Total Stock-In Billed</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">' + activeBills + ' active purchase bill(s)</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(totalPaid) + '</div><div class="kpi-sub">Paid to suppliers</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">' + unpaidCount + ' unpaid/partial bill(s)</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Bulk Restock</div><div class="kpi-value">' + list.reduce(function (a, x) { return a + (x.item_count || 0); }, 0) + '</div><div class="kpi-sub">Line items stocked in</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">Bulk Restock</div><div class="kpi-value">' + activeItems + '</div><div class="kpi-sub">Line items stocked in</div></div>';
       }
       var tb = $('purchases-tbody');
       if (!tb) return;
@@ -2730,33 +2735,45 @@
         return;
       }
       tb.innerHTML = list.map(function (p) {
+        var isVoid = p.status === 'voided';
         var stBadge = p.status === 'paid'
           ? '<span class="badge badge-green">Paid</span>'
           : (p.status === 'partial'
               ? '<span class="badge badge-amber">Partial</span>'
-              : '<span class="badge badge-red">Unpaid</span>');
+              : (isVoid ? '<span class="badge badge-gray">Voided</span>' : '<span class="badge badge-red">Unpaid</span>'));
         var supSub = [];
         if (p.supplier_phone) supSub.push(p.supplier_phone);
         if (p.supplier_gstin) supSub.push(p.supplier_gstin);
+        var supHtml = p.supplier_id
+          ? '<a href="#" class="cust-link" data-po-sup="' + p.supplier_id + '"><strong>' + esc(p.supplier_name) + '</strong></a>'
+          : '<strong>' + esc(p.supplier_name) + '</strong>';
         return (
-          '<tr>' +
+          '<tr style="' + (isVoid ? 'opacity:0.6;' : '') + '">' +
             '<td class="small" style="white-space:nowrap;">' + esc(p.purchase_date) + '</td>' +
             '<td class="mono"><strong>' + esc(p.bill_no || ('PO-' + p.id)) + '</strong></td>' +
-            '<td><strong>' + esc(p.supplier_name) + '</strong>' + (supSub.length ? '<div class="small muted">' + esc(supSub.join(' | ')) + '</div>' : '') + '</td>' +
+            '<td>' + supHtml + (supSub.length ? '<div class="small muted">' + esc(supSub.join(' | ')) + '</div>' : '') + '</td>' +
             '<td class="text-right tabular">' + (p.item_count || 0) + '</td>' +
             '<td class="text-right tabular"><strong>' + money(p.total_paise) + '</strong></td>' +
             '<td class="text-right tabular">' + money(p.paid_amount_paise) + '</td>' +
-            '<td class="text-right tabular" style="' + ((p.balance_due_paise || 0) > 0 ? 'color:var(--danger);font-weight:700;' : '') + '">' + money(p.balance_due_paise) + '</td>' +
+            '<td class="text-right tabular" style="' + (!isVoid && (p.balance_due_paise || 0) > 0 ? 'color:var(--danger);font-weight:700;' : '') + '">' + money(p.balance_due_paise) + '</td>' +
             '<td>' + stBadge + '</td>' +
             '<td class="text-right" style="white-space:nowrap;">' +
               '<button type="button" class="btn btn-sm" data-po-view="' + p.id + '">Details</button> ' +
-              ((p.balance_due_paise || 0) > 0
+              (!isVoid && (p.balance_due_paise || 0) > 0
                 ? '<button type="button" class="btn btn-sm btn-amber" data-po-pay="' + p.id + '">Pay Due</button>'
                 : '') +
             '</td>' +
           '</tr>'
         );
       }).join('');
+      tb.querySelectorAll('[data-po-sup]').forEach(function (a) {
+        a.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          state.selectedSupplierId = Number(a.getAttribute('data-po-sup'));
+          state.sdTab = 'products';
+          switchView('supplier-detail');
+        });
+      });
       tb.querySelectorAll('[data-po-view]').forEach(function (b) {
         b.addEventListener('click', function () {
           openStockPurchaseDetailModal(Number(b.getAttribute('data-po-view')));

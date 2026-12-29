@@ -8541,21 +8541,23 @@ impl PosService {
         let tx = conn.unchecked_transaction()?;
 
         let supplier_id = if let Some(sid) = req.supplier_id {
+            tx.execute("UPDATE suppliers SET active = 1 WHERE id = ?1 AND COALESCE(active, 1) = 0", params![sid])?;
             Some(sid)
         } else {
             let existing_id: Option<i64> = tx
                 .query_row(
-                    "SELECT id FROM suppliers WHERE LOWER(name) = LOWER(?1) LIMIT 1",
+                    "SELECT id FROM suppliers WHERE LOWER(TRIM(name)) = LOWER(TRIM(?1)) LIMIT 1",
                     params![sup_name],
                     |r| r.get(0),
                 )
                 .optional()?;
             if let Some(eid) = existing_id {
+                tx.execute("UPDATE suppliers SET active = 1 WHERE id = ?1 AND COALESCE(active, 1) = 0", params![eid])?;
                 Some(eid)
             } else {
                 tx.execute(
-                    "INSERT INTO suppliers (name, phone, gstin, address, notes, created_at)
-                     VALUES (?1, ?2, ?3, ?4, '', ?5)",
+                    "INSERT INTO suppliers (name, phone, gstin, address, notes, active, created_at)
+                     VALUES (?1, ?2, ?3, ?4, '', 1, ?5)",
                     params![sup_name, sup_phone, sup_gstin, sup_addr, now],
                 )?;
                 Some(tx.last_insert_rowid())
@@ -9048,11 +9050,17 @@ impl PosService {
             return Err(PosError::Conflict("Only payment entries can be voided".into()));
         }
         Self::ensure_day_open(&tx, &paid_at)?;
-        let (inv_no, grand_total, cur_paid): (String, i64, i64) = tx.query_row(
-            "SELECT invoice_no, grand_total_paise, paid_amount_paise FROM sales WHERE id = ?1",
+        let (inv_no, sale_status, grand_total, cur_paid): (String, String, i64, i64) = tx.query_row(
+            "SELECT invoice_no, status, grand_total_paise, paid_amount_paise FROM sales WHERE id = ?1",
             params![sale_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
+        if sale_status != "completed" {
+            return Err(PosError::Conflict(format!(
+                "Cannot void a payment on a {} invoice",
+                sale_status
+            )));
+        }
         let now = Self::now_str();
         tx.execute(
             "UPDATE sale_payments

@@ -2982,6 +2982,133 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
     .unwrap();
     let rep_after_sale_void = svc.get_sales_report(&admin.token, Some(&today), Some(&today)).unwrap();
     assert_eq!(rep_after_sale_void.cash_paise, 0);
+
+    // 4. Voiding a payment on an already-voided invoice must be rejected
+    let sale2 = svc
+        .checkout(
+            &admin.token,
+            CheckoutRequest {
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 1.0,
+                    unit_price_paise: Some(20_000),
+                    line_discount_paise: 0,
+                }],
+                customer_id: Some(cust.id),
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                tax_inclusive: Some(true),
+                payment_method: "cash".into(),
+                cash_paise: 0,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 0,
+                notes: String::new(),
+                held_bill_id: None,
+                invoice_date: None,
+                client_request_id: None,
+            },
+        )
+        .unwrap();
+    let sp2_id = svc.list_sale_payments(&admin.token, sale2.id).unwrap()[0].id;
+    svc.void_sale(
+        &admin.token,
+        VoidSaleRequest {
+            id: sale2.id,
+            reason: "Customer changed mind".into(),
+            password: Some("admin123".into()),
+        },
+    )
+    .unwrap();
+    assert!(svc
+        .void_sale_payment(
+            &admin.token,
+            VoidPaymentRequest {
+                payment_id: sp2_id,
+                reason: "Should fail on voided sale".into(),
+            },
+        )
+        .is_err());
+
+    // 5. Creating a new Stock-In bill for an archived supplier reactivates it
+    use pos_core::models::{
+        CreateStockPurchaseRequest, StockPurchaseItemInput, UpsertSupplierRequest,
+        VoidStockPurchaseRequest,
+    };
+    let sup = svc
+        .upsert_supplier(
+            &admin.token,
+            UpsertSupplierRequest {
+                id: None,
+                name: "Reactivate Sup".into(),
+                phone: String::new(),
+                gstin: String::new(),
+                address: String::new(),
+                notes: String::new(),
+            },
+        )
+        .unwrap();
+    let po1 = svc
+        .create_stock_purchase(
+            &admin.token,
+            CreateStockPurchaseRequest {
+                bill_no: "RE-1".into(),
+                purchase_date: String::new(),
+                due_date: String::new(),
+                supplier_id: Some(sup.id),
+                supplier_name: "Reactivate Sup".into(),
+                supplier_phone: String::new(),
+                supplier_gstin: String::new(),
+                supplier_address: String::new(),
+                save_supplier: true,
+                items: vec![StockPurchaseItemInput {
+                    product_id: prod.id,
+                    qty: 1.0,
+                    unit_cost_paise: 1000,
+                    update_product_cost: false,
+                }],
+                initial_paid_paise: Some(1000),
+                payment_method: "cash".into(),
+                notes: String::new(),
+            },
+        )
+        .unwrap();
+    svc.void_stock_purchase(
+        &admin.token,
+        VoidStockPurchaseRequest {
+            purchase_id: po1.id,
+            reason: "Cancel".into(),
+        },
+    )
+    .unwrap();
+    svc.delete_supplier(&admin.token, sup.id).unwrap(); // soft-archives
+    assert!(svc.list_suppliers(&admin.token, Some("reactivate")).unwrap().is_empty());
+    svc.create_stock_purchase(
+        &admin.token,
+        CreateStockPurchaseRequest {
+            bill_no: "RE-2".into(),
+            purchase_date: String::new(),
+            due_date: String::new(),
+            supplier_id: None,
+            supplier_name: "  reactivate sup  ".into(),
+            supplier_phone: String::new(),
+            supplier_gstin: String::new(),
+            supplier_address: String::new(),
+            save_supplier: true,
+            items: vec![StockPurchaseItemInput {
+                product_id: prod.id,
+                qty: 2.0,
+                unit_cost_paise: 1000,
+                update_product_cost: false,
+            }],
+            initial_paid_paise: None,
+            payment_method: "cash".into(),
+            notes: String::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(svc.list_suppliers(&admin.token, Some("reactivate")).unwrap().len(), 1);
 }
 
 
