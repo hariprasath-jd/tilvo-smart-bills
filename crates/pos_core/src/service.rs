@@ -2345,7 +2345,8 @@ impl PosService {
         let mut p_stmt = conn.prepare(
             "SELECT sp.id, sp.sale_id, COALESCE(s.invoice_no, ''), sp.customer_id,
                     sp.amount_paise, sp.payment_method, COALESCE(sp.kind, 'payment'), sp.paid_at, sp.notes,
-                    sp.created_by, sp.created_at
+                    sp.created_by, sp.created_at,
+                    COALESCE(sp.voided_at, ''), COALESCE(sp.void_reason, ''), COALESCE(sp.voided_by, '')
              FROM sale_payments sp
              LEFT JOIN sales s ON s.id = sp.sale_id
              WHERE sp.customer_id = ?1 OR s.customer_id = ?1
@@ -2365,6 +2366,9 @@ impl PosService {
                     notes: r.get(8)?,
                     created_by: r.get(9)?,
                     created_at: r.get(10)?,
+                    voided_at: r.get(11)?,
+                    void_reason: r.get(12)?,
+                    voided_by: r.get(13)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -3350,6 +3354,7 @@ impl PosService {
         let extra_pay_count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM sale_payments
              WHERE sale_id = ?1
+               AND COALESCE(voided_at, '') = ''
                AND (kind != 'payment' OR notes NOT IN ('Initial bill payment', 'Updated bill payment', 'Repurchase payment'))",
             params![existing.id],
             |r| r.get(0),
@@ -3531,8 +3536,11 @@ impl PosService {
             )?;
         }
 
-        // Always replace initial sale_payments rows atomically (including split bills) and propagate errors.
-        tx.execute("DELETE FROM sale_payments WHERE sale_id = ?1", params![req.id])?;
+        // Always replace active initial sale_payments rows atomically (preserving voided audit rows).
+        tx.execute(
+            "DELETE FROM sale_payments WHERE sale_id = ?1 AND COALESCE(voided_at, '') = ''",
+            params![req.id],
+        )?;
         let paid_date = existing.created_at.chars().take(10).collect::<String>();
         for (amt, mname) in [
             (cash_p, "cash"),
@@ -3958,7 +3966,8 @@ impl PosService {
         let mut stmt = conn.prepare(
             "SELECT sp.id, sp.sale_id, ?2, sp.customer_id,
                     sp.amount_paise, sp.payment_method, COALESCE(sp.kind, 'payment'), sp.paid_at, sp.notes,
-                    sp.created_by, sp.created_at
+                    sp.created_by, sp.created_at,
+                    COALESCE(sp.voided_at, ''), COALESCE(sp.void_reason, ''), COALESCE(sp.voided_by, '')
              FROM sale_payments sp
              WHERE sp.sale_id = ?1
              ORDER BY sp.paid_at DESC, sp.id DESC",
@@ -3976,6 +3985,9 @@ impl PosService {
                 notes: r.get(8)?,
                 created_by: r.get(9)?,
                 created_at: r.get(10)?,
+                voided_at: r.get(11)?,
+                void_reason: r.get(12)?,
+                voided_by: r.get(13)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -4916,7 +4928,8 @@ impl PosService {
         let conn = self.lock();
         let _admin = Self::require_admin(&conn, token)?;
         let mut stmt = conn.prepare(
-            "SELECT id, expense_id, amount_paise, payment_method, paid_at, notes, created_by, created_at
+            "SELECT id, expense_id, amount_paise, payment_method, paid_at, notes, created_by, created_at,
+                    COALESCE(voided_at, ''), COALESCE(void_reason, ''), COALESCE(voided_by, '')
              FROM expense_payments WHERE expense_id = ?1
              ORDER BY paid_at DESC, id DESC",
         )?;
@@ -4930,6 +4943,9 @@ impl PosService {
                 notes: r.get(5)?,
                 created_by: r.get(6)?,
                 created_at: r.get(7)?,
+                voided_at: r.get(8)?,
+                void_reason: r.get(9)?,
+                voided_by: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -5137,7 +5153,8 @@ impl PosService {
                 COALESCE(SUM(CASE WHEN payment_method = 'card' THEN (CASE WHEN COALESCE(kind,'payment') = 'refund' THEN -amount_paise ELSE amount_paise END) ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN payment_method = 'bank' THEN (CASE WHEN COALESCE(kind,'payment') = 'refund' THEN -amount_paise ELSE amount_paise END) ELSE 0 END), 0)
              FROM sale_payments
-             WHERE SUBSTR(paid_at, 1, 10) BETWEEN ?1 AND ?2",
+             WHERE SUBSTR(paid_at, 1, 10) BETWEEN ?1 AND ?2
+               AND COALESCE(voided_at, '') = ''",
             params![from, to],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
@@ -5147,7 +5164,7 @@ impl PosService {
              FROM sales s
              WHERE s.status = 'completed'
                AND s.created_at >= ?1 AND s.created_at < ?2
-               AND NOT EXISTS (SELECT 1 FROM sale_payments sp WHERE sp.sale_id = s.id)",
+               AND NOT EXISTS (SELECT 1 FROM sale_payments sp WHERE sp.sale_id = s.id AND COALESCE(sp.voided_at, '') = '')",
             params![from_ts, to_next],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
@@ -6518,7 +6535,7 @@ impl PosService {
                 "SELECT payment_method,
                         COALESCE(SUM(CASE WHEN COALESCE(kind,'payment')='refund' THEN -amount_paise ELSE amount_paise END), 0)
                  FROM sale_payments
-                 WHERE sale_id = ?1
+                 WHERE sale_id = ?1 AND COALESCE(voided_at, '') = ''
                  GROUP BY payment_method",
             )?;
             let rows = stmt
@@ -7436,12 +7453,22 @@ impl PosService {
                 COALESCE(SUM(CASE WHEN COALESCE(kind,'payment')='refund'  THEN amount_paise ELSE 0 END), 0)
              FROM sale_payments
              WHERE payment_method = 'cash'
+               AND COALESCE(voided_at, '') = ''
                AND created_at >= ?1 AND created_at <= ?2",
             params![shift.opened_at, end_ts],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let cash_expenses: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(amount_paise), 0)
+             FROM expense_payments
+             WHERE payment_method = 'cash'
+               AND COALESCE(voided_at, '') = ''
+               AND created_at >= ?1 AND created_at <= ?2",
+            params![shift.opened_at, end_ts],
+            |r| r.get(0),
+        )?;
         shift.cash_in_paise = cash_in;
-        shift.cash_out_paise = cash_out;
+        shift.cash_out_paise = cash_out.saturating_add(cash_expenses);
         shift.cash_sales_paise = cash_sales;
         shift.cash_refunds_paise = cash_refunds;
         if shift.status == "open" {
@@ -7450,7 +7477,7 @@ impl PosService {
                 .saturating_add(cash_sales)
                 .saturating_sub(cash_refunds)
                 .saturating_add(cash_in)
-                .saturating_sub(cash_out);
+                .saturating_sub(shift.cash_out_paise);
         }
         shift.movements = movements;
         Ok(shift)

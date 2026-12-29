@@ -274,15 +274,30 @@
     card.setAttribute('aria-hidden', 'true');
   }
 
-  function toast(msg, kind) {
+  function toast(msg, kind, action) {
     var box = $('toast-container');
     var el = document.createElement('div');
     el.className = 'toast ' + (kind || '');
-    el.textContent = msg;
+    var txt = document.createElement('span');
+    txt.textContent = msg;
+    el.appendChild(txt);
+    if (action && action.label && typeof action.onClick === 'function') {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-sm';
+      btn.style.marginLeft = '10px';
+      btn.style.padding = '2px 8px';
+      btn.textContent = action.label;
+      btn.addEventListener('click', function () {
+        if (el.parentNode) el.parentNode.removeChild(el);
+        action.onClick();
+      });
+      el.appendChild(btn);
+    }
     box.appendChild(el);
     setTimeout(function () {
       if (el.parentNode) el.parentNode.removeChild(el);
-    }, 3200);
+    }, action ? 6000 : 3200);
   }
 
   var ICONS = {
@@ -1508,7 +1523,13 @@
     }).then(function (hb) {
       clearCart(false);
       refreshHeldTabs();
-      toast('Bill parked as ' + hb.hold_code + ' (tab added above)', 'ok');
+      toast('Bill parked as ' + hb.hold_code, 'ok', {
+        label: 'Undo',
+        onClick: function () {
+          loadHeldIntoCart(hb);
+          refreshHeldTabs();
+        }
+      });
     }).catch(function (err) {
       toast(err.message, 'err');
     }).finally(function () {
@@ -2753,73 +2774,6 @@
     });
   }
 
-  function openSuppliersModal() {
-    api.listSuppliers('').then(function (rows) {
-      var list = rows || [];
-      var rowsHtml = list.length
-        ? list.map(function (s) {
-            return (
-              '<tr>' +
-                '<td><strong>' + esc(s.name) + '</strong>' + (s.address ? '<div class="small muted">' + esc(s.address) + '</div>' : '') + '</td>' +
-                '<td class="small">' + esc(s.phone || '-') + '</td>' +
-                '<td class="mono small">' + esc(s.gstin || '-') + '</td>' +
-                '<td class="text-right tabular">' + money(s.total_billed_paise) + '</td>' +
-                '<td class="text-right tabular">' + (s.total_due_paise > 0 ? '<span class="badge badge-red">' + money(s.total_due_paise) + '</span>' : money(0)) + '</td>' +
-                '<td class="text-right"><button type="button" class="btn btn-sm" style="color:var(--danger);" data-del-sup="' + s.id + '">Delete</button></td>' +
-              '</tr>'
-            );
-          }).join('')
-        : '<tr><td colspan="6" class="text-center muted" style="padding:18px;">No saved suppliers / receivers yet.</td></tr>';
-      openModal(
-        '<div class="modal-head"><h3>Suppliers &amp; Receivers Directory</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
-        '<div class="modal-body">' +
-          '<div class="card" style="padding:10px 12px;margin-bottom:12px;background:var(--surface-alt);">' +
-            '<div class="small" style="font-weight:600;margin-bottom:6px;">Add New Supplier / Receiver</div>' +
-            '<div class="form-grid">' +
-              '<div class="field"><label>Name *</label><input id="sup-name" class="input" placeholder="e.g. Metro Wholesale" /></div>' +
-              '<div class="field"><label>Phone</label><input id="sup-phone" class="input" placeholder="Phone number" /></div>' +
-              '<div class="field"><label>GSTIN</label><input id="sup-gstin" class="input mono" placeholder="Optional GSTIN" /></div>' +
-              '<div class="field"><label>Address</label><input id="sup-addr" class="input" placeholder="City / address" /></div>' +
-            '</div>' +
-            '<div style="margin-top:8px;text-align:right;"><button type="button" class="btn btn-sm btn-primary" id="btn-sup-save">Save Supplier</button></div>' +
-          '</div>' +
-          '<div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Phone</th><th>GSTIN</th><th class="text-right">Billed</th><th class="text-right">Due</th><th class="text-right">Action</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
-        '</div>' +
-        '<div class="modal-foot"><button type="button" class="btn" data-close-modal>Close</button></div>',
-        true
-      );
-      $('btn-sup-save').addEventListener('click', function () {
-        var name = ($('sup-name').value || '').trim();
-        if (!name) return toast('Supplier / receiver name is required', 'warn');
-        var btn = $('btn-sup-save');
-        btn.disabled = true;
-        api.upsertSupplier({
-          id: null,
-          name: name,
-          phone: $('sup-phone').value || '',
-          gstin: $('sup-gstin').value || '',
-          address: $('sup-addr').value || '',
-          notes: ''
-        }).then(function () {
-          toast('Supplier saved', 'ok');
-          openSuppliersModal();
-        }).catch(function (err) {
-          btn.disabled = false;
-          toast(err.message, 'err');
-        });
-      });
-      $('modal-root').querySelectorAll('[data-del-sup]').forEach(function (b) {
-        b.addEventListener('click', function () {
-          if (!window.confirm('Delete this supplier from directory? Past stock-in bills will keep their saved copy.')) return;
-          api.deleteSupplier(Number(b.getAttribute('data-del-sup'))).then(function () {
-            toast('Supplier deleted');
-            openSuppliersModal();
-          }).catch(function (err) { toast(err.message, 'err'); });
-        });
-      });
-    }).catch(function (err) { toast(err.message, 'err'); });
-  }
-
   function openSupplierFormModal(s, onSaved) {
     var editing = Boolean(s);
     openModal(
@@ -3380,8 +3334,34 @@
     }).catch(function (err) { toast(err.message, 'err'); });
   }
 
+  function promptReasonModal(title, description, confirmLabel, onConfirm) {
+    openModal(
+      '<div class="modal-head"><h3>' + esc(title) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
+      '<div class="modal-body">' +
+        (description ? '<p class="small" style="margin-top:0;">' + esc(description) + '</p>' : '') +
+        '<div class="field"><label for="prm-reason">Reason *</label><input id="prm-reason" class="input" placeholder="Enter reason for voiding..." /></div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-danger" id="prm-ok">' + esc(confirmLabel || 'Void') + '</button>' +
+      '</div>'
+    );
+    setTimeout(function () { if ($('prm-reason')) $('prm-reason').focus(); }, 40);
+    $('prm-ok').addEventListener('click', function () {
+      var reason = ($('prm-reason').value || '').trim();
+      if (!reason) {
+        $('prm-reason').focus();
+        return toast('Please enter a reason', 'warn');
+      }
+      var btn = $('prm-ok');
+      btn.disabled = true;
+      onConfirm(reason, function () { btn.disabled = false; });
+    });
+  }
+
   function openStockPurchaseDetailModal(id) {
     api.getStockPurchase(id).then(function (p) {
+      var isVoided = p.status === 'voided';
       var itemRows = (p.items || []).map(function (it) {
         return '<tr><td><strong>' + esc(it.name) + '</strong><div class="small muted mono">' + esc(it.sku) + '</div></td>' +
           '<td class="text-right tabular">' + printer.fmtQty(it.qty) + ' ' + esc(it.unit) + '</td>' +
@@ -3390,13 +3370,22 @@
       }).join('');
       var payRows = (p.payments || []).length
         ? p.payments.map(function (pay) {
-            return '<tr><td class="small mono">' + esc(pay.paid_at) + '</td><td><span class="badge badge-blue">' + esc(pay.payment_method.toUpperCase()) + '</span></td>' +
-              '<td class="text-right tabular"><strong>' + money(pay.amount_paise) + '</strong></td><td class="small">' + esc(pay.notes || '-') + '</td></tr>';
+            var pv = Boolean(pay.voided_at);
+            var act = (!isVoided && !pv && isAdmin())
+              ? '<button type="button" class="btn btn-sm" style="color:var(--danger);" data-void-popay="' + pay.id + '">Void</button>'
+              : (pv ? '<span class="badge badge-gray">Voided</span>' : '-');
+            return '<tr style="' + (pv ? 'opacity:0.6;text-decoration:line-through;' : '') + '">' +
+              '<td class="small mono">' + esc(pay.paid_at) + '</td>' +
+              '<td><span class="badge badge-blue">' + esc(pay.payment_method.toUpperCase()) + '</span></td>' +
+              '<td class="text-right tabular"><strong>' + money(pay.amount_paise) + '</strong></td>' +
+              '<td class="small">' + esc(pv ? (pay.void_reason || pay.notes || 'Voided') : (pay.notes || '-')) + '</td>' +
+              '<td class="text-right" style="text-decoration:none;">' + act + '</td></tr>';
           }).join('')
-        : '<tr><td colspan="4" class="text-center muted">No payments recorded yet.</td></tr>';
+        : '<tr><td colspan="5" class="text-center muted">No payments recorded yet.</td></tr>';
       openModal(
-        '<div class="modal-head"><h3>Stock-In Bill ' + esc(p.bill_no) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
+        '<div class="modal-head"><h3>Stock-In Bill ' + esc(p.bill_no) + (isVoided ? ' <span class="badge badge-gray">Voided</span>' : '') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
         '<div class="modal-body">' +
+          (isVoided ? '<div class="card" style="padding:8px 12px;margin-bottom:10px;border-color:var(--danger);background:var(--surface-alt);font-size:12px;"><strong>Voided:</strong> ' + esc(p.void_reason || 'Cancelled') + ' (' + esc(p.voided_by || '-') + ' on ' + esc(p.voided_at || '-') + ')</div>' : '') +
           '<div class="card" style="padding:10px 12px;margin-bottom:12px;background:var(--surface-alt);">' +
             '<div><strong>Supplier / Receiver:</strong> ' + esc(p.supplier_name) + (p.supplier_phone ? ' | ' + esc(p.supplier_phone) : '') + '</div>' +
             (p.supplier_gstin || p.supplier_address ? '<div class="small muted">' + esc([p.supplier_gstin, p.supplier_address].filter(Boolean).join(' | ')) + '</div>' : '') +
@@ -3405,11 +3394,62 @@
           '<div class="small" style="font-weight:600;margin-bottom:4px;">Items Stocked In</div>' +
           '<div class="table-wrap" style="margin-bottom:12px;"><table class="data-table"><thead><tr><th>Product</th><th class="text-right">Qty</th><th class="text-right">Unit Cost</th><th class="text-right">Line Total</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>' +
           '<div class="small" style="font-weight:600;margin-bottom:4px;">Payment History</div>' +
-          '<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Method</th><th class="text-right">Amount</th><th>Notes</th></tr></thead><tbody>' + payRows + '</tbody></table></div>' +
+          '<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Method</th><th class="text-right">Amount</th><th>Notes</th><th class="text-right">Action</th></tr></thead><tbody>' + payRows + '</tbody></table></div>' +
         '</div>' +
-        '<div class="modal-foot"><button type="button" class="btn" data-close-modal>Close</button></div>',
-        true
+        '<div class="modal-foot" style="justify-content:space-between;">' +
+          ((!isVoided && isAdmin()) ? '<button type="button" class="btn" style="color:var(--danger);" id="btn-po-void-bill">Void Bill</button>' : '<span></span>') +
+          '<button type="button" class="btn" data-close-modal>Close</button>' +
+        '</div>',
+        'lg'
       );
+      if ($('btn-po-void-bill')) {
+        $('btn-po-void-bill').addEventListener('click', function () {
+          promptReasonModal(
+            'Void Stock-In Bill ' + p.bill_no,
+            'This will reverse the stocked-in quantities from inventory and void all payments on this bill.',
+            'Void Bill',
+            function (reason, enable) {
+              api.voidStockPurchase({ purchase_id: p.id, reason: reason }).then(function () {
+                closeModal();
+                loadCoreData();
+                if (state.view === 'supplier-detail' && state.selectedSupplierId) {
+                  loadSupplierDetailView(state.selectedSupplierId);
+                } else {
+                  loadStockPurchasesView();
+                }
+                toast('Stock-in bill ' + p.bill_no + ' voided', 'ok');
+              }).catch(function (err) {
+                enable();
+                toast(err.message, 'err');
+              });
+            }
+          );
+        });
+      }
+      document.querySelectorAll('[data-void-popay]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var payId = Number(b.getAttribute('data-void-popay'));
+          promptReasonModal(
+            'Void Supplier Payment',
+            'This will reverse this payment entry and restore the bill balance due.',
+            'Void Payment',
+            function (reason, enable) {
+              api.voidStockPurchasePayment({ payment_id: payId, reason: reason }).then(function () {
+                if (state.view === 'supplier-detail' && state.selectedSupplierId) {
+                  loadSupplierDetailView(state.selectedSupplierId);
+                } else {
+                  loadStockPurchasesView();
+                }
+                toast('Supplier payment voided', 'ok');
+                openStockPurchaseDetailModal(p.id);
+              }).catch(function (err) {
+                enable();
+                toast(err.message, 'err');
+              });
+            }
+          );
+        });
+      });
     }).catch(function (err) { toast(err.message, 'err'); });
   }
 
@@ -3741,41 +3781,6 @@
     }
   }
 
-  function openStockAdjustModal(p) {
-    openModal(
-      '<div class="modal-head"><h3>Adjust Stock - ' + esc(p.name) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
-      '<div class="modal-body">' +
-        '<p class="small muted">Current Stock: <strong>' + printer.fmtQty(p.stock_qty) + ' ' + esc(p.unit) + '</strong>. Use positive to add (restock) or negative to remove (damage/audit).</p>' +
-        '<div class="form-grid">' +
-          '<div class="field"><label>Quantity Delta (+/-)</label><input id="adj-delta" class="input tabular" type="number" step="0.1" value="10" /></div>' +
-          '<div class="field"><label>Reference # (PO / Note)</label><input id="adj-ref" class="input" placeholder="PO-2026-01" /></div>' +
-          '<div class="field span-2"><label>Reason</label><input id="adj-reason" class="input" value="Stock Inward" /></div>' +
-        '</div>' +
-      '</div>' +
-      '<div class="modal-foot">' +
-        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
-        '<button type="button" class="btn btn-primary" id="adj-save">Apply Adjustment</button>' +
-      '</div>'
-    );
-    $('adj-save').addEventListener('click', function () {
-      var btn = $('adj-save');
-      btn.disabled = true;
-      api.adjustStock({
-        product_id: p.id,
-        delta_qty: Number($('adj-delta').value || 0),
-        reason: $('adj-reason').value,
-        ref_no: $('adj-ref').value
-      }).then(function () {
-        closeModal();
-        loadCoreData().then(loadInventory);
-        toast('Stock updated', 'ok');
-      }).catch(function (err) {
-        btn.disabled = false;
-        toast(err.message, 'err');
-      });
-    });
-  }
-
   function openCsvImportModal() {
     openModal(
       '<div class="modal-head"><h3>Import Products from CSV</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
@@ -4055,17 +4060,41 @@
           ptb.innerHTML = '<tr><td colspan="6" class="text-center muted" style="padding:20px;">No payment records yet.</td></tr>';
         } else {
           ptb.innerHTML = pays.map(function (p) {
+            var pv = Boolean(p.voided_at);
+            var canVoid = !pv && isAdmin() && (p.kind || 'payment') === 'payment';
             return (
-              '<tr>' +
+              '<tr style="' + (pv ? 'opacity:0.6;text-decoration:line-through;' : '') + '">' +
                 '<td class="small mono">' + esc(p.paid_at) + '</td>' +
-                '<td class="mono"><strong>' + esc(p.invoice_no) + '</strong></td>' +
+                '<td class="mono"><strong>' + esc(p.invoice_no) + '</strong>' + (pv ? ' <span class="badge badge-gray" style="text-decoration:none;">Voided</span>' : '') + '</td>' +
                 '<td><span class="badge badge-blue">' + esc((p.payment_method || '').toUpperCase()) + '</span></td>' +
                 '<td class="text-right tabular"><strong>' + money(p.amount_paise) + '</strong></td>' +
-                '<td class="small">' + esc(p.notes || '-') + '</td>' +
-                '<td class="small">' + esc(p.created_by || '-') + '</td>' +
+                '<td class="small">' + esc(pv ? (p.void_reason || p.notes || 'Voided') : (p.notes || '-')) + '</td>' +
+                '<td class="small" style="text-decoration:none;white-space:nowrap;">' + esc(p.created_by || '-') +
+                  (canVoid ? ' <button type="button" class="btn btn-sm" style="color:var(--danger);margin-left:6px;" data-void-salepay="' + p.id + '">Void</button>' : '') +
+                '</td>' +
               '</tr>'
             );
           }).join('');
+          ptb.querySelectorAll('[data-void-salepay]').forEach(function (b) {
+            b.addEventListener('click', function () {
+              var payId = Number(b.getAttribute('data-void-salepay'));
+              promptReasonModal(
+                'Void Customer Payment',
+                'This will reverse this payment entry and restore the invoice balance due.',
+                'Void Payment',
+                function (reason, enable) {
+                  api.voidSalePayment({ payment_id: payId, reason: reason }).then(function () {
+                    closeModal();
+                    toast('Customer payment voided', 'ok');
+                    loadCustomerDetailView(state.selectedCustomerId);
+                  }).catch(function (err) {
+                    enable();
+                    toast(err.message, 'err');
+                  });
+                }
+              );
+            });
+          });
         }
       }
     }).catch(function (err) {
@@ -4619,17 +4648,48 @@
     api.listExpensePayments(exp.id).then(function (pays) {
       var rowsHtml = (pays && pays.length)
         ? pays.map(function (p) {
-            return '<tr><td class="small mono">' + esc(p.paid_at) + '</td><td><span class="badge badge-blue">' + esc((p.payment_method || '').toUpperCase()) + '</span></td><td class="text-right tabular"><strong>' + money(p.amount_paise) + '</strong></td><td class="small">' + esc(p.notes || '-') + '</td><td class="small">' + esc(p.created_by || '-') + '</td></tr>';
+            var pv = Boolean(p.voided_at);
+            var act = (!pv && isAdmin())
+              ? '<button type="button" class="btn btn-sm" style="color:var(--danger);" data-void-exppay="' + p.id + '">Void</button>'
+              : (pv ? '<span class="badge badge-gray">Voided</span>' : '-');
+            return '<tr style="' + (pv ? 'opacity:0.6;text-decoration:line-through;' : '') + '">' +
+              '<td class="small mono">' + esc(p.paid_at) + '</td>' +
+              '<td><span class="badge badge-blue">' + esc((p.payment_method || '').toUpperCase()) + '</span></td>' +
+              '<td class="text-right tabular"><strong>' + money(p.amount_paise) + '</strong></td>' +
+              '<td class="small">' + esc(pv ? (p.void_reason || p.notes || 'Voided') : (p.notes || '-')) + '</td>' +
+              '<td class="small">' + esc(p.created_by || '-') + '</td>' +
+              '<td class="text-right" style="text-decoration:none;">' + act + '</td></tr>';
           }).join('')
-        : '<tr><td colspan="5" class="text-center muted" style="padding:16px;">No installment payments recorded yet.</td></tr>';
+        : '<tr><td colspan="6" class="text-center muted" style="padding:16px;">No installment payments recorded yet.</td></tr>';
       openModal(
         '<div class="modal-head"><h3>Payment History</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
         '<div class="modal-body">' +
           '<p class="small" style="margin-top:0;"><strong>' + esc(exp.description) + '</strong> | Total: ' + money(exp.amount_paise) + ' | Paid: ' + money(exp.paid_amount_paise) + ' | Balance Due: <strong style="color:' + ((exp.balance_due_paise || 0) > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(exp.balance_due_paise) + '</strong></p>' +
-          '<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Method</th><th class="text-right">Amount</th><th>Notes</th><th>By</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
+          '<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Method</th><th class="text-right">Amount</th><th>Notes</th><th>By</th><th class="text-right">Action</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
         '</div>' +
-        '<div class="modal-foot"><button type="button" class="btn btn-primary" data-close-modal>Close</button></div>'
+        '<div class="modal-foot"><button type="button" class="btn btn-primary" data-close-modal>Close</button></div>',
+        'lg'
       );
+      document.querySelectorAll('[data-void-exppay]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var payId = Number(b.getAttribute('data-void-exppay'));
+          promptReasonModal(
+            'Void Expense Payment',
+            'This will reverse this expense payment entry and restore the balance due.',
+            'Void Payment',
+            function (reason, enable) {
+              api.voidExpensePayment({ payment_id: payId, reason: reason }).then(function (updated) {
+                loadExpensesView();
+                toast('Expense payment voided', 'ok');
+                openExpenseHistoryModal(updated);
+              }).catch(function (err) {
+                enable();
+                toast(err.message, 'err');
+              });
+            }
+          );
+        });
+      });
     }).catch(function (err) { toast(err.message, 'err'); });
   }
 

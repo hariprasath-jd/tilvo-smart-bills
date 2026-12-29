@@ -2845,3 +2845,143 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
+    use pos_core::models::{
+        OpenShiftRequest, RecordSalePaymentRequest, UpsertExpenseRequest, VoidPaymentRequest,
+        VoidSaleRequest,
+    };
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+    let cust = svc
+        .upsert_customer(
+            &admin.token,
+            UpsertCustomerRequest {
+                id: None,
+                name: "Void Test Customer".into(),
+                phone: "9911223344".into(),
+                email: String::new(),
+                gstin: String::new(),
+                state_code: "29".into(),
+                address: String::new(),
+            },
+        )
+        .unwrap();
+    let prod = svc
+        .list_products(&admin.token, None, None, false, true)
+        .unwrap()[0]
+        .clone();
+
+    // Open a shift with Rs 1,000 float
+    let shift = svc
+        .open_shift(
+            &admin.token,
+            OpenShiftRequest {
+                opening_float_paise: 100_000,
+                notes: "Test shift".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(shift.expected_cash_paise, 100_000);
+
+    // Create a credit sale (Rs 0 paid initially)
+    let sale = svc
+        .checkout(
+            &admin.token,
+            CheckoutRequest {
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 2.0,
+                    unit_price_paise: Some(50_000),
+                    line_discount_paise: 0,
+                }],
+                customer_id: Some(cust.id),
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                tax_inclusive: Some(true),
+                payment_method: "credit".into(),
+                cash_paise: 0,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 0,
+                notes: String::new(),
+                held_bill_id: None,
+                invoice_date: None,
+                client_request_id: None,
+            },
+        )
+        .unwrap();
+
+    // Collect Rs 300 cash installment, then void it
+    let after_pay = svc
+        .record_sale_payment(
+            &admin.token,
+            RecordSalePaymentRequest {
+                sale_id: sale.id,
+                amount_paise: 30_000,
+                payment_method: "cash".into(),
+                paid_at: String::new(),
+                notes: "Typo installment".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(after_pay.paid_amount_paise, 30_000);
+    let sp_id = svc.list_sale_payments(&admin.token, sale.id).unwrap()[0].id;
+    let after_void = svc
+        .void_sale_payment(
+            &admin.token,
+            VoidPaymentRequest {
+                payment_id: sp_id,
+                reason: "Entered wrong customer".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(after_void.paid_amount_paise, 0);
+
+    // Verify list_sale_payments exposes voided metadata
+    let sp_rows = svc.list_sale_payments(&admin.token, sale.id).unwrap();
+    assert!(!sp_rows[0].voided_at.is_empty());
+
+    // 1. Report must NOT count the voided Rs 300 cash payment
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let rep = svc.get_sales_report(&admin.token, Some(&today), Some(&today)).unwrap();
+    assert_eq!(rep.cash_paise, 0);
+
+    // 2. Shift cash drawer must NOT count voided payment, and MUST deduct cash expense paid during shift
+    svc.upsert_expense(
+        &admin.token,
+        UpsertExpenseRequest {
+            id: None,
+            expense_date: String::new(),
+            category: "Misc".into(),
+            description: "Tea & snacks".into(),
+            amount_paise: 15_000,
+            initial_paid_paise: Some(15_000),
+            due_date: String::new(),
+            payment_method: "cash".into(),
+            vendor: String::new(),
+            notes: String::new(),
+        },
+    )
+    .unwrap();
+    let active_shift = svc.get_active_shift(&admin.token).unwrap().unwrap();
+    assert_eq!(active_shift.cash_sales_paise, 0);
+    assert_eq!(active_shift.cash_out_paise, 15_000);
+    assert_eq!(active_shift.expected_cash_paise, 85_000);
+
+    // 3. Voiding the sale must NOT double-reverse the already-voided Rs 300 payment
+    svc.void_sale(
+        &admin.token,
+        VoidSaleRequest {
+            id: sale.id,
+            reason: "Cancel credit bill".into(),
+            password: Some("admin123".into()),
+        },
+    )
+    .unwrap();
+    let rep_after_sale_void = svc.get_sales_report(&admin.token, Some(&today), Some(&today)).unwrap();
+    assert_eq!(rep_after_sale_void.cash_paise, 0);
+}
+
+

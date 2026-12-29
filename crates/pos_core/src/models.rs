@@ -993,6 +993,12 @@ pub struct ExpensePayment {
     pub notes: String,
     pub created_by: String,
     pub created_at: String,
+    #[serde(default)]
+    pub voided_at: String,
+    #[serde(default)]
+    pub void_reason: String,
+    #[serde(default)]
+    pub voided_by: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1020,6 +1026,12 @@ pub struct SalePayment {
     pub notes: String,
     pub created_by: String,
     pub created_at: String,
+    #[serde(default)]
+    pub voided_at: String,
+    #[serde(default)]
+    pub void_reason: String,
+    #[serde(default)]
+    pub voided_by: String,
 }
 
 fn default_sale_payment_kind() -> String {
