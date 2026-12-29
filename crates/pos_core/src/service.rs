@@ -7891,6 +7891,653 @@ impl PosService {
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
+
+    // -------------------------------------------------------------------------
+    // Schema v5: Suppliers & Bulk Stock-In Purchase Bills (Admin Only)
+    // -------------------------------------------------------------------------
+
+    pub fn list_suppliers(
+        &self,
+        token: &str,
+        search: Option<&str>,
+    ) -> PosResult<Vec<SupplierRecord>> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let q = search.unwrap_or("").trim().to_ascii_lowercase();
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.name, s.phone, s.gstin, s.address, s.notes, s.created_at,
+                    COALESCE(SUM(p.total_paise), 0),
+                    COALESCE(SUM(p.balance_due_paise), 0),
+                    COUNT(p.id)
+             FROM suppliers s
+             LEFT JOIN stock_purchases p ON p.supplier_id = s.id
+             GROUP BY s.id
+             ORDER BY LOWER(s.name) ASC, s.id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(SupplierRecord {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                phone: r.get(2)?,
+                gstin: r.get(3)?,
+                address: r.get(4)?,
+                notes: r.get(5)?,
+                created_at: r.get(6)?,
+                total_billed_paise: r.get(7)?,
+                total_due_paise: r.get(8)?,
+                bill_count: r.get(9)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let rec = row?;
+            if !q.is_empty() {
+                let hay = format!("{} {} {}", rec.name, rec.phone, rec.gstin).to_ascii_lowercase();
+                if !hay.contains(&q) {
+                    continue;
+                }
+            }
+            out.push(rec);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_supplier(
+        &self,
+        token: &str,
+        req: UpsertSupplierRequest,
+    ) -> PosResult<SupplierRecord> {
+        let mut conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            return Err(PosError::Validation("Supplier / receiver name is required".into()));
+        }
+        let gstin = req.gstin.trim().to_ascii_uppercase();
+        let now = Self::now_str();
+        let tx = conn.unchecked_transaction()?;
+        let id = if let Some(sid) = req.id {
+            let updated = tx.execute(
+                "UPDATE suppliers SET name = ?1, phone = ?2, gstin = ?3, address = ?4, notes = ?5 WHERE id = ?6",
+                params![name, req.phone.trim(), gstin, req.address.trim(), req.notes.trim(), sid],
+            )?;
+            if updated == 0 {
+                return Err(PosError::NotFound("Supplier not found".into()));
+            }
+            sid
+        } else {
+            tx.execute(
+                "INSERT INTO suppliers (name, phone, gstin, address, notes, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![name, req.phone.trim(), gstin, req.address.trim(), req.notes.trim(), now],
+            )?;
+            tx.last_insert_rowid()
+        };
+        Self::log_activity(
+            &tx,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            if req.id.is_some() { "SUPPLIER_UPDATE" } else { "SUPPLIER_CREATE" },
+            "supplier",
+            &id.to_string(),
+            &format!("Saved supplier {}", name),
+        );
+        tx.commit()?;
+        self.persist_or_reload(&mut conn)?;
+        let rec = conn.query_row(
+            "SELECT s.id, s.name, s.phone, s.gstin, s.address, s.notes, s.created_at,
+                    COALESCE(SUM(p.total_paise), 0),
+                    COALESCE(SUM(p.balance_due_paise), 0),
+                    COUNT(p.id)
+             FROM suppliers s
+             LEFT JOIN stock_purchases p ON p.supplier_id = s.id
+             WHERE s.id = ?1
+             GROUP BY s.id",
+            params![id],
+            |r| {
+                Ok(SupplierRecord {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    phone: r.get(2)?,
+                    gstin: r.get(3)?,
+                    address: r.get(4)?,
+                    notes: r.get(5)?,
+                    created_at: r.get(6)?,
+                    total_billed_paise: r.get(7)?,
+                    total_due_paise: r.get(8)?,
+                    bill_count: r.get(9)?,
+                })
+            },
+        )?;
+        Ok(rec)
+    }
+
+    pub fn delete_supplier(&self, token: &str, id: i64) -> PosResult<()> {
+        let mut conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        let tx = conn.unchecked_transaction()?;
+        let name: String = tx
+            .query_row("SELECT name FROM suppliers WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Supplier not found".into()))?;
+        tx.execute("DELETE FROM suppliers WHERE id = ?1", params![id])?;
+        Self::log_activity(
+            &tx,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            "SUPPLIER_DELETE",
+            "supplier",
+            &id.to_string(),
+            &format!("Deleted supplier {}", name),
+        );
+        tx.commit()?;
+        self.persist_or_reload(&mut conn)?;
+        Ok(())
+    }
+
+    fn fetch_stock_purchase_by_id(conn: &Connection, id: i64) -> PosResult<StockPurchaseRecord> {
+        let mut rec = conn
+            .query_row(
+                "SELECT id, bill_no, purchase_date, due_date, supplier_id, supplier_name,
+                        supplier_phone, supplier_gstin, supplier_address, total_paise,
+                        paid_amount_paise, balance_due_paise, status, payment_method,
+                        notes, created_by, created_at
+                 FROM stock_purchases WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(StockPurchaseRecord {
+                        id: r.get(0)?,
+                        bill_no: r.get(1)?,
+                        purchase_date: r.get(2)?,
+                        due_date: r.get(3)?,
+                        supplier_id: r.get(4)?,
+                        supplier_name: r.get(5)?,
+                        supplier_phone: r.get(6)?,
+                        supplier_gstin: r.get(7)?,
+                        supplier_address: r.get(8)?,
+                        total_paise: r.get(9)?,
+                        paid_amount_paise: r.get(10)?,
+                        balance_due_paise: r.get(11)?,
+                        status: r.get(12)?,
+                        payment_method: r.get(13)?,
+                        item_count: 0,
+                        notes: r.get(14)?,
+                        created_by: r.get(15)?,
+                        created_at: r.get(16)?,
+                        items: Vec::new(),
+                        payments: Vec::new(),
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Stock-in purchase bill not found".into()))?;
+
+        let mut istmt = conn.prepare(
+            "SELECT id, purchase_id, product_id, sku, name, unit, qty, unit_cost_paise, line_total_paise, updated_cost
+             FROM stock_purchase_items WHERE purchase_id = ?1 ORDER BY id ASC",
+        )?;
+        rec.items = istmt
+            .query_map(params![id], |r| {
+                Ok(StockPurchaseItemRecord {
+                    id: r.get(0)?,
+                    purchase_id: r.get(1)?,
+                    product_id: r.get(2)?,
+                    sku: r.get(3)?,
+                    name: r.get(4)?,
+                    unit: r.get(5)?,
+                    qty: r.get(6)?,
+                    unit_cost_paise: r.get(7)?,
+                    line_total_paise: r.get(8)?,
+                    updated_cost: r.get::<_, i64>(9)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rec.item_count = rec.items.len() as i64;
+
+        let mut pstmt = conn.prepare(
+            "SELECT id, purchase_id, amount_paise, payment_method, paid_at, notes, created_by
+             FROM stock_purchase_payments WHERE purchase_id = ?1 ORDER BY paid_at DESC, id DESC",
+        )?;
+        rec.payments = pstmt
+            .query_map(params![id], |r| {
+                Ok(StockPurchasePaymentRecord {
+                    id: r.get(0)?,
+                    purchase_id: r.get(1)?,
+                    amount_paise: r.get(2)?,
+                    payment_method: r.get(3)?,
+                    paid_at: r.get(4)?,
+                    notes: r.get(5)?,
+                    created_by: r.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(rec)
+    }
+
+    pub fn list_stock_purchases(
+        &self,
+        token: &str,
+        search: Option<&str>,
+        from: Option<&str>,
+        to: Option<&str>,
+        limit: i64,
+    ) -> PosResult<Vec<StockPurchaseRecord>> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let mut sql = String::from(
+            "SELECT p.id, p.bill_no, p.purchase_date, p.due_date, p.supplier_id, p.supplier_name,
+                    p.supplier_phone, p.supplier_gstin, p.supplier_address, p.total_paise,
+                    p.paid_amount_paise, p.balance_due_paise, p.status, p.payment_method,
+                    p.notes, p.created_by, p.created_at,
+                    (SELECT COUNT(*) FROM stock_purchase_items i WHERE i.purchase_id = p.id)
+             FROM stock_purchases p WHERE 1=1",
+        );
+        let mut args: Vec<String> = Vec::new();
+        if let Some(f) = from.map(str::trim).filter(|s| !s.is_empty()) {
+            sql.push_str(" AND p.purchase_date >= ?");
+            args.push(f.to_string());
+        }
+        if let Some(t) = to.map(str::trim).filter(|s| !s.is_empty()) {
+            sql.push_str(" AND p.purchase_date <= ?");
+            args.push(t.to_string());
+        }
+        if let Some(q) = search.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()) {
+            let pat = format!("%{}%", q);
+            sql.push_str(" AND (LOWER(p.bill_no) LIKE ? OR LOWER(p.supplier_name) LIKE ? OR LOWER(p.supplier_phone) LIKE ? OR LOWER(p.supplier_gstin) LIKE ?)");
+            args.push(pat.clone());
+            args.push(pat.clone());
+            args.push(pat.clone());
+            args.push(pat);
+        }
+        sql.push_str(&format!(
+            " ORDER BY p.purchase_date DESC, p.id DESC LIMIT {}",
+            limit.clamp(1, 500)
+        ));
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok(StockPurchaseRecord {
+                id: r.get(0)?,
+                bill_no: r.get(1)?,
+                purchase_date: r.get(2)?,
+                due_date: r.get(3)?,
+                supplier_id: r.get(4)?,
+                supplier_name: r.get(5)?,
+                supplier_phone: r.get(6)?,
+                supplier_gstin: r.get(7)?,
+                supplier_address: r.get(8)?,
+                total_paise: r.get(9)?,
+                paid_amount_paise: r.get(10)?,
+                balance_due_paise: r.get(11)?,
+                status: r.get(12)?,
+                payment_method: r.get(13)?,
+                notes: r.get(14)?,
+                created_by: r.get(15)?,
+                created_at: r.get(16)?,
+                item_count: r.get(17)?,
+                items: Vec::new(),
+                payments: Vec::new(),
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_stock_purchase(&self, token: &str, id: i64) -> PosResult<StockPurchaseRecord> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        Self::fetch_stock_purchase_by_id(&conn, id)
+    }
+
+    pub fn create_stock_purchase(
+        &self,
+        token: &str,
+        req: CreateStockPurchaseRequest,
+    ) -> PosResult<StockPurchaseRecord> {
+        let mut conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        if req.items.is_empty() {
+            return Err(PosError::Validation(
+                "Add at least one product line to create a stock-in bill".into(),
+            ));
+        }
+        let purchase_date = if req.purchase_date.trim().is_empty() {
+            Self::today_str()
+        } else {
+            Self::validate_iso_date(&req.purchase_date)?
+        };
+        let due_date = if req.due_date.trim().is_empty() {
+            String::new()
+        } else {
+            Self::validate_iso_date(&req.due_date)?
+        };
+        let method = if req.payment_method.trim().is_empty() {
+            "cash".to_string()
+        } else {
+            req.payment_method.trim().to_ascii_lowercase()
+        };
+        if !matches!(method.as_str(), "cash" | "upi" | "card" | "bank") {
+            return Err(PosError::Validation(
+                "Invalid payment method (use cash, upi, card, or bank)".into(),
+            ));
+        }
+
+        let mut sup_name = req.supplier_name.trim().to_string();
+        let mut sup_phone = req.supplier_phone.trim().to_string();
+        let mut sup_gstin = req.supplier_gstin.trim().to_ascii_uppercase();
+        let mut sup_addr = req.supplier_address.trim().to_string();
+        if let Some(sid) = req.supplier_id {
+            let row: Option<(String, String, String, String)> = conn
+                .query_row(
+                    "SELECT name, phone, gstin, address FROM suppliers WHERE id = ?1",
+                    params![sid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let Some((rn, rp, rg, ra)) = row else {
+                return Err(PosError::NotFound("Selected supplier not found".into()));
+            };
+            if sup_name.is_empty() {
+                sup_name = rn;
+            }
+            if sup_phone.is_empty() {
+                sup_phone = rp;
+            }
+            if sup_gstin.is_empty() {
+                sup_gstin = rg;
+            }
+            if sup_addr.is_empty() {
+                sup_addr = ra;
+            }
+        }
+        if sup_name.is_empty() {
+            return Err(PosError::Validation(
+                "Supplier / receiver name is required".into(),
+            ));
+        }
+
+        struct ValidLine {
+            product_id: i64,
+            sku: String,
+            name: String,
+            unit: String,
+            qty: f64,
+            unit_cost_paise: i64,
+            line_total_paise: i64,
+            update_product_cost: bool,
+        }
+
+        let mut lines: Vec<ValidLine> = Vec::with_capacity(req.items.len());
+        let mut total_paise: i64 = 0;
+        for it in &req.items {
+            if !it.qty.is_finite() || it.qty <= 0.0 || it.qty > 1_000_000.0 {
+                return Err(PosError::Validation(
+                    "Stock-in quantity must be a positive number".into(),
+                ));
+            }
+            if it.unit_cost_paise < 0 {
+                return Err(PosError::Validation(
+                    "Unit cost price cannot be negative".into(),
+                ));
+            }
+            let (sku, name, unit): (String, String, String) = conn
+                .query_row(
+                    "SELECT sku, name, unit FROM products WHERE id = ?1",
+                    params![it.product_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?
+                .ok_or_else(|| PosError::NotFound(format!("Product #{} not found", it.product_id)))?;
+            let qty_milli = (it.qty * 1000.0).round() as i128;
+            let line_total_128 = (qty_milli * it.unit_cost_paise as i128 + 500) / 1000;
+            let line_total = i64::try_from(line_total_128)
+                .map_err(|_| PosError::Validation("Line total exceeds supported range".into()))?;
+            total_paise = total_paise
+                .checked_add(line_total)
+                .ok_or_else(|| PosError::Validation("Bill total exceeds supported range".into()))?;
+            lines.push(ValidLine {
+                product_id: it.product_id,
+                sku,
+                name,
+                unit,
+                qty: (it.qty * 1000.0).round() / 1000.0,
+                unit_cost_paise: it.unit_cost_paise,
+                line_total_paise: line_total,
+                update_product_cost: it.update_product_cost,
+            });
+        }
+        if total_paise <= 0 {
+            return Err(PosError::Validation(
+                "Total stock-in bill amount must be greater than zero".into(),
+            ));
+        }
+
+        let initial_paid = req.initial_paid_paise.unwrap_or(total_paise);
+        if initial_paid < 0 || initial_paid > total_paise {
+            return Err(PosError::Validation(
+                "Paid Now amount must be between 0 and total bill amount".into(),
+            ));
+        }
+        let bal = total_paise - initial_paid;
+        let status = if bal == 0 {
+            "paid"
+        } else if initial_paid > 0 {
+            "partial"
+        } else {
+            "unpaid"
+        };
+
+        let now = Self::now_str();
+        let tx = conn.unchecked_transaction()?;
+
+        let supplier_id = if let Some(sid) = req.supplier_id {
+            Some(sid)
+        } else if req.save_supplier {
+            tx.execute(
+                "INSERT INTO suppliers (name, phone, gstin, address, notes, created_at)
+                 VALUES (?1, ?2, ?3, ?4, '', ?5)",
+                params![sup_name, sup_phone, sup_gstin, sup_addr, now],
+            )?;
+            Some(tx.last_insert_rowid())
+        } else {
+            None
+        };
+
+        let bill_no = if req.bill_no.trim().is_empty() {
+            format!("PO-{}", now.replace(['-', ':', ' '], "").chars().take(12).collect::<String>())
+        } else {
+            req.bill_no.trim().to_string()
+        };
+
+        tx.execute(
+            "INSERT INTO stock_purchases (
+                bill_no, purchase_date, due_date, supplier_id, supplier_name,
+                supplier_phone, supplier_gstin, supplier_address, total_paise,
+                paid_amount_paise, balance_due_paise, status, payment_method,
+                notes, created_by, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                bill_no,
+                purchase_date,
+                due_date,
+                supplier_id,
+                sup_name,
+                sup_phone,
+                sup_gstin,
+                sup_addr,
+                total_paise,
+                initial_paid,
+                bal,
+                status,
+                method,
+                req.notes.trim(),
+                admin.display_name,
+                now
+            ],
+        )?;
+        let purchase_id = tx.last_insert_rowid();
+
+        for ln in &lines {
+            tx.execute(
+                "INSERT INTO stock_purchase_items (
+                    purchase_id, product_id, sku, name, unit, qty, unit_cost_paise, line_total_paise, updated_cost
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    purchase_id,
+                    ln.product_id,
+                    ln.sku,
+                    ln.name,
+                    ln.unit,
+                    ln.qty,
+                    ln.unit_cost_paise,
+                    ln.line_total_paise,
+                    if ln.update_product_cost { 1 } else { 0 }
+                ],
+            )?;
+            if ln.update_product_cost {
+                tx.execute(
+                    "UPDATE products SET stock_qty = ROUND(stock_qty + ?1, 3), cost_paise = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![ln.qty, ln.unit_cost_paise, now, ln.product_id],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE products SET stock_qty = ROUND(stock_qty + ?1, 3), updated_at = ?2 WHERE id = ?3",
+                    params![ln.qty, now, ln.product_id],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+                 VALUES (?1, ?2, 'Stock-In Purchase', ?3, ?4, ?5)",
+                params![ln.product_id, ln.qty, bill_no, admin.display_name, now],
+            )?;
+        }
+
+        if initial_paid > 0 {
+            tx.execute(
+                "INSERT INTO stock_purchase_payments (purchase_id, amount_paise, payment_method, paid_at, notes, created_by)
+                 VALUES (?1, ?2, ?3, ?4, 'Initial payment', ?5)",
+                params![purchase_id, initial_paid, method, purchase_date, admin.display_name],
+            )?;
+        }
+
+        Self::log_activity(
+            &tx,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            "STOCK_IN_PURCHASE",
+            "stock_purchase",
+            &bill_no,
+            &format!(
+                "Stock-in bill {} from {} ({} item(s), total Rs.{:.2}, paid Rs.{:.2})",
+                bill_no,
+                sup_name,
+                lines.len(),
+                total_paise as f64 / 100.0,
+                initial_paid as f64 / 100.0
+            ),
+        );
+        tx.commit()?;
+        self.persist_or_reload(&mut conn)?;
+        Self::fetch_stock_purchase_by_id(&conn, purchase_id)
+    }
+
+    pub fn record_stock_purchase_payment(
+        &self,
+        token: &str,
+        req: RecordStockPurchasePaymentRequest,
+    ) -> PosResult<StockPurchaseRecord> {
+        let mut conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        if req.amount_paise <= 0 {
+            return Err(PosError::Validation(
+                "Payment amount must be greater than zero".into(),
+            ));
+        }
+        let method = if req.payment_method.trim().is_empty() {
+            "cash".to_string()
+        } else {
+            req.payment_method.trim().to_ascii_lowercase()
+        };
+        if !matches!(method.as_str(), "cash" | "upi" | "card" | "bank") {
+            return Err(PosError::Validation(
+                "Invalid payment method (use cash, upi, card, or bank)".into(),
+            ));
+        }
+        let paid_at = if req.paid_at.trim().is_empty() {
+            Self::today_str()
+        } else {
+            Self::validate_iso_date(&req.paid_at)?
+        };
+        let tx = conn.unchecked_transaction()?;
+        let (bill_no, total, cur_paid): (String, i64, i64) = tx
+            .query_row(
+                "SELECT bill_no, total_paise, paid_amount_paise FROM stock_purchases WHERE id = ?1",
+                params![req.purchase_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Stock-in purchase bill not found".into()))?;
+        let new_paid = cur_paid
+            .checked_add(req.amount_paise)
+            .ok_or_else(|| PosError::Validation("Payment overflow".into()))?;
+        if new_paid > total {
+            return Err(PosError::Validation(format!(
+                "Payment exceeds remaining due of Rs.{:.2}",
+                (total - cur_paid).max(0) as f64 / 100.0
+            )));
+        }
+        let new_bal = total - new_paid;
+        let status = if new_bal == 0 { "paid" } else { "partial" };
+        tx.execute(
+            "INSERT INTO stock_purchase_payments (purchase_id, amount_paise, payment_method, paid_at, notes, created_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![req.purchase_id, req.amount_paise, method, paid_at, req.notes.trim(), admin.display_name],
+        )?;
+        tx.execute(
+            "UPDATE stock_purchases SET paid_amount_paise = ?1, balance_due_paise = ?2, status = ?3 WHERE id = ?4",
+            params![new_paid, new_bal, status, req.purchase_id],
+        )?;
+        Self::log_activity(
+            &tx,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            "STOCK_IN_PAYMENT",
+            "stock_purchase",
+            &bill_no,
+            &format!("Paid Rs.{:.2} via {} on {}", req.amount_paise as f64 / 100.0, method, bill_no),
+        );
+        tx.commit()?;
+        self.persist_or_reload(&mut conn)?;
+        Self::fetch_stock_purchase_by_id(&conn, req.purchase_id)
+    }
+
+    pub fn list_stock_purchase_payments(
+        &self,
+        token: &str,
+        purchase_id: i64,
+    ) -> PosResult<Vec<StockPurchasePaymentRecord>> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, purchase_id, amount_paise, payment_method, paid_at, notes, created_by
+             FROM stock_purchase_payments WHERE purchase_id = ?1 ORDER BY paid_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![purchase_id], |r| {
+            Ok(StockPurchasePaymentRecord {
+                id: r.get(0)?,
+                purchase_id: r.get(1)?,
+                amount_paise: r.get(2)?,
+                payment_method: r.get(3)?,
+                paid_at: r.get(4)?,
+                notes: r.get(5)?,
+                created_by: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
 }
 
 #[cfg(test)]

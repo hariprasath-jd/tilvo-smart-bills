@@ -5,14 +5,15 @@ mod updater;
 
 use pos_core::{
     CheckoutRequest, CloseDayRequest, CloseShiftRequest, CreateErrorReportRequest,
-    CreateRefundRequestPayload, CreateUserRequest, ErrorReportEntry, HoldBillRequest,
-    InitialSetupRequest, OpenShiftRequest, PartialReturnRequest, PosError, PosService,
-    QuoteRequest, RecordExpensePaymentRequest, RecordSalePaymentRequest, RepurchaseSaleRequest,
-    RestoreBackupRequest, ReviewRefundRequestPayload, SaveBackupConfigRequest,
-    SaveUpdateConfigRequest, SetFontSizeRequest, ShiftCashMovementRequest, StockAdjustmentRequest,
-    StoreSettings, SubmitFeedbackRequest, UpdateFeedbackStatusRequest, UpdateSaleRequest,
-    UpdateUserRequest, UpsertCategoryRequest, UpsertCustomerRequest, UpsertExpenseRequest,
-    UpsertProductRequest, VoidSaleRequest,
+    CreateRefundRequestPayload, CreateStockPurchaseRequest, CreateUserRequest, ErrorReportEntry,
+    HoldBillRequest, InitialSetupRequest, OpenShiftRequest, PartialReturnRequest, PosError,
+    PosService, QuoteRequest, RecordExpensePaymentRequest, RecordSalePaymentRequest,
+    RecordStockPurchasePaymentRequest, RepurchaseSaleRequest, RestoreBackupRequest,
+    ReviewRefundRequestPayload, SaveBackupConfigRequest, SaveUpdateConfigRequest,
+    SetFontSizeRequest, ShiftCashMovementRequest, StockAdjustmentRequest, StoreSettings,
+    SubmitFeedbackRequest, UpdateFeedbackStatusRequest, UpdateSaleRequest, UpdateUserRequest,
+    UpsertCategoryRequest, UpsertCustomerRequest, UpsertExpenseRequest, UpsertProductRequest,
+    UpsertSupplierRequest, VoidSaleRequest,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -958,6 +959,49 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 query.get("limit").and_then(|s| s.parse().ok()).unwrap_or(90),
             )
             .and_then(|r| Ok(serde_json::to_value(r)?)),
+
+        // Suppliers & Bulk Stock-In Purchase Bills (Admin Only)
+        (Method::Get, "/api/suppliers") => svc
+            .list_suppliers(&token, query.get("search").map(|s| s.as_str()))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/suppliers/upsert") => read_json::<UpsertSupplierRequest>(&mut req)
+            .and_then(|b| svc.upsert_supplier(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/suppliers/delete") => read_json::<IdReq>(&mut req)
+            .and_then(|b| svc.delete_supplier(&token, b.id))
+            .map(|_| json!({"ok": true})),
+        (Method::Get, "/api/stock-purchases") => svc
+            .list_stock_purchases(
+                &token,
+                query.get("search").map(|s| s.as_str()),
+                query.get("from").map(|s| s.as_str()),
+                query.get("to").map(|s| s.as_str()),
+                query.get("limit").and_then(|s| s.parse().ok()).unwrap_or(200),
+            )
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/stock-purchases/detail") => {
+            let id = query.get("id").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            svc.get_stock_purchase(&token, id)
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Post, "/api/stock-purchases/create") => {
+            read_json::<CreateStockPurchaseRequest>(&mut req)
+                .and_then(|b| svc.create_stock_purchase(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Post, "/api/stock-purchases/payment") => {
+            read_json::<RecordStockPurchasePaymentRequest>(&mut req)
+                .and_then(|b| svc.record_stock_purchase_payment(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Get, "/api/stock-purchases/payments") => {
+            let pid = query
+                .get("purchase_id")
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0);
+            svc.list_stock_purchase_payments(&token, pid)
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
 
         // Shop Expenses (Admin Only)
         (Method::Get, "/api/expenses") => svc

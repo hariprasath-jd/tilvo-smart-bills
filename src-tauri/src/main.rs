@@ -484,6 +484,86 @@ fn api_list_day_closes(
 }
 
 #[tauri::command]
+fn api_list_suppliers(
+    state: State<'_, AppState>,
+    token: String,
+    search: Option<String>,
+) -> Result<Vec<SupplierRecord>, String> {
+    state.svc.list_suppliers(&token, search.as_deref()).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_upsert_supplier(
+    state: State<'_, AppState>,
+    token: String,
+    payload: UpsertSupplierRequest,
+) -> Result<SupplierRecord, String> {
+    state.svc.upsert_supplier(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_delete_supplier(state: State<'_, AppState>, token: String, id: i64) -> Result<(), String> {
+    state.svc.delete_supplier(&token, id).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_list_stock_purchases(
+    state: State<'_, AppState>,
+    token: String,
+    search: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<StockPurchaseRecord>, String> {
+    state
+        .svc
+        .list_stock_purchases(
+            &token,
+            search.as_deref(),
+            from.as_deref(),
+            to.as_deref(),
+            limit.unwrap_or(200),
+        )
+        .map_err(map_err)
+}
+
+#[tauri::command]
+fn api_get_stock_purchase(
+    state: State<'_, AppState>,
+    token: String,
+    id: i64,
+) -> Result<StockPurchaseRecord, String> {
+    state.svc.get_stock_purchase(&token, id).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_create_stock_purchase(
+    state: State<'_, AppState>,
+    token: String,
+    payload: CreateStockPurchaseRequest,
+) -> Result<StockPurchaseRecord, String> {
+    state.svc.create_stock_purchase(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_record_stock_purchase_payment(
+    state: State<'_, AppState>,
+    token: String,
+    payload: RecordStockPurchasePaymentRequest,
+) -> Result<StockPurchaseRecord, String> {
+    state.svc.record_stock_purchase_payment(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_list_stock_purchase_payments(
+    state: State<'_, AppState>,
+    token: String,
+    purchase_id: i64,
+) -> Result<Vec<StockPurchasePaymentRecord>, String> {
+    state.svc.list_stock_purchase_payments(&token, purchase_id).map_err(map_err)
+}
+
+#[tauri::command]
 fn api_backup_db(state: State<'_, AppState>, token: String, dest_dir: String) -> Result<String, String> {
     state.svc.backup_database(&token, &dest_dir).map_err(map_err)
 }
@@ -566,6 +646,14 @@ fn main() {
             api_preview_day_end,
             api_close_day,
             api_list_day_closes,
+            api_list_suppliers,
+            api_upsert_supplier,
+            api_delete_supplier,
+            api_list_stock_purchases,
+            api_get_stock_purchase,
+            api_create_stock_purchase,
+            api_record_stock_purchase_payment,
+            api_list_stock_purchase_payments,
             api_backup_db
         ])
         .run(tauri::generate_context!())

@@ -365,6 +365,7 @@
         <div class="sub-tabs">
           <button type="button" class="sub-tab active" data-inv-tab="all">All Products</button>
           <button type="button" class="sub-tab" data-inv-tab="low">Low Stock Alerts</button>
+          <button type="button" class="sub-tab admin-only" data-inv-tab="purchases">Stock-In / Purchases</button>
           <button type="button" class="sub-tab" data-inv-tab="movements">Stock Movements</button>
         </div>
 
@@ -390,6 +391,36 @@
             </thead>
             <tbody id="inventory-tbody"></tbody>
           </table>
+        </div>
+
+        <div id="inv-purchases-wrap" class="hidden">
+          <div id="po-kpis" class="kpi-grid" style="margin-bottom:14px;"></div>
+          <div class="toolbar" style="margin-bottom:12px;">
+            <input id="po-search" class="input" style="max-width:260px;" placeholder="Bill #, supplier, phone, GSTIN..." />
+            <input id="po-from" class="input" type="date" style="width:135px;" />
+            <input id="po-to" class="input" type="date" style="width:135px;" />
+            <button id="btn-po-filter" type="button" class="btn">Filter</button>
+            <button id="btn-po-suppliers" type="button" class="btn">Suppliers</button>
+            <button id="btn-po-new" type="button" class="btn btn-primary">+ New Stock-In Bill (Bulk)</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Bill #</th>
+                  <th>Supplier / Receiver</th>
+                  <th class="text-right">Items</th>
+                  <th class="text-right">Total</th>
+                  <th class="text-right">Paid</th>
+                  <th class="text-right">Balance Due</th>
+                  <th>Status</th>
+                  <th class="text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="purchases-tbody"></tbody>
+            </table>
+          </div>
         </div>
 
         <div id="inv-movements-wrap" class="table-wrap hidden">
@@ -660,7 +691,6 @@
               <option value="Packaging & Bags">Packaging &amp; Bags</option>
               <option value="Maintenance & Repairs">Maintenance &amp; Repairs</option>
               <option value="Tea & Snacks">Tea &amp; Snacks</option>
-              <option value="Stock Purchase">Stock Purchase</option>
               <option value="Miscellaneous">Miscellaneous</option>
             </select>
             <input id="exp-from" class="input" type="date" style="width:135px;" />

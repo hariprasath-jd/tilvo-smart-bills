@@ -414,6 +414,73 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
         CREATE INDEX IF NOT EXISTS idx_held_bills_customer ON held_bills(customer_id);
 
+        CREATE TABLE IF NOT EXISTS suppliers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            phone TEXT NOT NULL DEFAULT '',
+            gstin TEXT NOT NULL DEFAULT '',
+            address TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_suppliers_name ON suppliers(name);
+
+        CREATE TABLE IF NOT EXISTS stock_purchases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            bill_no TEXT NOT NULL DEFAULT '',
+            purchase_date TEXT NOT NULL,
+            due_date TEXT NOT NULL DEFAULT '',
+            supplier_id INTEGER,
+            supplier_name TEXT NOT NULL,
+            supplier_phone TEXT NOT NULL DEFAULT '',
+            supplier_gstin TEXT NOT NULL DEFAULT '',
+            supplier_address TEXT NOT NULL DEFAULT '',
+            total_paise INTEGER NOT NULL CHECK (total_paise > 0),
+            paid_amount_paise INTEGER NOT NULL DEFAULT 0 CHECK (paid_amount_paise >= 0),
+            balance_due_paise INTEGER NOT NULL DEFAULT 0 CHECK (balance_due_paise >= 0),
+            status TEXT NOT NULL DEFAULT 'paid' CHECK (status IN ('paid', 'partial', 'unpaid')),
+            payment_method TEXT NOT NULL DEFAULT 'cash',
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_stock_purchases_date ON stock_purchases(purchase_date);
+        CREATE INDEX IF NOT EXISTS idx_stock_purchases_supplier ON stock_purchases(supplier_id);
+        CREATE INDEX IF NOT EXISTS idx_stock_purchases_status ON stock_purchases(status);
+
+        CREATE TABLE IF NOT EXISTS stock_purchase_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            purchase_id INTEGER NOT NULL,
+            product_id INTEGER,
+            sku TEXT NOT NULL,
+            name TEXT NOT NULL,
+            unit TEXT NOT NULL DEFAULT 'pcs',
+            qty REAL NOT NULL CHECK (qty > 0),
+            unit_cost_paise INTEGER NOT NULL CHECK (unit_cost_paise >= 0),
+            line_total_paise INTEGER NOT NULL CHECK (line_total_paise >= 0),
+            updated_cost INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (purchase_id) REFERENCES stock_purchases(id) ON DELETE CASCADE,
+            FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_stock_purchase_items_p ON stock_purchase_items(purchase_id);
+
+        CREATE TABLE IF NOT EXISTS stock_purchase_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            purchase_id INTEGER NOT NULL,
+            amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+            payment_method TEXT NOT NULL DEFAULT 'cash',
+            paid_at TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (purchase_id) REFERENCES stock_purchases(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_stock_purchase_payments_p ON stock_purchase_payments(purchase_id);
+
         CREATE TABLE IF NOT EXISTS refund_requests (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             sale_id INTEGER NOT NULL,
@@ -739,7 +806,7 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
     Ok(())
 }
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 fn ensure_build_su_admin(conn: &Connection, now: &str) -> PosResult<()> {
     let su_hash = option_env!("TILVO_BUILD_SU_HASH");

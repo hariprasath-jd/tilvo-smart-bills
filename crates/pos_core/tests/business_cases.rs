@@ -2299,4 +2299,122 @@ fn v4_shifts_day_end_lock_and_cashier_customer_installment_rule() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn v5_suppliers_and_bulk_stock_in_purchase_bills() {
+    use pos_core::models::{
+        CreateStockPurchaseRequest, RecordStockPurchasePaymentRequest, StockPurchaseItemInput,
+    };
+    let dir = std::env::temp_dir().join(format!("tilvo_v5_po_{}", pos_core::security::random_hex(6)));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let svc = PosService::open_with_mode(dir.join("retail_pos.db.enc"), true).unwrap();
+    let admin = svc.login("admin", "admin123").unwrap();
+    let cashier = svc.login("cashier", "cashier123").unwrap();
+
+    let p1 = add_product(&svc, &admin.token, "PO-A", 12000, 5.0);
+    let p2 = add_product(&svc, &admin.token, "PO-B", 20000, 2.0);
+
+    // Cashier forbidden
+    assert!(svc.list_suppliers(&cashier.token, None).is_err());
+    assert!(svc
+        .create_stock_purchase(
+            &cashier.token,
+            CreateStockPurchaseRequest {
+                bill_no: "SUP-1".into(),
+                purchase_date: String::new(),
+                due_date: String::new(),
+                supplier_id: None,
+                supplier_name: "Metro".into(),
+                supplier_phone: String::new(),
+                supplier_gstin: String::new(),
+                supplier_address: String::new(),
+                save_supplier: true,
+                items: vec![StockPurchaseItemInput {
+                    product_id: p1.id,
+                    qty: 5.0,
+                    unit_cost_paise: 8000,
+                    update_product_cost: true,
+                }],
+                initial_paid_paise: None,
+                payment_method: "cash".into(),
+                notes: String::new(),
+            },
+        )
+        .is_err());
+
+    // Admin creates bulk stock-in bill with partial payment (Rs 500 of Rs 1,400) & auto-saves supplier
+    let po = svc
+        .create_stock_purchase(
+            &admin.token,
+            CreateStockPurchaseRequest {
+                bill_no: "WH-2026-09".into(),
+                purchase_date: String::new(),
+                due_date: String::new(),
+                supplier_id: None,
+                supplier_name: "Metro Wholesale".into(),
+                supplier_phone: "9988776655".into(),
+                supplier_gstin: "29ABCDE1234F1Z5".into(),
+                supplier_address: "Bengaluru".into(),
+                save_supplier: true,
+                items: vec![
+                    StockPurchaseItemInput {
+                        product_id: p1.id,
+                        qty: 10.0,
+                        unit_cost_paise: 8000, // Rs 800
+                        update_product_cost: true,
+                    },
+                    StockPurchaseItemInput {
+                        product_id: p2.id,
+                        qty: 4.0,
+                        unit_cost_paise: 15000, // Rs 600
+                        update_product_cost: false,
+                    },
+                ],
+                initial_paid_paise: Some(50000), // Rs 500
+                payment_method: "bank".into(),
+                notes: "Bulk restock".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(po.total_paise, 140000);
+    assert_eq!(po.paid_amount_paise, 50000);
+    assert_eq!(po.balance_due_paise, 90000);
+    assert_eq!(po.status, "partial");
+    assert_eq!(po.items.len(), 2);
+    assert!(po.supplier_id.is_some());
+
+    // Verify supplier saved and linked
+    let sups = svc.list_suppliers(&admin.token, Some("metro")).unwrap();
+    assert_eq!(sups.len(), 1);
+    assert_eq!(sups[0].total_due_paise, 90000);
+
+    // Verify stock updated and cost updated only where checked
+    let prods = svc.list_products(&admin.token, None, None, false, true).unwrap();
+    let pa = prods.iter().find(|x| x.id == p1.id).unwrap();
+    let pb = prods.iter().find(|x| x.id == p2.id).unwrap();
+    assert!((pa.stock_qty - 15.0).abs() < 0.001);
+    assert_eq!(pa.cost_paise, 8000);
+    assert!((pb.stock_qty - 6.0).abs() < 0.001);
+
+    // Pay remaining Rs 900 in installment
+    let po_paid = svc
+        .record_stock_purchase_payment(
+            &admin.token,
+            RecordStockPurchasePaymentRequest {
+                purchase_id: po.id,
+                amount_paise: 90000,
+                payment_method: "upi".into(),
+                paid_at: String::new(),
+                notes: "Final balance".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(po_paid.balance_due_paise, 0);
+    assert_eq!(po_paid.status, "paid");
+    assert_eq!(po_paid.payments.len(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
 

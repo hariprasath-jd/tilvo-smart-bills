@@ -355,6 +355,49 @@
       return httpJson('GET', '/api/day-end/history' + qs({ limit: limit || 90 }));
     },
 
+    // Suppliers & Bulk Stock-In Purchases (Admin Only)
+    listSuppliers: function (search) {
+      if (isTauri()) return tauriInvoke('api_list_suppliers', { token: getToken(), search: search || null });
+      return httpJson('GET', '/api/suppliers' + qs({ search: search || '' }));
+    },
+    upsertSupplier: function (payload) {
+      if (isTauri()) return tauriInvoke('api_upsert_supplier', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/suppliers/upsert', payload);
+    },
+    deleteSupplier: function (id) {
+      if (isTauri()) return tauriInvoke('api_delete_supplier', { token: getToken(), id: id });
+      return httpJson('POST', '/api/suppliers/delete', { id: id });
+    },
+    listStockPurchases: function (opts) {
+      opts = opts || {};
+      if (isTauri()) {
+        return tauriInvoke('api_list_stock_purchases', {
+          token: getToken(),
+          search: opts.search || null,
+          from: opts.from || null,
+          to: opts.to || null,
+          limit: opts.limit || 200
+        });
+      }
+      return httpJson('GET', '/api/stock-purchases' + qs(opts));
+    },
+    getStockPurchase: function (id) {
+      if (isTauri()) return tauriInvoke('api_get_stock_purchase', { token: getToken(), id: id });
+      return httpJson('GET', '/api/stock-purchases/detail' + qs({ id: id }));
+    },
+    createStockPurchase: function (payload) {
+      if (isTauri()) return tauriInvoke('api_create_stock_purchase', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/stock-purchases/create', payload);
+    },
+    recordStockPurchasePayment: function (payload) {
+      if (isTauri()) return tauriInvoke('api_record_stock_purchase_payment', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/stock-purchases/payment', payload);
+    },
+    listStockPurchasePayments: function (purchaseId) {
+      if (isTauri()) return tauriInvoke('api_list_stock_purchase_payments', { token: getToken(), purchaseId: purchaseId });
+      return httpJson('GET', '/api/stock-purchases/payments' + qs({ purchase_id: purchaseId }));
+    },
+
     // Shop Expenses (Admin Only)
     listExpenses: function (opts) {
       opts = opts || {};

@@ -1309,3 +1309,138 @@ pub struct ReviewRefundRequestPayload {
     #[serde(default)]
     pub password: Option<String>,
 }
+
+// -----------------------------------------------------------------------------
+// Schema v5: Suppliers & Bulk Stock-In Purchase Bills
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupplierRecord {
+    pub id: i64,
+    pub name: String,
+    pub phone: String,
+    pub gstin: String,
+    pub address: String,
+    pub notes: String,
+    pub total_billed_paise: i64,
+    pub total_due_paise: i64,
+    pub bill_count: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertSupplierRequest {
+    #[serde(default)]
+    pub id: Option<i64>,
+    pub name: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub gstin: String,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockPurchaseItemInput {
+    pub product_id: i64,
+    pub qty: f64,
+    pub unit_cost_paise: i64,
+    #[serde(default)]
+    pub update_product_cost: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateStockPurchaseRequest {
+    #[serde(default)]
+    pub bill_no: String,
+    #[serde(default)]
+    pub purchase_date: String,
+    #[serde(default)]
+    pub due_date: String,
+    #[serde(default)]
+    pub supplier_id: Option<i64>,
+    #[serde(default)]
+    pub supplier_name: String,
+    #[serde(default)]
+    pub supplier_phone: String,
+    #[serde(default)]
+    pub supplier_gstin: String,
+    #[serde(default)]
+    pub supplier_address: String,
+    #[serde(default)]
+    pub save_supplier: bool,
+    pub items: Vec<StockPurchaseItemInput>,
+    #[serde(default)]
+    pub initial_paid_paise: Option<i64>,
+    #[serde(default)]
+    pub payment_method: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockPurchaseItemRecord {
+    pub id: i64,
+    pub purchase_id: i64,
+    pub product_id: Option<i64>,
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub qty: f64,
+    pub unit_cost_paise: i64,
+    pub line_total_paise: i64,
+    pub updated_cost: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockPurchasePaymentRecord {
+    pub id: i64,
+    pub purchase_id: i64,
+    pub amount_paise: i64,
+    pub payment_method: String,
+    pub paid_at: String,
+    pub notes: String,
+    pub created_by: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordStockPurchasePaymentRequest {
+    pub purchase_id: i64,
+    pub amount_paise: i64,
+    #[serde(default)]
+    pub payment_method: String,
+    #[serde(default)]
+    pub paid_at: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockPurchaseRecord {
+    pub id: i64,
+    pub bill_no: String,
+    pub purchase_date: String,
+    pub due_date: String,
+    pub supplier_id: Option<i64>,
+    pub supplier_name: String,
+    pub supplier_phone: String,
+    pub supplier_gstin: String,
+    pub supplier_address: String,
+    pub total_paise: i64,
+    pub paid_amount_paise: i64,
+    pub balance_due_paise: i64,
+    pub status: String,
+    pub payment_method: String,
+    pub item_count: i64,
+    pub notes: String,
+    pub created_by: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub items: Vec<StockPurchaseItemRecord>,
+    #[serde(default)]
+    pub payments: Vec<StockPurchasePaymentRecord>,
+}
+
