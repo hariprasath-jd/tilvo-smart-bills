@@ -1319,9 +1319,9 @@
           '</div>' +
           '<div class="cart-line-ctrl">' +
             '<div class="qty-stepper">' +
-              '<button type="button" data-qdec="' + idx + '">-</button>' +
+              '<button type="button" data-qdec="' + idx + '" title="Decrease quantity" aria-label="Decrease quantity">' + ICONS.minus + '</button>' +
               '<input type="number" step="0.001" min="0.001" value="' + printer.fmtQty(line.qty) + '" data-qinp="' + idx + '" aria-label="Quantity or weight" />' +
-              '<button type="button" data-qinc="' + idx + '">+</button>' +
+              '<button type="button" data-qinc="' + idx + '" title="Increase quantity" aria-label="Increase quantity">' + ICONS.plus + '</button>' +
             '</div>' +
             '<button type="button" class="wt-btn" data-qwt="' + idx + '" title="Enter custom weight / qty">Wt</button>' +
             '<span class="disc-inline">Disc Rs. <input type="number" min="0" step="1" value="' + ((line.line_discount_paise || 0) / 100) + '" data-ldisc="' + idx + '" aria-label="Line discount in rupees" /></span>' +
@@ -1474,43 +1474,34 @@
     if (state.editingSaleId) {
       return toast('Cannot hold a bill while editing an existing invoice. Save or Clear first.', 'warn');
     }
-    openModal(
-      '<div class="modal-head"><h3>Hold / Park Bill</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
-      '<div class="modal-body">' +
-        '<div class="field" style="margin-bottom:12px;"><label for="hold-label">Label (e.g. Customer Name / Counter)</label><input id="hold-label" class="input" placeholder="Waiting for UPI / Counter 1" /></div>' +
-        '<div class="field"><label for="hold-notes">Notes (optional)</label><textarea id="hold-notes" class="textarea" placeholder="Add a quick reminder..."></textarea></div>' +
-      '</div>' +
-      '<div class="modal-foot">' +
-        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
-        '<button type="button" class="btn btn-amber" id="confirm-hold-btn">Park This Bill</button>' +
-      '</div>'
-    );
-    setTimeout(function () { if ($('hold-label')) $('hold-label').focus(); }, 40);
-    $('confirm-hold-btn').addEventListener('click', function () {
-      var hBtn = $('confirm-hold-btn');
-      hBtn.disabled = true;
-      var oldHoldId = state.resumedHoldId;
-      api.holdBill({
-        label: $('hold-label').value,
-        customer_id: state.cartCustomerId,
-        items: cartToInputs(),
-        discount_type: state.discountType,
-        discount_value: Number(state.discountValue || 0),
-        supply_type: state.supplyType,
-        tax_inclusive: state.taxInclusive,
-        notes: $('hold-notes').value
-      }).then(function (hb) {
-        var cleanup = oldHoldId ? api.deleteHeldBill(oldHoldId).catch(function () {}) : Promise.resolve();
-        return cleanup.then(function () { return hb; });
-      }).then(function (hb) {
-        closeModal();
-        clearCart(false);
-        refreshHeldTabs();
-        toast('Bill parked as ' + hb.hold_code + ' (tab added above)', 'ok');
-      }).catch(function (err) {
-        hBtn.disabled = false;
-        toast(err.message, 'err');
-      });
+    var custSel = $('cart-customer');
+    var label = '';
+    if (state.cartCustomerId && custSel && custSel.selectedIndex > 0) {
+      label = String(custSel.options[custSel.selectedIndex].text || '').split('(')[0].trim();
+    }
+    var oldHoldId = state.resumedHoldId;
+    var holdBtn = $('btn-cart-hold');
+    if (holdBtn) holdBtn.disabled = true;
+    api.holdBill({
+      label: label,
+      customer_id: state.cartCustomerId,
+      items: cartToInputs(),
+      discount_type: state.discountType,
+      discount_value: Number(state.discountValue || 0),
+      supply_type: state.supplyType,
+      tax_inclusive: state.taxInclusive,
+      notes: ''
+    }).then(function (hb) {
+      var cleanup = oldHoldId ? api.deleteHeldBill(oldHoldId).catch(function () {}) : Promise.resolve();
+      return cleanup.then(function () { return hb; });
+    }).then(function (hb) {
+      clearCart(false);
+      refreshHeldTabs();
+      toast('Bill parked as ' + hb.hold_code + ' (tab added above)', 'ok');
+    }).catch(function (err) {
+      toast(err.message, 'err');
+    }).finally(function () {
+      if (holdBtn) holdBtn.disabled = false;
     });
   }
 
@@ -2818,7 +2809,7 @@
     }).catch(function (err) { toast(err.message, 'err'); });
   }
 
-  function openNewStockPurchaseModal() {
+  function openNewStockPurchaseModal(draft) {
     Promise.all([
       api.listSuppliers(''),
       api.listProducts({})
@@ -2827,17 +2818,21 @@
       var products = results[1] || [];
       if (!products.length) {
         toast('Add your first product SKU to begin stocking in', 'warn');
-        openProductModal(null);
+        openProductModal(null, function (saved) {
+          if (saved) openNewStockPurchaseModal();
+        });
         return;
       }
+      var d = draft || {};
       var supOpts = '<option value="">-- New / Enter manually --</option>' +
         suppliers.map(function (s) {
-          return '<option value="' + s.id + '">' + esc(s.name) + (s.phone ? (' (' + esc(s.phone) + ')') : '') + '</option>';
+          return '<option value="' + s.id + '"' + (Number(d.supplier_id || 0) === s.id ? ' selected' : '') + '>' + esc(s.name) + (s.phone ? (' (' + esc(s.phone) + ')') : '') + '</option>';
         }).join('');
       var prodOpts = products.map(function (p) {
         return '<option value="' + p.id + '" data-cost="' + (p.cost_paise || 0) + '" data-unit="' + esc(p.unit || 'pcs') + '">' +
           esc(p.sku) + ' - ' + esc(p.name) + ' (stock: ' + printer.fmtQty(p.stock_qty) + ')</option>';
       }).join('');
+      var payMethod = d.payment_method || 'cash';
 
       openModal(
         '<div class="modal-head"><h3>New Stock-In Bill (Bulk Add)</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
@@ -2846,18 +2841,18 @@
             '<div class="small" style="font-weight:600;margin-bottom:6px;">Supplier / Receiver Details</div>' +
             '<div class="form-grid">' +
               '<div class="field span-2"><label for="po-sup-pick">Pick Saved Supplier (auto-fills below)</label><select id="po-sup-pick" class="select">' + supOpts + '</select></div>' +
-              '<div class="field"><label for="po-sup-name">Supplier / Receiver Name *</label><input id="po-sup-name" class="input" placeholder="e.g. Shree Wholesale Traders" /></div>' +
-              '<div class="field"><label for="po-sup-phone">Phone</label><input id="po-sup-phone" class="input" placeholder="Optional phone" /></div>' +
-              '<div class="field"><label for="po-sup-gstin">GSTIN</label><input id="po-sup-gstin" class="input mono" placeholder="Optional GSTIN" /></div>' +
-              '<div class="field"><label for="po-sup-addr">Address</label><input id="po-sup-addr" class="input" placeholder="Optional address" /></div>' +
+              '<div class="field"><label for="po-sup-name">Supplier / Receiver Name *</label><input id="po-sup-name" class="input" value="' + esc(d.supplier_name || '') + '" placeholder="e.g. Shree Wholesale Traders" /></div>' +
+              '<div class="field"><label for="po-sup-phone">Phone</label><input id="po-sup-phone" class="input" value="' + esc(d.supplier_phone || '') + '" placeholder="Optional phone" /></div>' +
+              '<div class="field"><label for="po-sup-gstin">GSTIN</label><input id="po-sup-gstin" class="input mono" value="' + esc(d.supplier_gstin || '') + '" placeholder="Optional GSTIN" /></div>' +
+              '<div class="field"><label for="po-sup-addr">Address</label><input id="po-sup-addr" class="input" value="' + esc(d.supplier_address || '') + '" placeholder="Optional address" /></div>' +
             '</div>' +
-            '<label style="display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;cursor:pointer;" id="po-save-sup-wrap">' +
-              '<input type="checkbox" id="po-save-sup" checked /> Save new supplier details for next time' +
+            '<label style="display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;cursor:pointer;" id="po-save-sup-wrap"' + (d.supplier_id ? ' class="hidden"' : '') + '>' +
+              '<input type="checkbox" id="po-save-sup"' + (d.save_supplier === false ? '' : ' checked') + ' /> Save new supplier details for next time' +
             '</label>' +
           '</div>' +
           '<div class="form-grid" style="margin-bottom:12px;">' +
-            '<div class="field"><label for="po-date">Bill Date *</label><input id="po-date" class="input" type="date" value="' + todayIso() + '" /></div>' +
-            '<div class="field"><label for="po-bill-no">Supplier Bill / Invoice #</label><input id="po-bill-no" class="input mono" placeholder="Auto if blank" /></div>' +
+            '<div class="field"><label for="po-date">Bill Date *</label><input id="po-date" class="input" type="date" value="' + esc(d.purchase_date || todayIso()) + '" /></div>' +
+            '<div class="field"><label for="po-bill-no">Supplier Bill / Invoice #</label><input id="po-bill-no" class="input mono" value="' + esc(d.bill_no || '') + '" placeholder="Auto if blank" /></div>' +
           '</div>' +
           '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">' +
             '<strong class="small">Products to Stock In (Bulk)</strong>' +
@@ -2871,10 +2866,14 @@
             '<tbody id="po-lines-tbody"></tbody></table>' +
           '</div>' +
           '<div class="form-grid">' +
-            '<div class="field"><label for="po-method">Payment Method</label><select id="po-method" class="select"><option value="cash">CASH</option><option value="upi">UPI</option><option value="card">CARD</option><option value="bank">BANK</option></select></div>' +
-            '<div class="field"><label for="po-init-paid">Paid Now (Rs., blank = full)</label><input id="po-init-paid" class="input tabular" type="number" min="0" step="0.01" placeholder="Leave blank if paid in full" /></div>' +
-            '<div class="field"><label for="po-due">Due Date (optional)</label><input id="po-due" class="input" type="date" /></div>' +
-            '<div class="field"><label for="po-notes">Notes</label><input id="po-notes" class="input" placeholder="Batch, vehicle #, terms..." /></div>' +
+            '<div class="field"><label for="po-method">Payment Method</label><select id="po-method" class="select">' +
+              ['cash', 'upi', 'card', 'bank'].map(function (m) {
+                return '<option value="' + m + '"' + (payMethod === m ? ' selected' : '') + '>' + m.toUpperCase() + '</option>';
+              }).join('') +
+            '</select></div>' +
+            '<div class="field"><label for="po-init-paid">Paid Now (Rs., blank = full)</label><input id="po-init-paid" class="input tabular" type="number" min="0" step="0.01" value="' + esc(d.initial_paid || '') + '" placeholder="Leave blank if paid in full" /></div>' +
+            '<div class="field"><label for="po-due">Due Date (optional)</label><input id="po-due" class="input" type="date" value="' + esc(d.due_date || '') + '" /></div>' +
+            '<div class="field"><label for="po-notes">Notes</label><input id="po-notes" class="input" value="' + esc(d.notes || '') + '" placeholder="Batch, vehicle #, terms..." /></div>' +
           '</div>' +
         '</div>' +
         '<div class="modal-foot" style="justify-content:space-between;">' +
@@ -2898,7 +2897,7 @@
         $('po-grand-total').textContent = money(sum);
       }
 
-      function addPoRow(defaultIdx) {
+      function addPoRow(defaultIdx, preset) {
         var tr = document.createElement('tr');
         tr.innerHTML =
           '<td><select class="select po-row-prod" style="width:100%;min-width:280px;">' + prodOpts + '</select></td>' +
@@ -2909,12 +2908,25 @@
           '<td class="text-center"><button type="button" class="btn btn-sm btn-ghost po-row-del" title="Remove row">' + ICONS.trash + '</button></td>';
         tbody.appendChild(tr);
         var sel = tr.querySelector('.po-row-prod');
-        if (defaultIdx && sel.options[defaultIdx]) sel.selectedIndex = defaultIdx;
         function syncCost() {
           var opt = sel.options[sel.selectedIndex];
           var cp = opt ? Number(opt.getAttribute('data-cost') || 0) : 0;
           tr.querySelector('.po-row-cost').value = (cp / 100).toFixed(2);
           recalcPoTotal();
+        }
+        if (preset) {
+          if (preset.product_id) sel.value = String(preset.product_id);
+          tr.querySelector('.po-row-qty').value = preset.qty !== undefined ? String(preset.qty) : '1';
+          if (preset.unit_cost !== undefined && preset.unit_cost !== '') {
+            tr.querySelector('.po-row-cost').value = String(preset.unit_cost);
+          } else {
+            syncCost();
+          }
+          tr.querySelector('.po-row-updcost').checked = preset.update_product_cost !== false;
+          recalcPoTotal();
+        } else {
+          if (defaultIdx && sel.options[defaultIdx]) sel.selectedIndex = defaultIdx;
+          syncCost();
         }
         sel.addEventListener('change', syncCost);
         tr.querySelector('.po-row-qty').addEventListener('input', recalcPoTotal);
@@ -2924,18 +2936,60 @@
           tbody.removeChild(tr);
           recalcPoTotal();
         });
-        syncCost();
       }
 
-      addPoRow(0);
+      if (d.items && d.items.length) {
+        d.items.forEach(function (it) { addPoRow(0, it); });
+      } else {
+        addPoRow(0, null);
+      }
+
+      function snapshotPoDraft() {
+        var rows = [];
+        tbody.querySelectorAll('tr').forEach(function (tr) {
+          rows.push({
+            product_id: Number(tr.querySelector('.po-row-prod').value || 0),
+            qty: tr.querySelector('.po-row-qty').value || '1',
+            unit_cost: tr.querySelector('.po-row-cost').value || '0.00',
+            update_product_cost: tr.querySelector('.po-row-updcost').checked
+          });
+        });
+        return {
+          supplier_id: Number($('po-sup-pick').value || 0) || null,
+          supplier_name: $('po-sup-name').value || '',
+          supplier_phone: $('po-sup-phone').value || '',
+          supplier_gstin: $('po-sup-gstin').value || '',
+          supplier_address: $('po-sup-addr').value || '',
+          save_supplier: $('po-save-sup').checked,
+          purchase_date: $('po-date').value || todayIso(),
+          bill_no: $('po-bill-no').value || '',
+          due_date: $('po-due').value || '',
+          payment_method: $('po-method').value || 'cash',
+          initial_paid: $('po-init-paid').value || '',
+          notes: $('po-notes').value || '',
+          items: rows
+        };
+      }
+
       if ($('btn-po-new-sku')) {
         $('btn-po-new-sku').addEventListener('click', function () {
-          openProductModal(null);
+          var poDraft = snapshotPoDraft();
+          openProductModal(null, function (savedProd) {
+            if (savedProd && savedProd.id) {
+              poDraft.items.push({
+                product_id: savedProd.id,
+                qty: '1',
+                unit_cost: ((savedProd.cost_paise || 0) / 100).toFixed(2),
+                update_product_cost: true
+              });
+            }
+            openNewStockPurchaseModal(poDraft);
+          });
         });
       }
       $('btn-po-add-row').addEventListener('click', function () {
         var idx = tbody.querySelectorAll('tr').length % products.length;
-        addPoRow(idx);
+        addPoRow(idx, null);
       });
 
       $('po-sup-pick').addEventListener('change', function () {
@@ -3201,15 +3255,19 @@
     return prefix + '-' + String(Date.now()).slice(-4);
   }
 
-  function openProductModal(p) {
+  function openProductModal(p, onDone) {
     var editing = Boolean(p);
     var curCat = p ? (p.category || 'General') : (state.categories[0] || 'General');
     var catOpts = state.categories.slice();
     if (curCat && catOpts.indexOf(curCat) === -1) catOpts.push(curCat);
     catOpts.sort(function (a, b) { return a.toLowerCase().localeCompare(b.toLowerCase()); });
 
+    var closeAttr = typeof onDone === 'function' ? 'id="mp-cancel-x"' : 'data-close-modal';
+    var cancelAttr = typeof onDone === 'function' ? 'id="mp-cancel-btn"' : 'data-close-modal';
+    var cancelLabel = typeof onDone === 'function' ? 'Back to Stock-In' : 'Cancel';
+
     openModal(
-      '<div class="modal-head"><h3>' + (editing ? 'Edit Product' : 'Add Product') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
+      '<div class="modal-head"><h3>' + (editing ? 'Edit Product' : 'Add Product') + '</h3><button type="button" class="btn btn-ghost btn-sm" ' + closeAttr + '>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
         '<div class="form-grid">' +
           '<div class="field span-2"><label for="mp-name">Product Name *</label><input id="mp-name" class="input" value="' + esc(p ? p.name : '') + '" placeholder="e.g. Amul Butter 500g" /></div>' +
@@ -3246,10 +3304,14 @@
       '</div>' +
       '<div class="modal-foot">' +
         (editing ? '<button type="button" class="btn" style="margin-right:auto;color:var(--danger);" id="mp-delete">Archive</button>' : '') +
-        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn" ' + cancelAttr + '>' + cancelLabel + '</button>' +
         '<button type="button" class="btn btn-primary" id="mp-save">Save Product</button>' +
       '</div>'
     );
+    if (typeof onDone === 'function') {
+      if ($('mp-cancel-x')) $('mp-cancel-x').addEventListener('click', function () { onDone(null); });
+      if ($('mp-cancel-btn')) $('mp-cancel-btn').addEventListener('click', function () { onDone(null); });
+    }
     if (!editing) {
       var skuManuallyEdited = false;
       $('mp-sku').addEventListener('input', function () {
@@ -3297,10 +3359,16 @@
         stock_qty: Number($('mp-stock').value || 0),
         low_stock_threshold: Number($('mp-thresh').value || 5),
         active: true
-      }).then(function () {
-        closeModal();
-        loadCoreData().then(loadInventory);
+      }).then(function (saved) {
         toast(editing ? 'Product updated' : 'Product added', 'ok');
+        if (typeof onDone === 'function') {
+          loadCoreData().then(function () {
+            onDone(saved);
+          });
+        } else {
+          closeModal();
+          loadCoreData().then(loadInventory);
+        }
       }).catch(function (err) {
         btn.disabled = false;
         toast(err.message, 'err');
@@ -5394,7 +5462,7 @@
     });
     $('prod-search').addEventListener('input', loadInventory);
     $('prod-cat-filter').addEventListener('change', loadInventory);
-    $('btn-prod-add').addEventListener('click', openNewStockPurchaseModal);
+    $('btn-prod-add').addEventListener('click', function () { openNewStockPurchaseModal(null); });
     $('btn-prod-import').addEventListener('click', openCsvImportModal);
     $('btn-prod-export').addEventListener('click', function () {
       api.exportProductsCsv().then(function (csv) {

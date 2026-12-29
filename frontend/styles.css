@@ -1247,7 +1247,7 @@ table.data-table th.text-right, table.data-table td.text-right { text-align: rig
   margin-right: 0;
 }
 .bill-tab-x .ico { width: 11px; height: 11px; vertical-align: -1px; }
-.qty-step button { display: inline-flex; align-items: center; justify-content: center; }
+.qty-stepper button { display: inline-flex; align-items: center; justify-content: center; }
 .modal-head {
   padding: 15px 18px;
   border-bottom: 1px solid var(--border);
