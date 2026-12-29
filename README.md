@@ -11,7 +11,7 @@
 [![Platform](https://img.shields.io/badge/platform-Win%207%20SP1%20%7C%208.1%20%7C%2010%20%7C%2011%20%7C%20Linux-1d4ed8?style=flat-square)](#windows-7-sp1-compatibility)
 [![Rust](https://img.shields.io/badge/rust-1.77.2%20(static%20CRT)-b7410e?style=flat-square)](#building--testing-from-source)
 [![Encryption](https://img.shields.io/badge/database-AES--256--GCM%20%2B%20DPAPI-0f172a?style=flat-square)](#security--encryption)
-[![Tests](https://img.shields.io/badge/tests-49%20passing-0d7a5f?style=flat-square)](#building--testing-from-source)
+[![Tests](https://img.shields.io/badge/tests-61%20passing-0d7a5f?style=flat-square)](#building--testing-from-source)
 
 [Download v1.0.6](#-download-latest-release-v106) · [Screenshots](#-screenshots) · [Features](#-key-features) · [Roles](#-role-based-access-control) · [Security](#-security--encryption) · [Build from Source](#-building--testing-from-source)
 
@@ -137,32 +137,40 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 
 ### Billing & Checkout
 - **USB Barcode Scanner Ready:** Scan or type SKU/barcode and press `Enter` to instantly add items.
+- **Custom Weight & Decimal Quantities:** Enter exact weights/units directly in the cart (dimension-checked for `kg`/`g`/`L`/`ml` vs `pcs`).
 - **Same-Page Held Bill Tabs:** Park active carts (`F4`) and switch between `+ New Bill` and parked tabs right above the cart — unsaved carts auto-park instead of being lost.
-- **Inline Customer Creation:** Click **`+ New`** beside the customer dropdown to add GSTIN/state-code customers mid-bill without leaving checkout.
+- **Inline Customer Creation & Credit Tracking:** Click **`+ New`** beside the customer dropdown to add GSTIN/state-code customers mid-bill. Click any customer row to open their purchase history, unpaid balance, and **installment payments**.
 - **Pre-Payment Bill Preview:** Review a live **58mm / 80mm / A4** draft invoice before collecting payment *(toggleable in Settings)*.
-- **Multi-Mode Payments:** Cash (with quick-cash presets, strict validation, and change return), UPI, Card, and Split payments.
-- **Invoice Editing & Repurchase:** Edit paid bills safely (preserving original unit price snapshot, `raw_line_discount_paise`, and split amounts). Admin can **Repurchase** refunded bills into a new sequential invoice linked to the original.
+- **Multi-Mode & Idempotent Payments:** Cash (with quick-cash presets, strict validation, and change return), UPI, Card, Split, Partial/Credit payments, and `client_request_id` idempotency to prevent duplicate bills.
+- **Backdated Invoices (Admin):** Create bills for previous open dates up to **3 months** back.
+- **Invoice Editing, Void, Partial Returns & Repurchase:**
+  - **Void (Same Open Day):** Cancels an invoice with no credit note, reverses collected payments, restores stock, and stamps `VOIDED` on receipts.
+  - **Partial Item Returns & Full Refunds:** Return selected item quantities (`sale_returns` + `sale_return_items`), issue sequential credit notes (multiple per invoice allowed), choose payout method (`cash` / `upi` / `card` / `bank`), and restore stock accurately.
+  - **Staff Refund Requests:** Cashiers submit full or partial refund requests; Admins review the pending queue under **Invoices → Refund Requests** to **Approve** or **Reject**.
+  - **Repurchase:** Admin can repurchase refunded bills into a new sequential invoice linked to the original.
 
 ### Exact Indian GST Engine (`crates/pos_core/src/gst.rs`)
-- Integer **paise (`i64`)** arithmetic with checked overflow guards — zero floating-point rounding drift.
-- Supports **0%, 5%, 12%, 18%, 28%** slabs and HSN codes, plus `± Rs. 1` round-off.
+- Integer **paise (`i64`)** and exact **`i128` rational arithmetic** with checked overflow guards — zero floating-point rounding drift.
+- Supports **0%, 5%, 12%, 18%, 28%** slabs (plus fractional rates displayed cleanly to 2 decimals) and HSN codes, with `± Rs. 1` round-off.
 - Auto-switches **Intra-State (`CGST + SGST`)** vs **Inter-State (`IGST`)** from customer state code; resets cleanly back to Intra-State on Walk-in.
 - Instant **Tax-Inclusive (MRP)** vs **Tax-Exclusive** billing toggle persisted per held bill.
-- Sequential **Invoice** rollover past `9999` and sequential **Credit Notes (`CN-YYYY-0001`)** on refunds.
+- Sequential **Invoice (`INV-YYYY-NNNN`)** rollover past `9999` and sequential **Credit Notes (`CN-YYYY-NNNN`)** on returns/refunds.
 - Strict validation for GSTIN/state code match, invoice prefix, `NaN`/`Infinity`, negative quantities, and `>100%` discounts.
 
 ### Inventory, Categories & Stock Protection
 - Category dropdown with inline **`+ Add New Category...`** creation and full **Settings → Categories** manager (rename propagates to all products; delete blocked while in use).
 - Overselling / negative stock blocked by default (configurable via **Allow Negative Stock Sales**).
 - **Partial CSV Import & Export:** Updates existing SKUs while preserving omitted columns (`barcode`, `category`, `hsn_code`, `cost`, `gst`, `stock_qty`), rejects invalid GST values (e.g. `"18%"`) with a detailed error summary modal, and neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`).
-- Full **Stock Movements** audit trail (sales, edits, refunds with credit note reference, manual inward/outward adjustments).
+- Full **Stock Movements** audit trail (sales, edits, voids, partial returns, full refunds with credit note reference, manual inward/outward adjustments).
 
-### Reports, Expenses, Feedback & Updates
-- **Daily Sales & GST Reports:** Gross Sales, GST Collected, Average Bill, Refunds (attributed to refund date), **Total Expenses**, **Net Cash Flow (Sales − Expenses)**, Payment Split bar, GST Slab Summary, HSN Summary, and Top Selling Products.
-- **Shop Expenses Tracker:** Track rent, utilities, salaries, packaging, maintenance, and custom categories with cash vs digital KPIs and CSV export.
+### Shifts, Day-End Close, Reports, Expenses & Updates
+- **Cash Drawer Shifts (X-Report):** Open shifts with a starting float, record **Pay-In** / **Safe Drop** movements, and close shifts with counted cash vs expected cash variance tracking.
+- **Day-End Close (Z-Report):** Preview daily totals and close/lock a business date to prevent new bills, edits, voids, or returns on closed days.
+- **Daily Sales & GST Reports:** Gross Sales, GST Collected, Average Bill, Voids, Refunds & Returns (with cash refunded), **Total Expenses**, **Net Cash Flow (Sales − Expenses)**, Payment Split bar (`Cash`, `UPI`, `Card`, `Bank`), GST Slab Summary, HSN Summary, and Top Selling Products.
+- **Shop Expenses Tracker:** Track rent, utilities, salaries, packaging, maintenance, and custom categories with **installment payments**, due tracking, cash vs digital KPIs, and CSV export.
 - **Responsive UI & Appearance:** Per-user **Text Size** (`Small`, `Normal`, `Large`, `X-Large` saved in DB), per-user **App Size** (`90%`, `100%`, `110%`, `120%`), collapsible sidebar with floating **profile hover card**, and responsive breakpoints down to `1024×600` / narrow screens.
-- **Built-in Bug Report & Feedback:** Cashiers and Admins submit bug reports or suggestions stored inside the encrypted DB; Super Admin reviews, resolves, or deletes them.
-- **Auto-Update System:** Checks GitHub Releases for matching edition (`retail`/`demo`) and architecture (`x64`/`x86`), verifies exact file size, **SHA-256 digest**, and PE header (`MZ`), then runs a hardened Windows self-update script with PID wait, `.bak` rollback, and full log tracing. Launches URLs safely via `rundll32.exe` (never `cmd /C start`).
+- **Built-in Bug Report, Feedback & Crash Queue:** Cashiers and Admins submit feedback inside **Settings → Feedback**. Unhandled exceptions prompt the user to send a scrubbed diagnostic report (stripping local usernames and home paths) to GitHub Issues with offline DB queueing and automatic retry.
+- **Auto-Update System:** Checks GitHub Releases for matching edition (`retail`/`demo`) and architecture (`x64`/`x86`), fails closed without a valid `sha256:` digest, streams with a 100 MB cap, verifies exact file size, **SHA-256 digest**, and PE header (`MZ`), drains active HTTP requests before restart, and runs a hardened Windows self-update script with PID wait, `.bak` rollback, and full log tracing.
 
 ---
 
@@ -170,19 +178,22 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 
 | Capability | Cashier | Admin (Store Owner) | Super Admin |
 | :--- | :---: | :---: | :---: |
-| Billing, Held Tabs, Barcode Search, Print Receipts | Yes | Yes | Yes |
-| Add / Search Customers (inline & directory) | Yes | Yes | Yes |
+| Billing, Discounts, Held Tabs, Barcode Search, Print Receipts | Yes *(no discount limit; price overrides blocked)* | Yes | Yes |
+| Cash Drawer Shift *(Open, Pay-In/Drop, Close X-Report)* | Yes | Yes | Yes |
+| Customers, Purchase History & **Installment Collection** | Yes *(even bills >1 hr old)* | Yes | Yes |
 | Edit Own Paid Bills within **1-Hour Window** | Yes | Any bill | Any bill |
+| Submit **Refund Requests** *(full or partial)* | Yes *(own / customer-linked bills)* | Direct refund | Direct refund |
 | Personal Appearance (Text Size & App Size) | Yes | Yes | Yes |
 | Submit Feedback / Bug Reports (view own) | Yes | Yes | Yes (view & triage all) |
 | Inventory CRUD, Stock Adjustments, CSV Import/Export | View only *(costs masked)* | Yes | Yes |
 | Stock Movements, Categories, Store & GST Settings | — | Yes | Yes |
-| Refunds *(Credit Notes)* & Repurchase | — | Yes *(password prompt toggleable)* | Yes |
-| Daily GST Reports & Shop Expenses Tracker | — | Yes | Yes |
+| Backdated Bills *(up to 3 months)*, **Void** *(same day)*, **Partial Return**, **Refund** *(payout method)* & **Repurchase** | — | Yes *(password prompt toggleable)* | Yes |
+| Approve / Reject **Staff Refund Requests** | — | Yes | Yes |
+| Daily GST Reports, **Day-End Close (Z-Report)**, Shift History & Shop Expenses Tracker | — | Yes | Yes |
 | Check & Install Software Updates | Notice only | Yes | Yes |
-| User & Role Management | — | — | Yes |
-| Encrypted Backups Schedule, List & Password-Protected Restore | — | — | Yes |
-| Application Logs Viewer (`tilvosmartbills.log`) | — | — | Yes |
+| User Management *(add, edit, delete)* | — | — | Yes |
+| Encrypted Backups *(folder picker, schedule, list & password-protected restore)* | — | — | Yes |
+| Application, User Activity & Error Report Logs | — | — | Yes |
 
 > **Build-time Super Admin provisioning (Retail builds):** Set `TILVO_SU_ADMIN_USER`, `TILVO_SU_ADMIN_DISPLAY`, and `TILVO_SU_ADMIN_PASSWORD` (or `TILVO_SU_ADMIN_PASSWORD_HASH`) as GitHub Actions secrets during release builds. Secret hashes are tracked in DB settings so in-app password changes persist across restarts. Never pass these secrets into Demo builds.
 
@@ -192,12 +203,12 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 
 | Layer | Implementation |
 | :--- | :--- |
-| **Database Encryption** | **AES-256-GCM** encrypted on disk (`retail_pos.db.enc`). SQLite runs in RAM via `rusqlite` `serialize`/`deserialize` — zero plaintext DB files written to disk. |
-| **Key Protection** | Random 256-bit key wrapped by **Windows DPAPI** (`.dbkey.dpapi`) per Windows user account (`0600` `.dbkey` on Unix). Refuses to overwrite if key file is missing beside an existing DB. |
-| **Password Hashing** | **PBKDF2-HMAC-SHA256** (`100,000` rounds in release) with per-user salt, constant-time comparison, dummy-hash login verification against user enumeration, and transparent rehash for legacy accounts. |
-| **Sessions & Restore** | 30-day session TTL; password change revokes other sessions. DB restore validates schema version & edition (`retail` vs `demo`), saves a pre-restore safety backup, and invalidates all pre-backup sessions. |
-| **Local HTTP Hardening** | Binds `127.0.0.1:0` only; per-launch `HttpOnly; SameSite=Strict` app cookie; `Host` & `Origin: null` rejection; `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy`; concurrency cap (`64`); verified `/api/health` single-instance handoff. |
-| **Safe Logging & Files** | Atomic unique temp writes (`sync_all` + rename), mutex-locked CRLF-sanitized logs (`2 MB` rotation), generic 500 error responses (details logged server-side only), path-traversal guards on static serving & backups, and CSV formula neutralization. |
+| **Database Encryption** | **AES-256-GCM** encrypted on disk (`retail_pos.db.enc`). SQLite runs in RAM via `rusqlite` `serialize`/`deserialize` — zero plaintext DB files written to disk. Schema v4 includes downgrade guards and atomic `persist_or_reload` rollback on write failure. |
+| **Key Protection** | Random 256-bit key wrapped by **Windows DPAPI** (`.dbkey.dpapi`) per Windows user account (`0600` `.dbkey` and temp files on Unix). Refuses to overwrite if key file is missing beside an existing DB. |
+| **Password Hashing** | **PBKDF2-HMAC-SHA256** (`100,000` rounds) with per-user salt, volatile memory zeroing, constant-time comparison, dummy-hash login verification against user enumeration, and transparent rehash for legacy accounts. |
+| **Sessions & Restore** | 30-day session TTL; password change revokes other sessions. DB restore verifies password outside the DB lock, validates schema version & edition (`retail` vs `demo`), saves a pre-restore safety backup, and invalidates all pre-backup sessions. |
+| **Local HTTP Hardening** | Binds `127.0.0.1:0` only; per-launch `HttpOnly; SameSite=Strict` app cookie; `Host` & `Origin: null` rejection; `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy`; concurrency cap (`64`); rate-limited error reporting; verified `/api/health` single-instance handoff. |
+| **Safe Logging & Files** | Atomic unique temp writes (`sync_all` + rename), mutex-locked CRLF-sanitized logs (`2 MB` rotation), lock-free panic crash log ingested on next startup, scrubbed issue payloads (usernames/home paths stripped), path-traversal guards on static serving & backups, and CSV formula neutralization. |
 
 ---
 
@@ -207,21 +218,21 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 flowchart LR
     UI["frontend/\nES2019 HTML/CSS/JS\n+ 58mm/80mm/A4 print.js"] <-->|"HTTP /api/* (127.0.0.1:0)\nHttpOnly Cookie + CSP"| SRV["pos_server\n(embedded assets,\nupdater, OS shortcuts)"]
     UI -.->|"Optional Tauri v1.6 IPC"| TAURI["src-tauri/\n(WebView2 109 shell)"]
-    SRV --> CORE["pos_core\n(GST paise engine, RBAC,\nCSV, reports, backups)"]
+    SRV --> CORE["pos_core\n(GST paise engine, RBAC,\nreturns, shifts, Z-report)"]
     TAURI --> CORE
-    CORE <-->|"in-RAM serialize/deserialize\nAES-256-GCM + DPAPI"| DB[("retail_pos.db.enc\n+ daily backups/")]
+    CORE <-->|"in-RAM serialize/deserialize\nAES-256-GCM + DPAPI"| DB[("retail_pos.db.enc\n+ backups/ & backups/logs/")]
     SRV -.->|"HTTPS + SHA-256 verify"| GH["GitHub Releases\n(Auto-Updater)"]
 ```
 
 ```text
 tilvo-smart-bills/
 ├── crates/
-│   ├── pos_core/           # Pure Rust + bundled SQLite, GST engine, crypto, PBKDF2, RBAC, 33 tests
-│   └── pos_server/         # Embedded frontend HTTP server, auto-updater, Win7-11 shortcuts, 8 tests
+│   ├── pos_core/           # Pure Rust + bundled SQLite (schema v4), GST engine, crypto, RBAC, 41 tests
+│   └── pos_server/         # Embedded frontend HTTP server, auto-updater, Win7-11 shortcuts, 10 tests
 ├── src-tauri/              # Tauri v1.6 desktop shell pinned for Windows 7 SP1 WebView2 109
 ├── frontend/               # Zero-dependency ES2019 UI + 58mm / 80mm / A4 offline print engine
 ├── docs/
-│   ├── screenshots/        # Fresh v1.0.5 UI screenshots used in this README
+│   ├── screenshots/        # UI screenshots used in this README
 │   └── sample_products.csv # Sample CSV template for bulk product import
 ├── scripts/                # Windows 7 build & portable launcher scripts
 └── .github/workflows/      # Native Windows 2022 matrix CI (x64 & x86, PE DLL import audit)
@@ -249,7 +260,8 @@ Browser navigation, reload (`F5`, `Ctrl+R`), zoom, print (`Ctrl+P`), and DevTool
 | :--- | :--- | :--- | :--- |
 | **Encrypted DB** | `%LOCALAPPDATA%\TilvoSmartBills\retail_pos.db.enc` | `%LOCALAPPDATA%\TilvoSmartBillsDemo\retail_pos.db.enc` | `~/.local/share/TilvoSmartBills[Demo]/retail_pos.db.enc` |
 | **DPAPI Key File** | `.dbkey.dpapi` (same folder) | `.dbkey.dpapi` (same folder) | `.dbkey` (`0600`) |
-| **Daily Backups** | `backups\` (configurable) | `backups\` (configurable) | `backups/` |
+| **Daily Backups** | `backups\` (configurable via folder picker) | `backups\` (configurable) | `backups/` |
+| **Exported Activity & App Logs** | `backups\logs\` (`user_activity_logs.csv`, daily CSV, `tilvosmartbills.log`) | `backups\logs\` | `backups/logs/` |
 | **App Logs** | `tilvosmartbills.log` (`2 MB` rotated) | `tilvosmartbills.log` | `tilvosmartbills.log` |
 | **Update Staging** | `updates\` | `updates\` | `updates/` |
 
@@ -260,12 +272,13 @@ Browser navigation, reload (`F5`, `Ctrl+R`), zoom, print (`Ctrl+P`), and DevTool
 > **Rust `1.77.2`** (`rust-toolchain.win7.toml`) is the final official Rust release with Tier-1 Windows 7 SP1 support.
 
 ```bash
-# 1. Run all 49 automated tests
-cargo test --workspace                          # 10 pos_core unit + 8 pos_server retail
-cargo test -p pos_core --features demo --test business_cases  # 23 business integration tests
-cargo test -p pos_server --features demo        # 8 pos_server demo tests
+# 1. Run all 61 automated tests
+cargo test --workspace                                        # 13 pos_core unit + 10 pos_server retail
+cargo test -p pos_core --features demo --test business_cases  # 28 business integration tests
+cargo test -p pos_server --features demo                      # 10 pos_server demo tests
 
-# 2. Check frontend JS syntax
+# 2. Lint & check frontend JS syntax
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 node --check frontend/app.js && node --check frontend/print.js && node --check frontend/api.js
 
 # 3. Build local standalone binaries (Linux or native Windows)
