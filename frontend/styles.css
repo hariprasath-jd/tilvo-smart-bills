@@ -1229,6 +1229,7 @@ table.data-table th.text-right, table.data-table td.text-right { text-align: rig
   overflow: hidden;
 }
 .modal.modal-lg { max-width: 820px; }
+.modal.modal-xl { max-width: 1040px; width: 96vw; }
 .modal-head {
   padding: 15px 18px;
   border-bottom: 1px solid var(--border);

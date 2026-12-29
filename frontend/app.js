@@ -280,9 +280,10 @@
     }, 3200);
   }
 
-  function openModal(html, large) {
+  function openModal(html, size) {
     var root = $('modal-root');
-    root.innerHTML = '<div class="modal' + (large ? ' modal-lg' : '') + '">' + html + '</div>';
+    var cls = size === 'xl' ? ' modal-xl' : (size ? ' modal-lg' : '');
+    root.innerHTML = '<div class="modal' + cls + '">' + html + '</div>';
     root.classList.remove('hidden');
   }
 
@@ -2775,7 +2776,8 @@
           '</div>' +
           '<div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Phone</th><th>GSTIN</th><th class="text-right">Billed</th><th class="text-right">Due</th><th class="text-right">Action</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
         '</div>' +
-        '<div class="modal-foot"><button type="button" class="btn" data-close-modal>Close</button></div>'
+        '<div class="modal-foot"><button type="button" class="btn" data-close-modal>Close</button></div>',
+        true
       );
       $('btn-sup-save').addEventListener('click', function () {
         var name = ($('sup-name').value || '').trim();
@@ -2853,7 +2855,7 @@
             '<button type="button" class="btn btn-sm" id="btn-po-add-row">+ Add Product Row</button>' +
           '</div>' +
           '<div class="table-wrap" style="margin-bottom:12px;">' +
-            '<table class="data-table"><thead><tr><th>Product</th><th class="text-right" style="width:95px;">Qty</th><th class="text-right" style="width:115px;">Unit Cost (Rs.)</th><th class="text-center" style="width:95px;">Update Cost</th><th class="text-right" style="width:105px;">Line Total</th><th style="width:42px;"></th></tr></thead>' +
+            '<table class="data-table"><thead><tr><th style="min-width:300px;">Product</th><th class="text-right" style="width:95px;">Qty</th><th class="text-right" style="width:120px;">Unit Cost (Rs.)</th><th class="text-center" style="width:95px;">Update Cost</th><th class="text-right" style="width:110px;">Line Total</th><th style="width:42px;"></th></tr></thead>' +
             '<tbody id="po-lines-tbody"></tbody></table>' +
           '</div>' +
           '<div class="form-grid">' +
@@ -2866,7 +2868,8 @@
         '<div class="modal-foot" style="justify-content:space-between;">' +
           '<div><span class="small muted">Bill Total:</span> <strong id="po-grand-total" style="font-size:16px;">Rs. 0.00</strong></div>' +
           '<div style="display:flex;gap:8px;"><button type="button" class="btn" data-close-modal>Cancel</button><button type="button" class="btn btn-primary" id="btn-po-save">Save &amp; Add Stock</button></div>' +
-        '</div>'
+        '</div>',
+        'xl'
       );
 
       var tbody = $('po-lines-tbody');
@@ -2886,7 +2889,7 @@
       function addPoRow(defaultIdx) {
         var tr = document.createElement('tr');
         tr.innerHTML =
-          '<td><select class="select po-row-prod">' + prodOpts + '</select></td>' +
+          '<td><select class="select po-row-prod" style="width:100%;min-width:280px;">' + prodOpts + '</select></td>' +
           '<td><input type="number" class="input tabular text-right po-row-qty" min="0.001" step="0.001" value="1" /></td>' +
           '<td><input type="number" class="input tabular text-right po-row-cost" min="0" step="0.01" value="0.00" /></td>' +
           '<td class="text-center"><input type="checkbox" class="po-row-updcost" checked title="Update product cost price in inventory" /></td>' +
@@ -3017,7 +3020,8 @@
           '<div class="small" style="font-weight:600;margin-bottom:4px;">Payment History</div>' +
           '<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Method</th><th class="text-right">Amount</th><th>Notes</th></tr></thead><tbody>' + payRows + '</tbody></table></div>' +
         '</div>' +
-        '<div class="modal-foot"><button type="button" class="btn" data-close-modal>Close</button></div>'
+        '<div class="modal-foot"><button type="button" class="btn" data-close-modal>Close</button></div>',
+        true
       );
     }).catch(function (err) { toast(err.message, 'err'); });
   }
