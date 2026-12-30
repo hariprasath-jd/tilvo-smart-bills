@@ -355,6 +355,302 @@
     trash: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="2.5 4.5 13.5 4.5"/><path d="M5.5 4.5V3a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5"/><path d="M4 4.5l.8 9a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.8-9"/></svg>'
   };
 
+  // ---- List controls: refresh, filter, columns and pages, the same on every main list ----
+  // The rows stay as the loaders draw them; this only hides the ones that are not wanted.
+
+  var tables = {};
+  var TABLE_PAGE_SIZES = [25, 50, 100];
+
+  // How many records a loader should ask for. "Load older" raises it.
+  function tableLimit(id) { return tables[id].limit; }
+
+  function setupTables() {
+    function add(id, load, filters, limits) {
+      var body = $(id);
+      var wrap = body.closest('.table-wrap');
+      var t = tables[id] = {
+        id: id, body: body, table: body.closest('table'), load: load, filterNames: filters,
+        limit: limits ? limits[0] : 0, maxLimit: limits ? limits[1] : 0,
+        page: 1, filters: {}, hidden: []
+      };
+      t.bar = document.createElement('div');
+      t.bar.className = 'tt-bar';
+      t.bar.innerHTML =
+        '<span class="small muted tt-updated"></span>' +
+        (filters.length ? '<button type="button" class="btn btn-sm" data-tt="filter" aria-expanded="false">Filter</button>' : '') +
+        '<button type="button" class="btn btn-sm" data-tt="columns" aria-expanded="false">Columns</button>' +
+        '<button type="button" class="btn btn-sm" data-tt="refresh">Refresh</button>' +
+        '<div class="tt-menu hidden"></div>';
+      t.foot = document.createElement('div');
+      t.foot.className = 'tt-foot';
+      wrap.parentNode.insertBefore(t.bar, wrap);
+      wrap.parentNode.insertBefore(t.foot, wrap.nextSibling);
+      t.menu = t.bar.querySelector('.tt-menu');
+      t.bar.addEventListener('click', function (e) { onTableBarClick(t, e); });
+      t.menu.addEventListener('change', function (e) { onTableMenuChange(t, e.target); });
+      t.foot.addEventListener('click', function (e) { onTableFootClick(t, e); });
+      t.foot.addEventListener('change', function (e) {
+        storageSet('tilvo_rows_per_page', e.target.value);
+        t.page = 1;
+        renderTable(t);
+      });
+      new MutationObserver(function () {
+        t.bar.querySelector('[data-tt=refresh]').disabled = false;
+        t.bar.querySelector('.tt-updated').textContent = body.rows.length
+          ? 'Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+        renderTable(t);
+      }).observe(body, { childList: true });
+    }
+    function customer() { loadCustomerDetailView(state.selectedCustomerId); }
+    function supplier() { loadSupplierDetailView(state.selectedSupplierId); }
+
+    add('invoices-tbody', loadInvoices, ['Cashier', 'Payment', 'Status'], [300, 50000]);
+    add('refund-requests-tbody', loadRefundRequestsView, ['Type', 'Requested By']);
+    add('inventory-tbody', loadInventory, ['GST', 'Status']);
+    add('purchases-tbody', loadStockPurchasesView, ['Supplier / Receiver', 'Status'], [300, 5000]);
+    add('movements-tbody', loadInventory, ['Reason', 'By'], [300, 50000]);
+    add('customers-tbody', loadCustomersView, ['State', 'Balance Due']);
+    add('cd-sales-tbody', customer, ['Method', 'Status']);
+    add('cd-payments-tbody', customer, ['Method', 'Recorded By']);
+    add('suppliers-page-tbody', loadSuppliersPage, ['Balance Due']);
+    add('sd-products-tbody', supplier, ['Category']);
+    add('sd-bills-tbody', supplier, ['Status']);
+    add('sd-payments-tbody', supplier, ['Method', 'Recorded By']);
+    add('dayend-history-tbody', loadDayEndView, ['Closed By'], [90, 5000]);
+    add('rep-shifts-tbody', loadShiftHistoryView, ['User', 'Status'], [100, 5000]);
+    add('expenses-tbody', loadExpensesView, ['Status'], [300, 50000]);
+    add('feedback-tbody', loadFeedbackView, ['Type', 'Status']);
+    add('categories-tbody', loadCategoriesManage, []);
+    add('users-tbody', loadUsers, ['Role', 'Status']);
+    add('backups-tbody', loadBackupsView, ['Type']);
+    add('activity-tbody', loadActivityLogsView, ['Role'], [300, 5000]);
+    add('errors-tbody', loadErrorReportsView, ['Source', 'Status']);
+
+    // A new search, date or tab starts again at the first page.
+    function firstPage(e) {
+      var el = e.target;
+      if (!el.closest || el.closest('.tt-bar, .tt-foot') || (e.type === 'click' && !el.closest('.sub-tab'))) return;
+      var panel = el.closest('.view-panel');
+      if (!panel) return;
+      eachTable(function (t) {
+        if (t.page > 1 && panel.contains(t.body)) { t.page = 1; renderTable(t); }
+      });
+    }
+    ['input', 'change', 'click'].forEach(function (type) { document.addEventListener(type, firstPage); });
+    document.addEventListener('click', function (e) {
+      eachTable(function (t) { if (!t.bar.contains(e.target)) closeTableMenu(t); });
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') eachTable(closeTableMenu);
+    });
+  }
+
+  function eachTable(fn) {
+    Object.keys(tables).forEach(function (id) { fn(tables[id]); });
+  }
+
+  // Back to the start, for the lists whose id begins with `prefix`: another customer, or another user signing in.
+  function resetTables(prefix) {
+    eachTable(function (t) {
+      if (t.id.indexOf(prefix) !== 0) return;
+      t.page = 1;
+      t.filters = {};
+      try { t.hidden = JSON.parse(storageGet(tableColumnsKey(t))) || []; } catch (_) { t.hidden = []; }
+      if (!Array.isArray(t.hidden)) t.hidden = [];
+      closeTableMenu(t);
+      renderTable(t);
+    });
+  }
+
+  function tableColumnsKey(t) {
+    return 'tilvo_cols_' + (state.user ? state.user.username : '') + '_' + t.id;
+  }
+
+  // Columns this user has. `cell` is the place in a row, which has no cell for a column hidden by role.
+  function tableColumns(t) {
+    var cell = 0;
+    return Array.prototype.map.call(t.table.tHead.rows[0].cells, function (th, i) {
+      if (th.classList.contains('hidden')) return null;
+      return { name: th.textContent.trim(), th: i, cell: cell++ };
+    }).filter(Boolean);
+  }
+
+  // What a cell counts as in a filter: "Partial (Due Rs. 40.00)" is "Partial".
+  function tableCellValue(col, row) {
+    var td = row.cells[col.cell];
+    if (!td) return '';
+    var text = ((td.querySelector('.badge') || td.firstChild || td).textContent || '').trim();
+    if (col.name === 'Balance Due') {
+      return /^Adv/.test(text) ? 'Advance' : (/[1-9]/.test(text) ? 'Balance due' : 'Nothing due');
+    }
+    if (col.name === 'Reason') text = text.split(' - ')[0]; // without the note
+    return text.replace(/\s*\(.*$/, '') || '-';
+  }
+
+  function tableRows(t) {
+    return Array.prototype.filter.call(t.body.rows, function (r) {
+      return !(r.cells.length === 1 && r.cells[0].hasAttribute('colspan')); // "Nothing found" message
+    });
+  }
+
+  function renderTable(t) {
+    var cols = tableColumns(t);
+    for (var n = 0; n < t.table.tHead.rows[0].cells.length; n++) {
+      t.table.classList.remove('tt-th-' + (n + 1), 'tt-td-' + (n + 1));
+    }
+    cols.forEach(function (c) {
+      if (t.hidden.indexOf(c.name) < 0) return;
+      t.table.classList.add('tt-th-' + (c.th + 1), 'tt-td-' + (c.cell + 1));
+    });
+
+    var rows = tableRows(t);
+    var active = cols.filter(function (c) { return t.filters[c.name]; });
+    var shown = !active.length ? rows : rows.filter(function (r) {
+      return active.every(function (c) { return tableCellValue(c, r) === t.filters[c.name]; });
+    });
+    var size = Number(storageGet('tilvo_rows_per_page'));
+    if (TABLE_PAGE_SIZES.indexOf(size) < 0) size = TABLE_PAGE_SIZES[0];
+    var pages = Math.max(1, Math.ceil(shown.length / size));
+    t.page = Math.min(t.page, pages);
+    var from = (t.page - 1) * size;
+    if (shown !== rows || rows.length > size) {
+      rows.forEach(function (r) { r.classList.add('tt-off'); });
+      shown.slice(from, from + size).forEach(function (r) { r.classList.remove('tt-off'); });
+    } else {
+      rows.forEach(function (r) { r.classList.remove('tt-off'); });
+    }
+
+    var filterBtn = t.bar.querySelector('[data-tt=filter]');
+    if (filterBtn) {
+      filterBtn.textContent = 'Filter' + (active.length ? ' (' + active.length + ')' : '');
+      filterBtn.classList.toggle('btn-amber', active.length > 0);
+    }
+    var hiddenCount = cols.filter(function (c) { return t.hidden.indexOf(c.name) >= 0; }).length;
+    t.bar.querySelector('[data-tt=columns]').textContent = 'Columns' + (hiddenCount ? ' (' + (cols.length - hiddenCount) + '/' + cols.length + ')' : '');
+
+    var more = t.limit && rows.length >= t.limit;
+    var canLoad = more && t.limit < t.maxLimit;
+    var button = function (act, label, off) {
+      return '<button type="button" class="btn btn-sm" data-tt="' + act + '"' + (off ? ' disabled' : '') + '>' + label + '</button>';
+    };
+    t.foot.innerHTML = !rows.length ? '' :
+      '<span class="small">' +
+        (shown.length
+          ? (from + 1) + '-' + Math.min(from + size, shown.length) + ' of ' + shown.length + (active.length ? ' matching' : '')
+          : 'Nothing matches the filter') +
+        (more ? ' <span class="muted">(latest ' + rows.length + ' records loaded)</span>' : '') +
+      '</span>' +
+      (active.length ? button('clear', 'Clear filter') : '') +
+      (canLoad ? button('older', 'Load older') : '') +
+      (rows.length > TABLE_PAGE_SIZES[0]
+        ? '<span class="tt-pages">' +
+            '<label class="small">Rows <select class="select">' + TABLE_PAGE_SIZES.map(function (n) {
+              return '<option' + (n === size ? ' selected' : '') + '>' + n + '</option>';
+            }).join('') + '</select></label>' +
+            button('prev', 'Previous', t.page <= 1) +
+            '<span class="small">Page ' + t.page + ' of ' + pages + '</span>' +
+            button('next', 'Next', t.page >= pages) +
+          '</span>'
+        : '');
+  }
+
+  function closeTableMenu(t) {
+    if (t.menu.classList.contains('hidden')) return;
+    t.menu.classList.add('hidden');
+    t.menu.innerHTML = '';
+    t.bar.querySelectorAll('[aria-expanded]').forEach(function (b) { b.setAttribute('aria-expanded', 'false'); });
+  }
+
+  function onTableBarClick(t, e) {
+    var btn = e.target.closest('[data-tt]');
+    if (!btn) return;
+    var act = btn.getAttribute('data-tt');
+    if (act === 'refresh') {
+      closeTableMenu(t);
+      btn.disabled = true; // until the new rows arrive, or for a while if they do not
+      setTimeout(function () { btn.disabled = false; }, 5000);
+      return t.load();
+    }
+    if (act === 'all-columns') {
+      t.hidden = [];
+      storageRemove(tableColumnsKey(t));
+      closeTableMenu(t);
+      return renderTable(t);
+    }
+    if (act === 'clear') {
+      t.filters = {};
+      t.page = 1;
+      closeTableMenu(t);
+      return renderTable(t);
+    }
+    var wasOpen = btn.getAttribute('aria-expanded') === 'true';
+    closeTableMenu(t);
+    if (wasOpen) return;
+    btn.setAttribute('aria-expanded', 'true');
+    t.menu.innerHTML = act === 'filter' ? tableFilterHtml(t) : tableColumnsHtml(t);
+    t.menu.classList.remove('hidden');
+    var first = t.menu.querySelector('select, input');
+    if (first) first.focus();
+  }
+
+  function tableFilterHtml(t) {
+    var rows = tableRows(t);
+    return tableColumns(t).filter(function (c) { return t.filterNames.indexOf(c.name) >= 0; }).map(function (c) {
+      var values = t.filters[c.name] ? [t.filters[c.name]] : [];
+      var seen = {};
+      values.forEach(function (v) { seen['v' + v] = true; });
+      rows.forEach(function (r) {
+        var v = tableCellValue(c, r);
+        if (!seen['v' + v]) { seen['v' + v] = true; values.push(v); }
+      });
+      values.sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true }); });
+      return '<label class="field"><span>' + esc(c.name) + '</span><select class="select" data-tt-filter="' + esc(c.name) + '"><option value="">All</option>' +
+        values.map(function (v) {
+          return '<option value="' + esc(v) + '"' + (t.filters[c.name] === v ? ' selected' : '') + '>' + esc(v) + '</option>';
+        }).join('') + '</select></label>';
+    }).join('') + '<button type="button" class="btn btn-sm" data-tt="clear">Clear filter</button>';
+  }
+
+  function tableColumnsHtml(t) {
+    return tableColumns(t).filter(function (c) { return c.name !== 'Actions'; }).map(function (c) {
+      return '<label class="tt-check"><input type="checkbox" data-tt-col="' + esc(c.name) + '"' + (t.hidden.indexOf(c.name) < 0 ? ' checked' : '') + ' /> ' + esc(c.name) + '</label>';
+    }).join('') + '<button type="button" class="btn btn-sm" data-tt="all-columns">Show all</button>';
+  }
+
+  function onTableMenuChange(t, el) {
+    if (el.hasAttribute('data-tt-filter')) {
+      t.filters[el.getAttribute('data-tt-filter')] = el.value;
+      t.page = 1;
+      return renderTable(t);
+    }
+    if (!t.menu.querySelector('[data-tt-col]:checked')) {
+      el.checked = true;
+      return toast('Keep at least one column', 'warn');
+    }
+    var name = el.getAttribute('data-tt-col');
+    t.hidden = t.hidden.filter(function (n) { return n !== name; });
+    if (!el.checked) t.hidden.push(name);
+    storageSet(tableColumnsKey(t), JSON.stringify(t.hidden));
+    renderTable(t);
+  }
+
+  function onTableFootClick(t, e) {
+    var btn = e.target.closest('[data-tt]');
+    if (!btn) return;
+    var act = btn.getAttribute('data-tt');
+    if (act === 'older') {
+      btn.disabled = true;
+      t.limit = Math.min(t.limit * 4, t.maxLimit);
+      return t.load();
+    }
+    if (act === 'clear') { t.filters = {}; t.page = 1; }
+    else t.page += act === 'next' ? 1 : -1;
+    renderTable(t);
+    // The button was drawn again: keep the keyboard on it.
+    var again = t.foot.querySelector('[data-tt=' + act + ']');
+    if (again) again.focus();
+  }
+
   function isModalOpen() {
     return !$('modal-root').classList.contains('hidden');
   }
@@ -852,6 +1148,8 @@
       else el.classList.add('hidden');
     });
 
+    resetTables('');
+
     if (!isAdmin()) {
       state.setTab = 'appearance';
     } else if (!isSuperAdmin() && (state.setTab === 'users' || state.setTab === 'backup' || state.setTab === 'logs')) {
@@ -973,6 +1271,8 @@
       view = 'pos';
     }
     state.activeView = view;
+    if (view === 'customer-detail') resetTables('cd-');
+    if (view === 'supplier-detail') resetTables('sd-');
     if ($('app-page-title')) $('app-page-title').textContent = VIEW_TITLES[view] || 'Tilvo Smart Bills';
     document.querySelectorAll('.nav-btn').forEach(function (btn) {
       var navView = btn.getAttribute('data-view');
@@ -2597,7 +2897,7 @@
       search: $('inv-search').value,
       from: fromVal,
       to: toVal,
-      limit: 150
+      limit: tableLimit('invoices-tbody')
     }).then(function (rows) {
       var tb = $('invoices-tbody');
       if (!rows.length) {
@@ -3009,7 +3309,7 @@
         return;
       }
       // Totals above cover every bill; only the newest rows are drawn to stay fast on old PCs.
-      var MAX_ROWS = 300;
+      var MAX_ROWS = tableLimit('purchases-tbody');
       tb.innerHTML = list.slice(0, MAX_ROWS).map(function (p) {
         var isVoid = p.status === 'voided';
         var stBadge = p.status === 'paid'
@@ -3041,9 +3341,7 @@
             '</td>' +
           '</tr>'
         );
-      }).join('') + (list.length > MAX_ROWS
-        ? '<tr><td colspan="9" class="text-center muted small">Showing the latest ' + MAX_ROWS + ' of ' + list.length + ' bills. Search or pick dates to find older ones.</td></tr>'
-        : '');
+      }).join('');
       tb.querySelectorAll('[data-po-sup]').forEach(function (a) {
         a.addEventListener('click', function (ev) {
           ev.preventDefault();
@@ -4154,7 +4452,7 @@
     }
 
     if (isMoves) {
-      api.listStockMovements(150).then(function (rows) {
+      api.listStockMovements(tableLimit('movements-tbody')).then(function (rows) {
         var tb = $('movements-tbody');
         if (!rows.length) {
           tb.innerHTML = '<tr><td colspan="7" class="text-center muted" style="padding:24px;">No stock movements recorded yet.</td></tr>';
@@ -5109,7 +5407,7 @@
     if (dtInput && !dtInput.value) dtInput.value = dateVal;
     Promise.all([
       api.previewDayEnd(dateVal),
-      api.listDayCloses(90)
+      api.listDayCloses(tableLimit('dayend-history-tbody'))
     ]).then(function (results) {
       var p = results[0];
       var hist = results[1] || [];
@@ -5182,7 +5480,7 @@
   function loadShiftHistoryView() {
     if (!isAdmin()) return;
     renderReportSubTabs();
-    api.listShifts(60).then(function (rows) {
+    api.listShifts(tableLimit('rep-shifts-tbody')).then(function (rows) {
       var list = rows || [];
       var tb = $('rep-shifts-tbody');
       if (!tb) return;
@@ -5301,7 +5599,7 @@
       category: $('exp-cat-filter').value,
       from: fromVal,
       to: toVal,
-      limit: 250
+      limit: tableLimit('expenses-tbody')
     }).then(function (rows) {
       var list = rows || [];
       var totalBilled = 0;
@@ -5319,7 +5617,7 @@
           dueCount += 1;
         }
       });
-      var truncNote = list.length >= 250 ? ' (first 250)' : '';
+      var truncNote = list.length >= tableLimit('expenses-tbody') ? ' (latest ' + list.length + ')' : '';
       $('exp-kpis').innerHTML =
         '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">' + list.length + ' bill(s)' + truncNote + '</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(totalPaid) + '</div><div class="kpi-sub">Installments paid so far</div></div>' +
@@ -6125,7 +6423,7 @@
       action: $('act-action-filter') && $('act-action-filter').value !== 'all' ? $('act-action-filter').value : '',
       from: $('act-from') ? $('act-from').value : '',
       to: $('act-to') ? $('act-to').value : '',
-      limit: 300
+      limit: tableLimit('activity-tbody')
     }).then(function (rows) {
       var tb = $('activity-tbody');
       if (!tb) return;
@@ -6376,6 +6674,7 @@
   // ---------------------------------------------------------------------------
 
   function bindEvents() {
+    setupTables();
     $('setup-form').addEventListener('submit', function (e) {
       e.preventDefault();
       var errEl = $('setup-error');
@@ -7177,7 +7476,6 @@
     if ($('btn-act-refresh')) $('btn-act-refresh').addEventListener('click', loadActivityLogsView);
     if ($('act-user-filter')) $('act-user-filter').addEventListener('change', loadActivityLogsView);
     if ($('act-action-filter')) $('act-action-filter').addEventListener('change', loadActivityLogsView);
-    if ($('btn-err-refresh')) $('btn-err-refresh').addEventListener('click', loadErrorReportsView);
     if ($('btn-err-save-token')) {
       $('btn-err-save-token').addEventListener('click', function () {
         var tok = ($('err-issue-token') && $('err-issue-token').value || '').trim();

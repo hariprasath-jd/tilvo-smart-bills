@@ -714,6 +714,41 @@ table.data-table tbody tr:last-child td { border-bottom: none; }
 table.data-table tbody tr:hover { background: var(--surface-alt); }
 table.data-table th.text-right, table.data-table td.text-right { text-align: right; }
 
+/* ---- List controls (see setupTables in app.js) ---- */
+.tt-bar { position: relative; display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-bottom: 8px; }
+.tt-updated { margin-right: auto; }
+.tt-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 14px; min-height: 30px; }
+.tt-pages { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.tt-pages .select { width: 68px; height: 28px; padding: 2px 6px; font-size: 12px; }
+.tt-bar:has(+ .hidden), .hidden + .tt-foot { display: none; }
+.tt-menu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 30;
+  min-width: 210px;
+  margin-top: 4px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.18);
+}
+.tt-check { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.data-table tr.tt-off { display: none; }
+.data-table.tt-th-1 > thead > tr > th:nth-child(1), .data-table.tt-td-1 > tbody > tr > td:nth-child(1):not([colspan]),
+.data-table.tt-th-2 > thead > tr > th:nth-child(2), .data-table.tt-td-2 > tbody > tr > td:nth-child(2):not([colspan]),
+.data-table.tt-th-3 > thead > tr > th:nth-child(3), .data-table.tt-td-3 > tbody > tr > td:nth-child(3):not([colspan]),
+.data-table.tt-th-4 > thead > tr > th:nth-child(4), .data-table.tt-td-4 > tbody > tr > td:nth-child(4):not([colspan]),
+.data-table.tt-th-5 > thead > tr > th:nth-child(5), .data-table.tt-td-5 > tbody > tr > td:nth-child(5):not([colspan]),
+.data-table.tt-th-6 > thead > tr > th:nth-child(6), .data-table.tt-td-6 > tbody > tr > td:nth-child(6):not([colspan]),
+.data-table.tt-th-7 > thead > tr > th:nth-child(7), .data-table.tt-td-7 > tbody > tr > td:nth-child(7):not([colspan]),
+.data-table.tt-th-8 > thead > tr > th:nth-child(8), .data-table.tt-td-8 > tbody > tr > td:nth-child(8):not([colspan]),
+.data-table.tt-th-9 > thead > tr > th:nth-child(9), .data-table.tt-td-9 > tbody > tr > td:nth-child(9):not([colspan]) { display: none; }
+
 /* ---- POS Split Layout ---- */
 .pos-catalog {
   flex: 1;
