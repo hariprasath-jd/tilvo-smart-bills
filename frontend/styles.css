@@ -1574,6 +1574,9 @@ table.data-table td.text-center.muted[colspan] { padding: 34px 16px; }
 }
 .kpi-sub { margin-top: 2px; font-size: 11.5px; color: var(--ink-3); }
 .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+/* Figures in lakhs still fit, or scroll inside their own card */
+.two-col > .card { overflow-x: auto; }
+.two-col table.data-table th, .two-col table.data-table td { padding-left: 7px; padding-right: 7px; }
 .pay-bar { display: flex; gap: 2px; height: 14px; border-radius: var(--radius-full); overflow: hidden; background: var(--default); margin: 10px 0 12px; }
 .pay-bar-seg.pm-cash { background: #0d7a5f; }
 .pay-bar-seg.pm-upi { background: #1d4ed8; }
