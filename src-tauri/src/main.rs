@@ -189,6 +189,24 @@ fn api_upsert_customer(state: State<'_, AppState>, token: String, payload: Upser
 }
 
 #[tauri::command]
+fn api_record_customer_payment(
+    state: State<'_, AppState>,
+    token: String,
+    payload: pos_core::models::RecordCustomerPaymentRequest,
+) -> Result<Customer, String> {
+    state.svc.record_customer_payment(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_void_customer_payment(
+    state: State<'_, AppState>,
+    token: String,
+    payload: pos_core::models::VoidPaymentRequest,
+) -> Result<Customer, String> {
+    state.svc.void_customer_payment(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
 fn api_delete_customer(state: State<'_, AppState>, token: String, id: i64) -> Result<(), String> {
     state.svc.delete_customer(&token, id).map_err(map_err)
 }
@@ -703,6 +721,8 @@ fn main() {
             api_get_customer_detail,
             api_upsert_customer,
             api_delete_customer,
+            api_record_customer_payment,
+            api_void_customer_payment,
             api_quote,
             api_checkout,
             api_list_sales,

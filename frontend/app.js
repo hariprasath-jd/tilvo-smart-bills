@@ -4619,11 +4619,32 @@
     });
   }
 
+  function openOpeningPaymentModal(c, onDone) {
+    openReceiveModal('Collect Opening Balance', 'Opening balance of <strong>' + esc(c.name) + '</strong>', c.opening_due_paise, function (pay) {
+      pay.customer_id = c.id;
+      return api.recordCustomerPayment(pay).then(function (saved) {
+        toast('Recorded ' + money(pay.amount_paise) + ' for ' + saved.name + (saved.opening_due_paise === 0 ? ' (Opening balance cleared!)' : ''), 'ok');
+        return saved;
+      });
+    }, onDone);
+  }
+
   function openSalePaymentModal(saleId, invoiceNo, balanceDuePaise, onDone) {
+    openReceiveModal('Record Installment Payment', 'Invoice <strong class="mono">' + esc(invoiceNo) + '</strong>', balanceDuePaise, function (pay) {
+      pay.sale_id = saleId;
+      return api.recordSalePayment(pay).then(function (updated) {
+        toast('Recorded ' + money(pay.amount_paise) + ' for ' + updated.invoice_no + (updated.balance_due_paise === 0 ? ' (Fully Paid!)' : ''), 'ok');
+        return updated;
+      });
+    }, onDone);
+  }
+
+  // `whatHtml` must already be escaped. `send` gets the payment and returns the promise of the saved record.
+  function openReceiveModal(title, whatHtml, balanceDuePaise, send, onDone) {
     openModal(
-      '<div class="modal-head"><h3>Record Installment Payment</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
+      '<div class="modal-head"><h3>' + esc(title) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
-        '<p class="small" style="margin-top:0;">Invoice <strong class="mono">' + esc(invoiceNo) + '</strong> &mdash; Remaining Balance: <strong class="tabular" style="color:var(--danger);">' + money(balanceDuePaise) + '</strong></p>' +
+        '<p class="small" style="margin-top:0;">' + whatHtml + ' &mdash; Remaining Balance: <strong class="tabular" style="color:var(--danger);">' + money(balanceDuePaise) + '</strong></p>' +
         '<div class="form-grid">' +
           '<div class="field"><label for="spay-amt">Amount Received (Rs.) *</label><input id="spay-amt" class="input tabular" type="number" step="any" min="0.01" max="' + (balanceDuePaise / 100).toFixed(2) + '" value="' + (balanceDuePaise / 100).toFixed(2) + '" /></div>' +
           '<div class="field"><label for="spay-method">Payment Method</label><select id="spay-method" class="select"><option value="cash">CASH</option><option value="upi">UPI</option><option value="card">CARD</option><option value="bank">BANK</option></select></div>' +
@@ -4643,15 +4664,13 @@
       if (amtP > balanceDuePaise) return toast('Amount exceeds remaining balance of ' + money(balanceDuePaise), 'warn');
       var btn = $('btn-spay-save');
       btn.disabled = true;
-      api.recordSalePayment({
-        sale_id: saleId,
+      send({
         amount_paise: amtP,
         payment_method: $('spay-method').value,
         paid_at: $('spay-date').value || todayIso(),
         notes: $('spay-notes').value || ''
       }).then(function (updated) {
         closeModal();
-        toast('Recorded ' + money(amtP) + ' for ' + updated.invoice_no + (updated.balance_due_paise === 0 ? ' (Fully Paid!)' : ''), 'ok');
         if (typeof onDone === 'function') onDone(updated);
       }).catch(function (err) {
         btn.disabled = false;
@@ -4677,7 +4696,7 @@
         $('cust-kpis').innerHTML =
           '<div class="kpi-card"><div class="kpi-label">Customers</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Registered customer profiles</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(totalSpent) + '</div><div class="kpi-sub">Lifetime customer sales</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Unpaid Receivables</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Pending installment dues</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Unpaid Receivables</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Unpaid bills and opening balances</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Accounts with Due</div><div class="kpi-value">' + dueCustomers + '</div><div class="kpi-sub">Click a row to collect</div></div>';
       }
       var tb = $('customers-tbody');
@@ -4694,7 +4713,8 @@
             '<td class="mono small">' + esc(c.gstin || '-') + '</td>' +
             '<td>' + esc(c.state_code || '-') + '</td>' +
             '<td class="text-right tabular"><strong>' + money(c.total_spent_paise) + '</strong></td>' +
-            '<td class="text-right tabular">' + (due > 0 ? '<span class="badge badge-red">' + money(due) + ' (' + (c.unpaid_bill_count || 0) + ')</span>' : '<span class="badge badge-gray">Rs. 0.00</span>') + '</td>' +
+            '<td class="text-right tabular">' + (due > 0 ? '<span class="badge badge-red">' + money(due) + (c.unpaid_bill_count ? ' (' + c.unpaid_bill_count + ')' : '') + '</span>' +
+              (c.opening_due_paise > 0 ? '<div class="small muted">Opening: ' + money(c.opening_due_paise) + '</div>' : '') : '<span class="badge badge-gray">Rs. 0.00</span>') + '</td>' +
             '<td class="text-right" style="white-space:nowrap;">' +
               '<button type="button" class="btn btn-sm btn-primary" data-open-cust="' + c.id + '">View</button> ' +
               '<button type="button" class="btn btn-sm" data-edit-cust="' + c.id + '">Edit</button>' +
@@ -4751,16 +4771,31 @@
         $('cd-kpis').innerHTML =
           '<div class="kpi-card"><div class="kpi-label">Total Purchases</div><div class="kpi-value">' + d.total_bills + '</div><div class="kpi-sub">Active bills</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(d.total_spent_paise) + '</div><div class="kpi-sub">Lifetime billed value</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(d.total_paid_paise) + '</div><div class="kpi-sub">' + (d.payments || []).length + ' payment entries</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (d.total_due_paise > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(d.total_due_paise) + '</div><div class="kpi-sub">' + d.unpaid_bill_count + ' unpaid/partial bill(s)</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(d.total_paid_paise) + '</div><div class="kpi-sub">' + ((d.payments || []).length + (d.opening_payments || []).length) + ' payment entries</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (d.total_due_paise > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(d.total_due_paise) + '</div><div class="kpi-sub">' + d.unpaid_bill_count + ' unpaid/partial bill(s)' + (c.opening_due_paise > 0 ? ' + opening balance' : '') + '</div></div>';
       }
       var allSales = d.sales || [];
       var shownSales = state.cdTab === 'unpaid'
         ? allSales.filter(function (s) { return s.status === 'completed' && (s.balance_due_paise || 0) > 0; })
         : allSales;
       var stb = $('cd-sales-tbody');
+      // The opening balance is listed with the bills, as the oldest entry.
+      var showOpening = state.cdTab === 'unpaid' ? c.opening_due_paise > 0 : c.opening_balance_paise > 0;
+      var openingRow = !showOpening ? '' :
+        '<tr>' +
+          '<td><strong>Opening Balance</strong></td>' +
+          '<td class="small">' + esc(c.opening_balance_date || '-') + '</td>' +
+          '<td>-</td>' +
+          '<td class="text-right tabular"><strong>' + money(c.opening_balance_paise) + '</strong></td>' +
+          '<td class="text-right tabular">' + money(c.opening_balance_paise - c.opening_due_paise) + '</td>' +
+          '<td class="text-right tabular" style="' + (c.opening_due_paise > 0 ? 'color:var(--danger);font-weight:700;' : '') + '">' + money(c.opening_due_paise) + '</td>' +
+          '<td>' + (c.opening_due_paise <= 0 ? '<span class="badge badge-green">Paid</span>'
+            : c.opening_due_paise < c.opening_balance_paise ? '<span class="badge badge-amber">Partial</span>'
+            : '<span class="badge badge-red">Unpaid</span>') + '</td>' +
+          '<td class="text-right">' + (c.opening_due_paise > 0 ? '<button type="button" class="btn btn-sm btn-amber" id="btn-cd-opening-pay">Collect Payment</button>' : '') + '</td>' +
+        '</tr>';
       if (stb) {
-        if (!shownSales.length) {
+        if (!shownSales.length && !showOpening) {
           stb.innerHTML = '<tr><td colspan="8" class="text-center muted" style="padding:20px;">' +
             (state.cdTab === 'unpaid' ? 'No unpaid or partial bills for this customer.' : 'No purchases recorded yet.') + '</td></tr>';
         } else {
@@ -4786,7 +4821,12 @@
                 '</td>' +
               '</tr>'
             );
-          }).join('');
+          }).join('') + openingRow;
+          if ($('btn-cd-opening-pay')) {
+            $('btn-cd-opening-pay').addEventListener('click', function () {
+              openOpeningPaymentModal(c, function () { loadCustomerDetailView(customerId); loadCoreData(); });
+            });
+          }
           stb.querySelectorAll('[data-cd-receipt]').forEach(function (b) {
             b.addEventListener('click', function () {
               api.getSale(Number(b.getAttribute('data-cd-receipt'))).then(function (sale) { openReceiptModal(sale); }).catch(function (err) { showError(err); });
@@ -4806,7 +4846,11 @@
       }
 
       var ptb = $('cd-payments-tbody');
-      var pays = d.payments || [];
+      var pays = (d.payments || []).concat((d.opening_payments || []).map(function (p) {
+        return Object.assign({ opening: true, invoice_no: 'Opening Balance' }, p);
+      })).sort(function (a, b) {
+        return a.paid_at === b.paid_at ? (a.created_at < b.created_at ? 1 : -1) : (a.paid_at < b.paid_at ? 1 : -1);
+      });
       if (ptb) {
         if (!pays.length) {
           ptb.innerHTML = '<tr><td colspan="6" class="text-center muted" style="padding:20px;">No payment records yet.</td></tr>';
@@ -4822,7 +4866,7 @@
                 '<td class="text-right tabular"><strong>' + money(p.amount_paise) + '</strong></td>' +
                 '<td class="small">' + esc(pv ? (p.void_reason || p.notes || 'Voided') : (p.notes || '-')) + '</td>' +
                 '<td class="small" style="text-decoration:none;white-space:nowrap;">' + esc(p.created_by || '-') +
-                  (canVoid ? ' <button type="button" class="btn btn-sm" style="color:var(--danger);margin-left:6px;" data-void-salepay="' + p.id + '">Void</button>' : '') +
+                  (canVoid ? ' <button type="button" class="btn btn-sm" style="color:var(--danger);margin-left:6px;" data-void-salepay="' + p.id + '"' + (p.opening ? ' data-opening="1"' : '') + '>Void</button>' : '') +
                 '</td>' +
               '</tr>'
             );
@@ -4830,12 +4874,13 @@
           ptb.querySelectorAll('[data-void-salepay]').forEach(function (b) {
             b.addEventListener('click', function () {
               var payId = Number(b.getAttribute('data-void-salepay'));
+              var opening = b.hasAttribute('data-opening');
               promptReasonModal(
                 'Void Customer Payment',
-                'This will reverse this payment entry and restore the invoice balance due.',
+                'This will reverse this payment entry and restore the ' + (opening ? 'opening' : 'invoice') + ' balance due.',
                 'Void Payment',
                 function (reason, enable) {
-                  api.voidSalePayment({ payment_id: payId, reason: reason }).then(function () {
+                  (opening ? api.voidCustomerPayment : api.voidSalePayment)({ payment_id: payId, reason: reason }).then(function () {
                     closeModal();
                     toast('Customer payment voided', 'ok');
                     loadCustomerDetailView(state.selectedCustomerId);
@@ -4867,6 +4912,10 @@
           '<div class="field"><label>GSTIN</label><input id="mc-gstin" class="input mono" value="' + esc(c ? c.gstin : '') + '" /></div>' +
           '<div class="field"><label>State Code (e.g. 29)</label><input id="mc-state" class="input" maxlength="2" value="' + esc(c ? c.state_code : (state.settings ? state.settings.state_code : '')) + '" /></div>' +
           '<div class="field span-2"><label>Address</label><input id="mc-addr" class="input" value="' + esc(c ? c.address : '') + '" /></div>' +
+          (isAdmin()
+            ? '<div class="field"><label for="mc-ob">Opening Balance (Rs.)</label><input id="mc-ob" class="input tabular" type="number" min="0" step="any" value="' + (c && c.opening_balance_paise ? (c.opening_balance_paise / 100).toFixed(2) : '') + '" placeholder="0.00" /><span class="small muted">What this customer already owes you from before.</span></div>' +
+              '<div class="field"><label for="mc-ob-date">As of Date</label><input id="mc-ob-date" class="input" type="date" max="' + esc(todayIso()) + '" value="' + esc(c && c.opening_balance_paise ? c.opening_balance_date : todayIso()) + '" /></div>'
+            : '') +
         '</div>' +
       '</div>' +
       '<div class="modal-foot">' +
@@ -4878,6 +4927,12 @@
     setTimeout(function () { if ($('mc-name')) $('mc-name').focus(); }, 40);
     $('mc-save').addEventListener('click', function () {
       var btn = $('mc-save');
+      var obPaise = null;
+      if ($('mc-ob')) {
+        obPaise = Math.round(Number($('mc-ob').value || 0) * 100);
+        // A half-typed number reads as empty: do not save that as zero.
+        if ($('mc-ob').validity.badInput || !isFinite(obPaise) || obPaise < 0) return toast('Opening balance must be 0 or greater', 'warn');
+      }
       btn.disabled = true;
       api.upsertCustomer({
         id: c ? c.id : null,
@@ -4886,7 +4941,9 @@
         email: $('mc-email').value,
         gstin: $('mc-gstin').value,
         state_code: $('mc-state').value,
-        address: $('mc-addr').value
+        address: $('mc-addr').value,
+        opening_balance_paise: obPaise,
+        opening_balance_date: obPaise === null ? null : (obPaise > 0 ? $('mc-ob-date').value : '')
       }).then(function (saved) {
         closeModal();
         if (typeof onSaved === 'function') {
@@ -4902,7 +4959,7 @@
     });
     if (editing && isAdmin()) {
       $('mc-del').addEventListener('click', function () {
-        confirmDialog('Delete customer "' + c.name + '"? Customers linked to invoices or held bills cannot be deleted.', function () {
+        confirmDialog('Delete customer "' + c.name + '"? Customers linked to invoices, held bills or an opening balance cannot be deleted.', function () {
           var delBtn = $('mc-del');
           delBtn.disabled = true;
           api.deleteCustomer(c.id).then(function () {

@@ -995,6 +995,16 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Post, "/api/customers/upsert") => read_json::<UpsertCustomerRequest>(&mut req)
             .and_then(|b| svc.upsert_customer(&token, b))
             .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/customers/payment") => {
+            read_json::<pos_core::models::RecordCustomerPaymentRequest>(&mut req)
+                .and_then(|b| svc.record_customer_payment(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Post, "/api/customers/payments/void") => {
+            read_json::<pos_core::models::VoidPaymentRequest>(&mut req)
+                .and_then(|b| svc.void_customer_payment(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
         (Method::Post, "/api/customers/delete") => read_json::<IdReq>(&mut req)
             .and_then(|b| svc.delete_customer(&token, b.id))
             .map(|_| json!({ "ok": true })),

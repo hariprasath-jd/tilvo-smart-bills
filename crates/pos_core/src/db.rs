@@ -1054,6 +1054,8 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
     }
     for (tbl, col, ddl) in [
         ("stock_purchase_items", "discount_paise", "INTEGER NOT NULL DEFAULT 0"),
+        ("customers", "opening_balance_paise", "INTEGER NOT NULL DEFAULT 0 CHECK (opening_balance_paise >= 0)"),
+        ("customers", "opening_balance_date", "TEXT NOT NULL DEFAULT ''"),
         ("stock_purchases", "extra_expense_paise", "INTEGER NOT NULL DEFAULT 0"),
         ("stock_purchases", "extra_expense_note", "TEXT NOT NULL DEFAULT ''"),
     ] {
@@ -1084,7 +1086,24 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
             FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE RESTRICT
         );
         CREATE INDEX IF NOT EXISTS idx_supplier_payments_sup ON supplier_payments(supplier_id);
-        CREATE INDEX IF NOT EXISTS idx_supplier_payments_date ON supplier_payments(paid_at);",
+        CREATE INDEX IF NOT EXISTS idx_supplier_payments_date ON supplier_payments(paid_at);
+
+        CREATE TABLE IF NOT EXISTS customer_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_id INTEGER NOT NULL,
+            amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+            payment_method TEXT NOT NULL,
+            paid_at TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            voided_at TEXT NOT NULL DEFAULT '',
+            void_reason TEXT NOT NULL DEFAULT '',
+            voided_by TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT
+        );
+        CREATE INDEX IF NOT EXISTS idx_customer_payments_cust ON customer_payments(customer_id);
+        CREATE INDEX IF NOT EXISTS idx_customer_payments_date ON customer_payments(paid_at);",
     )?;
 
     conn.execute(
