@@ -31,6 +31,25 @@ static ACTIVE_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 static UNAUTH_ERR_RATE: Mutex<Vec<std::time::Instant>> = Mutex::new(Vec::new());
 const MAX_CONCURRENT_REQUESTS: usize = 64;
 
+/// The release build has no console on Windows, so without this a failed start shows nothing.
+fn fatal_startup(message: &str, detail: &str) -> ! {
+    eprintln!("{} ({})", message, detail);
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        }
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let text = wide(&format!("{}\n\nDetails: {}", message, detail));
+        let caption = wide("Tilvo Smart Bills");
+        const MB_ICONERROR: u32 = 0x10;
+        // SAFETY: both strings are NUL-terminated and outlive the call; a null owner is allowed.
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_ICONERROR) };
+    }
+    std::process::exit(1)
+}
+
 struct RequestGuard;
 impl Drop for RequestGuard {
     fn drop(&mut self) {
@@ -274,11 +293,11 @@ fn error_response(db_path: &str, err: PosError) -> Response<std::io::Cursor<Vec<
         PosError::Validation(_) | PosError::Csv(_) | PosError::Json(_) => (400, err.to_string()),
         PosError::Database(_) => {
             log_event(db_path, "ERROR", "DB", &format!("Internal database error: {}", err));
-            (500, "Internal database error".to_string())
+            (500, "The database could not complete this. Please try again. If it keeps happening, restart Tilvo Smart Bills.".to_string())
         }
         PosError::Io(_) => {
             log_event(db_path, "ERROR", "IO", &format!("File I/O error: {}", err));
-            (500, "File I/O error".to_string())
+            (500, "The data file could not be read or written. Check that the disk is not full, then try again.".to_string())
         }
     };
     json_response(status, json!({ "error": msg }))
@@ -628,6 +647,18 @@ fn build_update_status(ctx: &AppCtx, is_admin: bool) -> Value {
     out
 }
 
+/// Runs `f` and turns a panic into `None`, so one fault cannot take down a request without a
+/// reply or silently end a background job. The panic hook has already written crash.log.
+fn guarded<T>(db_path: &str, what: &str, f: impl FnOnce() -> T) -> Option<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            log_event(db_path, "ERROR", "PANIC", &format!("Recovered from a crash in {}", what));
+            None
+        }
+    }
+}
+
 fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String, String>) {
     let svc = &ctx.svc;
     let method = req.method().clone();
@@ -638,7 +669,7 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         return;
     }
 
-    let result: Result<Value, PosError> = match (method, path) {
+    let result: Option<Result<Value, PosError>> = guarded(svc.db_path(), path, || match (method, path) {
         (Method::Get, "/api/health") => Ok(json!({
             "ok": true,
             "mode": "server",
@@ -1546,11 +1577,15 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         }),
 
         _ => Err(PosError::NotFound(format!("Unknown endpoint: {}", path))),
-    };
+    });
 
     let resp = match result {
-        Ok(val) => json_response(200, val),
-        Err(e) => error_response(svc.db_path(), e),
+        Some(Ok(val)) => json_response(200, val),
+        Some(Err(e)) => error_response(svc.db_path(), e),
+        None => json_response(
+            500,
+            json!({ "error": "Something went wrong inside the app. Check whether your last change was saved before trying again." }),
+        ),
     };
     let _ = req.respond(resp);
 }
@@ -1938,7 +1973,7 @@ fn main() {
         Ok(s) => s,
         Err(e) => {
             log_event(&db_path, "ERROR", "SYSTEM", &format!("Failed to bind {}: {}", bind_addr, e));
-            panic!("Failed to start POS HTTP server: {}", e);
+            fatal_startup("Tilvo Smart Bills could not start its billing server. Restart the computer and open the app again.", &e.to_string());
         }
     };
 
@@ -1959,7 +1994,7 @@ fn main() {
         Ok(s) => Arc::new(s),
         Err(e) => {
             log_event(&db_path, "ERROR", "SYSTEM", &format!("Failed to open SQLite DB {}: {}", db_path, e));
-            panic!("Failed to open POS SQLite database: {}", e);
+            fatal_startup("Tilvo Smart Bills could not open its data file. Do not delete anything. Close other copies of the app, check that the disk is not full, then try again.", &e.to_string());
         }
     };
 
@@ -2100,9 +2135,11 @@ fn main() {
                             &format!("Internet connected - retrying {} queued error report(s)", pending.len()),
                         );
                         for report in pending {
-                            let updated = try_deliver_error_report(&svc_err, &report);
+                            let updated = guarded(&err_log, "error report delivery", || {
+                                try_deliver_error_report(&svc_err, &report)
+                            });
                             // If still manual (no token), don't loop forever
-                            if updated.status == "manual" {
+                            if updated.map_or(true, |u| u.status == "manual") {
                                 break;
                             }
                         }
@@ -2120,7 +2157,10 @@ fn main() {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(2));
             loop {
-                match svc_bk.run_scheduled_backup_if_due() {
+                // A crash here must not stop later daily backups.
+                match guarded(&db_log, "scheduled backup", || svc_bk.run_scheduled_backup_if_due())
+                    .unwrap_or(Ok(None))
+                {
                     Ok(Some(path)) => log_event(&db_log, "INFO", "BACKUP", &format!("Scheduled daily backup created: {}", path)),
                     Ok(None) => {}
                     Err(e) => log_event(&db_log, "ERROR", "BACKUP", &format!("Scheduled daily backup error: {}", e)),
@@ -2170,8 +2210,10 @@ fn main() {
         let ctx_c = Arc::clone(&ctx);
         let fd_c = frontend_dir.clone();
         let key_c = Arc::clone(&key_arc);
-        std::thread::spawn(move || {
-            let _guard = RequestGuard;
+        let guard = RequestGuard;
+        // If Windows cannot start a thread, only this request fails; the server keeps running.
+        let spawned = std::thread::Builder::new().spawn(move || {
+            let _guard = guard;
             let url = req.url().to_string();
             let (path, query) = parse_query(&url);
 
@@ -2224,5 +2266,24 @@ fn main() {
                 serve_static(req, fd_c.as_deref(), path);
             }
         });
+        if let Err(e) = spawned {
+            log_event(&db_path, "ERROR", "SYSTEM", &format!("Could not start a request thread: {}", e));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guarded_survives_a_panic_and_logs_it() {
+        let dir = env::temp_dir().join(format!("tilvo-guard-{}", std::process::id()));
+        let db = dir.join("pos.db").to_string_lossy().to_string();
+        assert_eq!(guarded(&db, "ok", || 7), Some(7));
+        assert_eq!(guarded(&db, "test job", || -> i32 { panic!("boom") }), None);
+        let log = fs::read_to_string(dir.join("tilvosmartbills.log")).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(log.contains("Recovered from a crash in test job"));
     }
 }
