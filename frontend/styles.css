@@ -486,7 +486,6 @@ input[type="number"].input::-webkit-outer-spin-button {
   text-overflow: ellipsis;
 }
 .user-role { font-size: 10.5px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }
-.sidebar-live-badge { flex-shrink: 0; }
 .sidebar-footer .btn {
   background: rgba(255, 255, 255, 0.08);
   border-color: rgba(255, 255, 255, 0.12);
@@ -555,7 +554,6 @@ input[type="number"].input::-webkit-outer-spin-button {
 .sidebar.collapsed .sidebar-store,
 .sidebar.collapsed .nav-label,
 .sidebar.collapsed .user-chip-text,
-.sidebar.collapsed .sidebar-live-badge,
 .sidebar.collapsed .logout-label-full,
 .sidebar.collapsed .sidebar-version {
   display: none;
