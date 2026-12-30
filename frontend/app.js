@@ -1131,6 +1131,18 @@
         '</button>'
       );
     }).join('');
+    markBilledProducts();
+  }
+
+  // Show on each product card how much of it is already in the bill.
+  function markBilledProducts() {
+    var qtyById = {};
+    state.cart.forEach(function (c) { qtyById[c.product.id] = c.qty; });
+    document.querySelectorAll('#pos-product-grid [data-add-id]').forEach(function (card) {
+      var qty = qtyById[card.getAttribute('data-add-id')];
+      card.classList.toggle('in-bill', Boolean(qty));
+      card.querySelector('.prod-top').setAttribute('data-qty', qty ? printer.fmtQty(qty) : '');
+    });
   }
 
   function renderCustomerDropdown() {
@@ -1511,6 +1523,7 @@
 
   function renderCartItems() {
     saveCartDraft();
+    markBilledProducts();
     var box = $('cart-items');
     $('cart-item-count').textContent = String(state.cart.length);
     var payBtn = $('btn-cart-pay');
