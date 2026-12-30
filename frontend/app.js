@@ -366,6 +366,7 @@
 
   var tables = {};
   var TABLE_PAGE_SIZES = [25, 50, 100];
+  var UNSORTED_COLUMNS = ['Actions', 'Notes', 'Notes / CN', 'Details', 'Error & Details', 'Title & Details'];
 
   // How many records a loader should ask for. "Load older" raises it.
   function tableLimit(id) { return tables[id].limit; }
@@ -377,7 +378,7 @@
       var t = tables[id] = {
         id: id, body: body, table: body.closest('table'), load: load, filterNames: filters,
         limit: limits ? limits[0] : 0, maxLimit: limits ? limits[1] : 0,
-        page: 1, filters: {}, hidden: []
+        page: 1, filters: {}, hidden: [], sort: null
       };
       t.bar = document.createElement('div');
       t.bar.className = 'tt-bar';
@@ -387,6 +388,15 @@
         '<button type="button" class="btn btn-sm" data-tt="columns" aria-expanded="false">' + ICONS.columns + '<span>Columns</span></button>' +
         '<button type="button" class="btn btn-sm" data-tt="refresh">' + ICONS.refresh + 'Refresh</button>' +
         '<div class="tt-menu hidden"></div>';
+      Array.prototype.forEach.call(t.table.tHead.rows[0].cells, function (th) {
+        if (UNSORTED_COLUMNS.indexOf(th.textContent.trim()) >= 0) return;
+        th.innerHTML = '<button type="button" class="tt-sort">' + th.innerHTML.trim() +
+          '<svg viewBox="0 0 8 12" aria-hidden="true"><path d="M4 1l3 4H1z"/><path d="M4 11l3-4H1z"/></svg></button>';
+      });
+      t.table.tHead.addEventListener('click', function (e) {
+        var btn = e.target.closest('.tt-sort');
+        if (btn) sortTable(t, btn.textContent.trim());
+      });
       t.foot = document.createElement('div');
       t.foot.className = 'tt-foot';
       t.foot.innerHTML =
@@ -410,12 +420,13 @@
         t.page = 1;
         renderTable(t);
       });
-      new MutationObserver(function () {
+      t.observer = new MutationObserver(function () {
         t.bar.querySelector('[data-tt=refresh]').disabled = false;
         t.bar.querySelector('.tt-updated').textContent = body.rows.length
           ? 'Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
         renderTable(t);
-      }).observe(body, { childList: true });
+      });
+      t.observer.observe(body, { childList: true });
     }
     function customer() { loadCustomerDetailView(state.selectedCustomerId); }
     function supplier() { loadSupplierDetailView(state.selectedSupplierId); }
@@ -479,6 +490,7 @@
       if (t.id.indexOf(prefix) !== 0) return;
       t.page = 1;
       t.filters = {};
+      t.sort = null;
       try { t.hidden = JSON.parse(storageGet(tableColumnsKey(t))) || []; } catch (_) { t.hidden = []; }
       if (!Array.isArray(t.hidden)) t.hidden = [];
       closeTableMenu(t);
@@ -527,7 +539,7 @@
       t.table.classList.add('tt-th-' + (c.th + 1), 'tt-td-' + (c.cell + 1));
     });
 
-    var rows = tableRows(t);
+    var rows = sortRows(t, cols, tableRows(t));
     var active = cols.filter(function (c) { return t.filters[c.name]; });
     var shown = !active.length ? rows : rows.filter(function (r) {
       return active.every(function (c) { return tableCellValue(c, r) === t.filters[c.name]; });
@@ -580,6 +592,50 @@
         return '<button type="button" class="tt-num' + (on ? ' active' : '') + '" data-tt="page" data-page="' + n + '" aria-label="Page ' + n + '"' + (on ? ' aria-current="page"' : '') + '>' + n + '</button>';
       }).join('');
     }
+  }
+
+  // First click: smallest first. Second: largest first. Third: the usual order again.
+  function sortTable(t, name) {
+    var dir = !t.sort || t.sort.name !== name ? 1 : (t.sort.dir === 1 ? -1 : 0);
+    t.sort = dir ? { name: name, dir: dir } : null;
+    t.page = 1;
+    renderTable(t);
+  }
+
+  // Puts the rows in the chosen order and returns them. Only what is loaded is sorted.
+  function sortRows(t, cols, rows) {
+    rows.forEach(function (r, i) { if (r.ttIndex === undefined) r.ttIndex = i; }); // the usual order
+    var col = t.sort && cols.filter(function (c) { return c.name === t.sort.name; })[0];
+    Array.prototype.forEach.call(t.table.tHead.rows[0].cells, function (th, i) {
+      if (col && col.th === i) th.setAttribute('aria-sort', t.sort.dir > 0 ? 'ascending' : 'descending');
+      else th.removeAttribute('aria-sort');
+    });
+    var collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    var sorted = rows.map(function (r) { return { row: r, key: col ? sortKey(r.cells[col.cell]) : null }; });
+    sorted.sort(function (a, b) {
+      var order = 0;
+      if (a.key === null || b.key === null) order = (a.key === null) - (b.key === null); // empty ones last, both ways
+      else order = t.sort.dir * (typeof a.key === 'number' ? a.key - b.key : collator.compare(a.key, b.key));
+      return order || a.row.ttIndex - b.row.ttIndex;
+    });
+    sorted = sorted.map(function (s) { return s.row; });
+    if (sorted.some(function (r, i) { return r !== rows[i]; })) {
+      var all = document.createDocumentFragment();
+      sorted.forEach(function (r) { all.appendChild(r); });
+      t.body.appendChild(all);
+      t.observer.takeRecords(); // moved, not reloaded
+    }
+    return sorted;
+  }
+
+  // Amounts and quantities are the right-aligned cells. Dates are year-first, so they sort as text.
+  function sortKey(td) {
+    var text = td ? td.textContent.trim() : '';
+    if (!text || text === '-') return null;
+    if (!td.classList.contains('text-right')) return text;
+    var m = /^([+-]?)\s*(\d[\d,]*\.?\d*)\s*(KB|MB)?/.exec(text.replace(/^Adv\s+/, '-').replace(sym(), ''));
+    if (!m) return null;
+    return (m[1] === '-' ? -1 : 1) * Number(m[2].replace(/,/g, '')) * (m[3] === 'MB' ? 1048576 : (m[3] === 'KB' ? 1024 : 1));
   }
 
   // Page numbers to show, 0 for a gap. Always 7 places on long lists, so the arrows stay put.
@@ -690,6 +746,7 @@
     if (act !== 'clear' && t.page !== was) ui.replay(t.body, t.page > was ? 'turn-next' : 'turn-prev');
     // The numbers were drawn again, and the arrows stop at each end: keep the keyboard here.
     var current = t.foot.querySelector('[aria-current=page]');
+    if (t.page !== was) ui.replay(current, 'num-on');
     if (current && (act === 'page' || btn.disabled)) current.focus();
   }
 
@@ -1139,6 +1196,7 @@
     $('login-form').classList.add('hidden');
     $('setup-form').classList.remove('hidden');
     $('login-subtitle').textContent = 'Initial Store Setup';
+    $('login-card-box').classList.remove('checking');
     $('login-card-box').style.maxWidth = '500px';
     setTimeout(function () { if ($('su-store')) $('su-store').focus(); }, 60);
   }
@@ -1156,6 +1214,7 @@
     $('setup-form').classList.add('hidden');
     $('login-form').classList.remove('hidden');
     $('login-subtitle').textContent = 'Offline-First GST Retail Terminal';
+    $('login-card-box').classList.remove('checking');
     $('login-card-box').style.maxWidth = '';
     setTimeout(function () {
       // Someone may already be typing: a password must not end up in the username box.
@@ -1491,7 +1550,11 @@
     document.querySelectorAll('#pos-product-grid [data-add-id]').forEach(function (card) {
       var qty = qtyById[card.getAttribute('data-add-id')];
       card.classList.toggle('in-bill', Boolean(qty));
-      card.querySelector('.prod-top').setAttribute('data-qty', qty ? printer.fmtQty(qty) : '');
+      var top = card.querySelector('.prod-top');
+      var was = top.getAttribute('data-qty'); // null on a card that was just drawn
+      var now = qty ? printer.fmtQty(qty) : '';
+      top.setAttribute('data-qty', now);
+      if (now && was !== null && was !== now) ui.replay(top, 'qty-pop');
     });
   }
 
@@ -1516,9 +1579,10 @@
     $('toggle-supply-intra').disabled = ng;
     $('toggle-supply-inter').disabled = ng;
     $('toggle-tax-mode').disabled = ng;
-    if ($('toggle-no-gst')) {
-      $('toggle-no-gst').classList.toggle('active', ng);
-    }
+    $('toggle-no-gst').classList.toggle('active', ng);
+    document.querySelectorAll('.cart-toggles .toggle-seg').forEach(function (b) {
+      b.setAttribute('aria-pressed', b.classList.contains('active') ? 'true' : 'false');
+    });
   }
 
   function addToCart(product) {
@@ -2447,6 +2511,7 @@
           $('pm-split-pane').classList.toggle('hidden', method !== 'split');
           if ($('pm-partial-pane')) $('pm-partial-pane').classList.toggle('hidden', method !== 'partial');
           if ($('pm-credit-pane')) $('pm-credit-pane').classList.toggle('hidden', method !== 'credit');
+          ui.replay($('pm-' + method + '-pane'), 'pane-in');
         });
       });
 
@@ -7909,6 +7974,7 @@
 
   function startApp() {
     if (!api.getToken()) {
+      $('login-card-box').classList.remove('checking');
       showSetupOrLogin();
       return;
     }

@@ -95,7 +95,7 @@
 
   // ---- Sliding highlight behind the selected tab --------------------------------
 
-  var GROUPS = '.nav-list, .sub-tabs, .cat-chips, .pay-method-tabs, .tt-nums';
+  var GROUPS = '.nav-list, .sub-tabs, .cat-chips, .pay-method-tabs, .tt-nums, .gst-type';
 
   function placeCursor(group, slide) {
     var active = group.querySelector(':scope > .active:not(.hidden)');

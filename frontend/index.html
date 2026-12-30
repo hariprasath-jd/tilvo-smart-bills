@@ -11,7 +11,7 @@
 <body>
   <!-- LOGIN / FIRST-RUN SETUP SCREEN -->
   <section id="login-screen" class="login-screen">
-    <div class="login-card" id="login-card-box">
+    <div class="login-card checking" id="login-card-box">
       <div class="login-brand">
         <div class="brand-mark">TS</div>
         <div>
@@ -230,10 +230,14 @@
               <button id="btn-cart-add-cust" type="button" class="btn btn-sm" style="flex-shrink:0;" title="Add new customer while billing"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>New</button>
             </div>
             <div class="cart-toggles">
-              <button type="button" id="toggle-supply-intra" class="toggle-seg active">CGST + SGST</button>
-              <button type="button" id="toggle-supply-inter" class="toggle-seg">IGST (Inter)</button>
-              <button type="button" id="toggle-tax-mode" class="toggle-seg active">Incl. GST</button>
-              <button type="button" id="toggle-no-gst" class="toggle-seg">No GST</button>
+              <div class="gst-type" role="group" aria-label="GST type">
+                <button type="button" id="toggle-supply-intra" class="toggle-seg active">CGST + SGST</button>
+                <button type="button" id="toggle-supply-inter" class="toggle-seg">IGST</button>
+              </div>
+              <div class="gst-opts" role="group" aria-label="GST options">
+                <button type="button" id="toggle-tax-mode" class="toggle-seg active" title="Are the prices with or without GST?">Incl. GST</button>
+                <button type="button" id="toggle-no-gst" class="toggle-seg" title="Bill without any GST">No GST</button>
+              </div>
             </div>
           </div>
 

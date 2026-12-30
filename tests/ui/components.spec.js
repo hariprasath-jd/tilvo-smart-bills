@@ -97,3 +97,49 @@ test('works with animations turned off in Windows', async ({ page, login }) => {
   await expect(page.locator('.modal-ghost')).toHaveCount(0);
   await expect(page.locator('#sum-grand')).toContainText('460.00');
 });
+
+test('a screen and a closing dialog each move once', async ({ page, login }) => {
+  await login();
+  await page.click('.nav-btn[data-view=customers]');
+  await expect(page.locator('#customers-tbody tr')).toHaveCount(3);
+  await page.click('.nav-btn[data-view=pos]');
+  await page.waitForTimeout(900); // the product cards' own entrance after signing in
+  await page.evaluate(() => {
+    window.started = [];
+    document.addEventListener('animationstart', (e) => window.started.push(e.animationName + ' ' + e.target.tagName + ' ' + e.target.className), true);
+  });
+  await page.click('.nav-btn[data-view=customers]');
+  await page.waitForTimeout(700);
+  expect(await page.evaluate(() => window.started.splice(0))).toEqual([expect.stringContaining('view-panel')]);
+
+  await page.click('.nav-btn[data-view=pos]');
+  await page.locator('#pos-product-grid [data-add-id]').first().click();
+  await page.click('#btn-cart-pay');
+  await page.click('#btn-proceed-pay');
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.started.splice(0));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  const closing = await page.evaluate(() => window.started);
+  expect(closing.map((s) => s.split(' ')[0]).sort()).toEqual(['fade-out', 'modal-out']);
+});
+
+test('reloading while signed in does not flash the sign-in form', async ({ page, login }) => {
+  await login();
+  await page.addInitScript(() => {
+    window.cardSeen = 0;
+    const look = () => {
+      const card = document.getElementById('login-card-box');
+      if (card && card.offsetWidth && Number(getComputedStyle(card).opacity) > 0) window.cardSeen += 1;
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  });
+  await page.route('**/api/**', async (route) => { // a slow computer
+    await new Promise((r) => setTimeout(r, 200));
+    await route.fallback();
+  });
+  await page.reload();
+  await expect(page.locator('#pos-product-grid [data-add-id]').first()).toBeVisible();
+  expect(await page.evaluate(() => window.cardSeen)).toBe(0);
+});

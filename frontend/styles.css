@@ -200,7 +200,7 @@ h1, h2, h3 { text-wrap: balance; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-18px) scale(0.92); } }
 @keyframes toast-out { to { opacity: 0; transform: translateY(-10px) scale(0.95); } }
 @keyframes tick-in { from { opacity: 0.2; transform: translateY(0.35em); } }
-@keyframes grow-x { from { transform: scaleX(0); } }
+@keyframes bump { 40% { transform: scale(1.16); } }
 @keyframes shake { 20%, 60% { transform: translateX(-5px); } 40%, 80% { transform: translateX(5px); } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes num-on { from { color: var(--ink-2); } }
@@ -209,18 +209,16 @@ h1, h2, h3 { text-wrap: balance; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 
 /* ui.js adds .entering for a moment when a screen opens or a category changes.
-   Rows that arrive during it cascade in; later refreshes stay still. */
+   A screen moves as one piece: its cards and rows are redrawn when fresh data
+   arrives, so animating them too would show as a second flicker. */
 .view-panel.entering { animation: rise-in var(--t-normal) var(--ease-out); }
 .view-panel.pos-panel.entering { animation-name: fade-in; }
-.entering .kpi-card,
-.entering .held-card,
-.entering .data-table tbody tr,
 .product-grid.entering > .prod-card { animation: rise-in 320ms var(--ease-out) backwards; }
-.entering .kpi-card:nth-child(2), .entering .held-card:nth-child(2), .entering .data-table tbody tr:nth-child(2), .product-grid.entering > .prod-card:nth-child(2) { animation-delay: 25ms; }
-.entering .kpi-card:nth-child(3), .entering .held-card:nth-child(3), .entering .data-table tbody tr:nth-child(3), .product-grid.entering > .prod-card:nth-child(3) { animation-delay: 50ms; }
-.entering .kpi-card:nth-child(4), .entering .held-card:nth-child(4), .entering .data-table tbody tr:nth-child(4), .product-grid.entering > .prod-card:nth-child(4) { animation-delay: 75ms; }
-.entering .kpi-card:nth-child(5), .entering .held-card:nth-child(5), .entering .data-table tbody tr:nth-child(5), .product-grid.entering > .prod-card:nth-child(5) { animation-delay: 100ms; }
-.entering .kpi-card:nth-child(n+6), .entering .held-card:nth-child(n+6), .entering .data-table tbody tr:nth-child(n+6), .product-grid.entering > .prod-card:nth-child(n+6) { animation-delay: 125ms; }
+.product-grid.entering > .prod-card:nth-child(2) { animation-delay: 25ms; }
+.product-grid.entering > .prod-card:nth-child(3) { animation-delay: 50ms; }
+.product-grid.entering > .prod-card:nth-child(4) { animation-delay: 75ms; }
+.product-grid.entering > .prod-card:nth-child(5) { animation-delay: 100ms; }
+.product-grid.entering > .prod-card:nth-child(n+6) { animation-delay: 125ms; }
 .product-grid.entering > .prod-card:nth-child(n+11) { animation-delay: 160ms; }
 .tick { animation: tick-in 220ms var(--ease-out); }
 .pop { animation: pop-in 260ms var(--ease-spring); }
@@ -489,6 +487,7 @@ input[type="number"]::-webkit-inner-spin-button { margin-left: 8px; }
   padding: 32px 30px 30px;
   animation: modal-in 420ms var(--ease-out);
 }
+.login-card.checking { animation-delay: 1.5s; animation-fill-mode: backwards; } /* already signed in? do not flash the form */
 .login-brand {
   display: flex;
   align-items: center;
@@ -864,6 +863,27 @@ table.data-table td.text-center.muted[colspan] { padding: 34px 16px; }
 }
 .tt-check:hover { background: var(--bg); }
 
+/* Column names that sort. The arrows sit in the cell's padding, so columns keep their width. */
+.tt-sort {
+  position: relative;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: color var(--t-fast) ease;
+}
+.tt-sort:hover, [aria-sort] > .tt-sort { color: var(--ink); }
+.tt-sort svg { position: absolute; top: 50%; left: calc(100% + 2px); width: 8px; height: 12px; margin-top: -6px; fill: currentColor; }
+.text-right > .tt-sort svg { left: auto; right: calc(100% + 2px); }
+.tt-sort path { opacity: 0.32; transition: opacity var(--t-normal) ease; }
+.tt-sort:hover path { opacity: 0.6; }
+[aria-sort] > .tt-sort svg { color: var(--accent); }
+[aria-sort] > .tt-sort path { opacity: 0.2; }
+[aria-sort="ascending"] path:first-child, [aria-sort="descending"] path:last-child { opacity: 1; }
+
 .tt-foot { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; margin: 8px 0 14px; padding: 0 4px; min-height: 32px; }
 .tt-info { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .tt-acts { display: flex; gap: 6px; }
@@ -895,7 +915,8 @@ table.data-table td.text-center.muted[colspan] { padding: 34px 16px; }
 .tt-num:hover:not(:disabled):not(.active) { background: var(--default-hover); color: var(--ink); }
 .tt-num:active:not(:disabled) { transform: scale(0.9); }
 .tt-num:disabled { opacity: 0.4; cursor: not-allowed; }
-.tt-num.active { color: #fff; animation: num-on 300ms ease; }
+.tt-num.active { color: #fff; }
+.tt-num.num-on { animation: num-on 300ms ease; }
 .tt-nums:not(.has-cursor) > .active { background: var(--accent); }
 .tt-nums > .seg-cursor { background: var(--accent); box-shadow: 0 2px 8px rgba(10, 127, 95, 0.3); }
 .turn-next { animation: turn-next 240ms var(--ease-out); }
@@ -1056,8 +1077,8 @@ table.data-table td.text-center.muted[colspan] { padding: 34px 16px; }
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
-  animation: pop-in 260ms var(--ease-spring);
 }
+.prod-top.qty-pop::after { animation: bump 260ms var(--ease-out); }
 .prod-top {
   display: flex;
   justify-content: space-between;
@@ -1162,8 +1183,26 @@ table.data-table td.text-center.muted[colspan] { padding: 34px 16px; }
   font-size: 10.5px;
   letter-spacing: 0.04em;
 }
-.cart-toggles { display: flex; gap: 2px; padding: 3px; background: var(--default); border-radius: var(--radius-full); }
+.cart-toggles { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Which GST applies: one of two */
+.gst-type {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--default);
+  border-radius: var(--radius-full);
+}
+/* How it is applied: each switched on or off by itself */
+.gst-opts { flex: 0 1 auto; display: flex; gap: 4px; }
+.gst-opts .toggle-seg { padding: 5px 9px; border: 1px solid var(--border-strong); }
+.gst-opts .toggle-seg:hover:not(:disabled) { border-color: #a9a9b2; }
+.gst-opts .toggle-seg.active { background: var(--accent-soft); border-color: var(--accent); box-shadow: none; }
+.gst-opts .toggle-seg:active:not(:disabled) { transform: scale(0.96); }
 .toggle-seg {
+  position: relative;
+  z-index: 1;
   flex: 1 1 auto;
   padding: 5px 5px;
   border-radius: var(--radius-full);
@@ -1199,7 +1238,6 @@ table.data-table td.text-center.muted[colspan] { padding: 34px 16px; }
   color: var(--ink-3);
   padding: 16px 32px;
   font-size: 13px;
-  animation: fade-in var(--t-normal) ease;
 }
 .cart-empty::before {
   content: "";
@@ -1312,7 +1350,6 @@ table.data-table td.text-center.muted[colspan] { padding: 34px 16px; }
 .kpi-sub { margin-top: 2px; font-size: 11.5px; color: var(--ink-3); }
 .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
 .pay-bar { display: flex; gap: 2px; height: 14px; border-radius: var(--radius-full); overflow: hidden; background: var(--default); margin: 10px 0 12px; }
-.pay-bar-seg { transform-origin: left; animation: grow-x 600ms var(--ease-out); }
 .pay-bar-seg.pm-cash { background: #0d7a5f; }
 .pay-bar-seg.pm-upi { background: #1d4ed8; }
 .pay-bar-seg.pm-card { background: #d97706; }
@@ -1352,7 +1389,9 @@ table.data-table td.text-center.muted[colspan] { padding: 34px 16px; }
 .modal.is-step > .modal-body { animation: step-in 260ms var(--ease-out); }
 /* ui.js plays a closed window's exit on an inert copy */
 .modal-ghost { z-index: 890; pointer-events: none; animation: fade-out 170ms ease forwards; }
-.modal-ghost > * { animation: modal-out 170ms ease-in forwards; }
+.modal-ghost > * { animation: modal-out 170ms ease-in forwards !important; }
+/* The copy starts every animation inside it again unless told not to */
+.modal-ghost > * *, .modal-ghost > * *::before, .modal-ghost > * *::after { animation: none !important; }
 .confirm-overlay { z-index: 1150; }
 .modal-ghost.confirm-overlay { z-index: 1149; }
 /* Blur is costly to draw, so ui.js allows it only on faster computers */
@@ -1461,7 +1500,7 @@ table.data-table td.text-center.muted[colspan] { padding: 34px 16px; }
 .pay-tab.active { background: var(--surface); color: var(--accent-ink); box-shadow: var(--shadow-sm); }
 .pay-tab:focus-visible { outline-offset: -2px; }
 .pay-method-tabs > .seg-cursor { border-radius: 12px; }
-[id^="pm-"][id$="-pane"] { animation: rise-in 240ms var(--ease-out); }
+.pane-in { animation: rise-in 240ms var(--ease-out); }
 .quick-cash { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .checkout-total-banner {
   background: var(--brand);
