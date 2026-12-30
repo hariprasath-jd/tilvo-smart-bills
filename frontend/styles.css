@@ -229,6 +229,28 @@ html[data-app-size="xlarge"] {
   gap: 12px;
 }
 .form-grid .span-2 { grid-column: span 2; }
+.po-row-qty,
+.po-row-cost {
+  padding: 8px 12px;
+  letter-spacing: 0.02em;
+  min-width: 96px;
+}
+#po-init-paid,
+#mp-price,
+#mp-cost,
+#sob-amt,
+#sdp-amt,
+#ms-ob,
+#pop-amt,
+#lsp-cost {
+  padding-left: 12px;
+  padding-right: 12px;
+  letter-spacing: 0.02em;
+}
+input[type="number"].input::-webkit-inner-spin-button,
+input[type="number"].input::-webkit-outer-spin-button {
+  margin-left: 8px;
+}
 
 /* ---- Badges ---- */
 .badge {

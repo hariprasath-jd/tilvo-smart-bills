@@ -3458,7 +3458,7 @@
             '</div>' +
           '</div>' +
           '<div class="table-wrap" style="margin-bottom:12px;">' +
-            '<table class="data-table"><thead><tr><th style="min-width:300px;">Product</th><th class="text-right" style="width:95px;">Qty</th><th class="text-right" style="width:120px;">Unit Cost (Rs.)</th><th class="text-center" style="width:95px;">Update Cost</th><th class="text-right" style="width:110px;">Line Total</th><th style="width:42px;"></th></tr></thead>' +
+            '<table class="data-table"><thead><tr><th style="min-width:280px;">Product</th><th class="text-right" style="width:116px;">Qty</th><th class="text-right" style="width:148px;">Unit Cost (Rs.)</th><th class="text-center" style="width:95px;">Update Cost</th><th class="text-right" style="width:115px;">Line Total</th><th style="width:42px;"></th></tr></thead>' +
             '<tbody id="po-lines-tbody"></tbody></table>' +
           '</div>' +
           '<div class="form-grid">' +
@@ -6797,6 +6797,55 @@
         }).catch(function (err) { toast(err.message, 'err'); });
       });
     }
+
+    // Auto-select value on focus for numeric/amount inputs so typing replaces immediately
+    document.addEventListener('focusin', function (e) {
+      var el = e.target;
+      if (!el || el.tagName !== 'INPUT' || (el.type || '').toLowerCase() !== 'number') return;
+      if (el.readOnly || el.disabled) return;
+      setTimeout(function () {
+        try {
+          if (document.activeElement === el && typeof el.select === 'function') {
+            el.select();
+          }
+        } catch (_err) { /* ignore */ }
+      }, 0);
+    });
+
+    // Increment/decrement numeric/amount inputs as whole numbers (1) on ArrowUp/ArrowDown
+    // while keeping step="0.01" / "0.001" so decimal entry remains valid.
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      var el = e.target;
+      if (!el || el.tagName !== 'INPUT' || (el.type || '').toLowerCase() !== 'number') return;
+      if (el.readOnly || el.disabled) return;
+      e.preventDefault();
+      var raw = String(el.value || '').trim();
+      var cur = raw === '' ? 0 : Number(raw);
+      if (isNaN(cur) || !isFinite(cur)) cur = 0;
+      var delta = e.key === 'ArrowUp' ? 1 : -1;
+      var next = Math.round((cur + delta) * 1000) / 1000;
+      var minAttr = el.getAttribute('min');
+      var maxAttr = el.getAttribute('max');
+      if (minAttr !== null && minAttr !== '') {
+        var minVal = Number(minAttr);
+        if (!isNaN(minVal) && next < minVal) next = minVal;
+      }
+      if (maxAttr !== null && maxAttr !== '') {
+        var maxVal = Number(maxAttr);
+        if (!isNaN(maxVal) && next > maxVal) next = maxVal;
+      }
+      var stepAttr = el.getAttribute('step') || '';
+      var formatted;
+      if (stepAttr === '0.01' && (raw === '' || raw.indexOf('.') >= 0)) {
+        formatted = next.toFixed(2);
+      } else {
+        formatted = String(next);
+      }
+      el.value = formatted;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
 
     // Global keyboard guard: preserve POS shortcuts and text editing in inputs,
     // block all web/browser navigation, reload, print, zoom, tab, and devtools shortcuts.
