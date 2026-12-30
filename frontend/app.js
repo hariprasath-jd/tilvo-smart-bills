@@ -5953,7 +5953,7 @@
     });
     if ($('btn-po-filter')) $('btn-po-filter').addEventListener('click', loadStockPurchasesView);
     if ($('po-search')) $('po-search').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadStockPurchasesView(); });
-    if ($('btn-po-suppliers')) $('btn-po-suppliers').addEventListener('click', openSuppliersModal);
+    if ($('btn-po-suppliers')) $('btn-po-suppliers').addEventListener('click', function () { switchView('suppliers'); });
 
     // Customers
     $('cust-search').addEventListener('input', loadCustomersView);
