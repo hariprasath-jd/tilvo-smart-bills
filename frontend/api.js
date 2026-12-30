@@ -70,7 +70,10 @@
     var tok = getToken();
     if (tok) headers['X-Auth-Token'] = tok;
     var opts = { method: method, headers: headers };
-    if (body !== undefined && body !== null) {
+    if (body instanceof Blob) {
+      headers['Content-Type'] = 'application/octet-stream';
+      opts.body = body;
+    } else if (body !== undefined && body !== null) {
       headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
     }
@@ -151,6 +154,17 @@
     setup: function (payload) {
       if (isTauri()) return tauriInvoke('api_setup', { payload: payload });
       return httpJson('POST', '/api/setup', payload);
+    },
+
+    // Only while the shop is not set up yet. The file goes as it is: it can be very large.
+    restoreAtSetup: function (file, backupPassword) {
+      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      return httpJson('POST', '/api/setup/restore', new Blob([backupPassword, '\n', file]), [0]);
+    },
+
+    changeMyPassword: function (currentPw, newPw) {
+      if (isTauri()) return tauriInvoke('api_change_my_password', { token: getToken(), currentPassword: currentPw, newPassword: newPw });
+      return httpJson('POST', '/api/profile/password', { current_password: currentPw, new_password: newPw });
     },
 
     login: function (username, password) {
@@ -573,9 +587,13 @@
       if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
       return httpJson('POST', '/api/backups/config', payload);
     },
-    restoreBackup: function (filename, password) {
+    setBackupPassword: function (ownPassword, backupPassword) {
       if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
-      return httpJson('POST', '/api/backups/restore', { filename: filename, password: password }, [0]);
+      return httpJson('POST', '/api/backups/password', { password: ownPassword, backup_password: backupPassword }, [0]);
+    },
+    restoreBackup: function (filename, password, backupPassword) {
+      if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
+      return httpJson('POST', '/api/backups/restore', { filename: filename, password: password, backup_password: backupPassword || null }, [0]);
     },
     deleteBackup: function (filename) {
       if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));

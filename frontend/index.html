@@ -47,7 +47,7 @@
           </div>
           <div class="field">
             <label for="su-prefix">Invoice Prefix</label>
-            <input id="su-prefix" class="input" type="text" value="INV" maxlength="8" />
+            <input id="su-prefix" class="input" type="text" value="INV" maxlength="7" />
           </div>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
@@ -80,10 +80,52 @@
             <input id="su-pass2" class="input" type="password" placeholder="Re-enter password" autocomplete="off" data-lpignore="true" required />
           </div>
         </div>
+        <div class="field">
+          <label for="su-backup-pass">Backup Password (recommended)</label>
+          <input id="su-backup-pass" class="input" type="text" placeholder="min 8 chars" autocomplete="off" data-lpignore="true" />
+          <div class="small muted">Write it down and keep it safe. If this computer breaks, your backups open on a new one only with this password.</div>
+        </div>
         <button id="setup-submit" class="btn btn-primary btn-lg btn-block" type="submit">Create Store &amp; Start Billing</button>
+        <button id="btn-setup-restore" class="btn btn-ghost btn-block" type="button">Moving from another computer? Restore a backup</button>
+      </form>
+
+      <form id="restore-form" class="login-form hidden" autocomplete="off">
+        <div id="restore-error" class="login-error hidden"></div>
+        <p class="small muted" style="margin:0 0 6px;">Brings your whole shop to this computer: products, bills, customers, users and settings. Copy the backup file here first, for example with a USB drive.</p>
+        <div class="field">
+          <label for="rs-file">Backup File (.db.enc) *</label>
+          <input id="rs-file" class="input" type="file" accept=".enc" required />
+        </div>
+        <div class="field">
+          <label for="rs-pass">Backup Password *</label>
+          <input id="rs-pass" class="input" type="password" autocomplete="off" data-lpignore="true" required />
+          <div class="small muted">The backup password set on the old computer, not your sign-in password.</div>
+        </div>
+        <button id="restore-submit" class="btn btn-primary btn-lg btn-block" type="submit">Restore My Shop</button>
+        <button id="btn-restore-back" class="btn btn-ghost btn-block" type="button">Back to new store setup</button>
       </form>
     </div>
   </section>
+
+  <!-- Shown after the time set in Store Settings. Kept over the open screen, so no work is lost. -->
+  <dialog id="lock-screen" class="lock-screen" aria-labelledby="lock-title">
+    <form id="lock-form" class="login-card login-form" autocomplete="off">
+      <div class="login-brand" style="margin-bottom:0;">
+        <div class="brand-mark"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+        <div>
+          <h1 id="lock-title">Screen Locked</h1>
+          <p>Signed in as <strong id="lock-user"></strong></p>
+        </div>
+      </div>
+      <div id="lock-error" class="login-error hidden" role="alert"></div>
+      <div class="field">
+        <label for="lock-password">Password</label>
+        <input id="lock-password" class="input" type="password" autocomplete="off" data-lpignore="true" required />
+      </div>
+      <button id="lock-submit" class="btn btn-primary btn-lg btn-block" type="submit">Unlock</button>
+      <button id="btn-lock-switch" class="btn btn-ghost btn-block" type="button">Sign in as someone else</button>
+    </form>
+  </dialog>
 
   <!-- MAIN APPLICATION SHELL -->
   <div id="app-shell" class="app-shell hidden">
@@ -831,6 +873,7 @@
         <div class="sub-tabs" role="tablist" aria-label="Settings sections">
           <button type="button" class="sub-tab admin-only active" data-set-tab="store">Store &amp; GST</button>
           <button type="button" class="sub-tab" data-set-tab="appearance">Appearance</button>
+          <button type="button" class="sub-tab" data-set-tab="account">My Account</button>
           <button type="button" class="sub-tab" data-set-tab="feedback">Feedback</button>
           <button type="button" class="sub-tab admin-only" data-set-tab="categories">Categories</button>
           <button type="button" class="sub-tab admin-only" data-set-tab="updates">Updates <span id="tab-badge-update" class="badge badge-amber hidden" style="margin-left:4px;">New</span></button>
@@ -1060,6 +1103,17 @@
           </div>
         </div>
 
+        <div id="set-account-wrap" class="card hidden" style="max-width:740px;">
+          <h3 style="margin-top:0;">Change My Password</h3>
+          <p class="muted small">You stay signed in here. Any other place where you are signed in is signed out.</p>
+          <form id="my-password-form" class="form-grid" autocomplete="off">
+            <div class="field span-2"><label for="my-pw-old">Current Password</label><input id="my-pw-old" class="input" type="password" autocomplete="off" data-lpignore="true" required /></div>
+            <div class="field"><label for="my-pw-new">New Password (min 6 characters)</label><input id="my-pw-new" class="input" type="password" autocomplete="off" data-lpignore="true" minlength="6" required /></div>
+            <div class="field"><label for="my-pw-new2">New Password Again</label><input id="my-pw-new2" class="input" type="password" autocomplete="off" data-lpignore="true" required /></div>
+            <div class="span-2" style="display:flex;justify-content:flex-end;"><button id="btn-my-password" type="submit" class="btn btn-primary">Change Password</button></div>
+          </form>
+        </div>
+
         <div id="set-store-wrap" class="card" style="max-width:740px;">
           <form id="settings-form" class="form-grid" autocomplete="off">
             <div class="field"><label for="set-name">Store Name</label><input id="set-name" class="input" required /></div>
@@ -1069,7 +1123,7 @@
             <div class="field"><label for="set-upi">Store UPI ID</label><input id="set-upi" class="input" /></div>
             <div class="field"><label for="set-state-code">State Code (e.g. 29, 27, 07)</label><input id="set-state-code" class="input" maxlength="2" /></div>
             <div class="field"><label for="set-state-name">State Name</label><input id="set-state-name" class="input" /></div>
-            <div class="field"><label for="set-prefix">Invoice Prefix</label><input id="set-prefix" class="input" /></div>
+            <div class="field"><label for="set-prefix">Invoice Prefix</label><input id="set-prefix" class="input" maxlength="7" /></div>
             <div class="field"><label for="set-paper">Default Paper Size</label>
               <select id="set-paper" class="select">
                 <option value="80mm">80mm Thermal</option>
@@ -1086,6 +1140,11 @@
               <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-show-preview" class="switch" role="switch" type="checkbox" /> Show Bill Preview Before Payment</label>
               <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-refund-pw" class="switch" role="switch" type="checkbox" /> Require Admin Password for Refunds</label>
               <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-allow-neg-stock" class="switch" role="switch" type="checkbox" /> Allow Negative Stock Sales</label>
+            </div>
+            <div class="field"><label for="set-cash-disc">Largest Discount a Cashier Can Give (%)</label><input id="set-cash-disc" class="input tabular" type="number" min="0" max="100" step="any" required /><div class="small muted">100 = no limit. Admins are never limited.</div></div>
+            <div class="field"><label for="set-auto-lock">Lock Screen After (minutes without use)</label><input id="set-auto-lock" class="input tabular" type="number" min="0" max="240" step="1" required /><div class="small muted">0 = never. The open bill is kept.</div></div>
+            <div class="field span-2">
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-cash-gst" class="switch" role="switch" type="checkbox" /> Cashiers Can Change GST Options (No GST, Incl. / Excl. GST)</label>
             </div>
             <div class="field span-2"><label for="set-footer">Receipt Footer Message</label><textarea id="set-footer" class="textarea"></textarea></div>
             <div class="span-2" style="display:flex;justify-content:flex-end;">
@@ -1155,6 +1214,16 @@
               </div>
             </form>
             <div id="backup-result" class="small muted" style="margin-top:10px;"></div>
+          </div>
+
+          <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin-top:0;">Backup Password <span id="backup-pw-badge" class="badge badge-gray"></span></h3>
+            <p id="backup-pw-note" class="small muted"></p>
+            <form id="backup-pw-form" class="form-grid" autocomplete="off">
+              <div class="field"><label for="bk-pw-new">New Backup Password (min 8 characters)</label><input id="bk-pw-new" class="input" type="text" autocomplete="off" data-lpignore="true" minlength="8" required /></div>
+              <div class="field"><label for="bk-pw-own">Your Super Admin Password</label><input id="bk-pw-own" class="input" type="password" autocomplete="off" data-lpignore="true" required /></div>
+              <div class="span-2"><button id="btn-backup-pw" type="submit" class="btn">Set Backup Password</button></div>
+            </form>
           </div>
 
           <div class="table-wrap">

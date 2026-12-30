@@ -1197,6 +1197,13 @@
     }).catch(function () {});
   }
 
+  function showRestoreForm(on) {
+    $('setup-form').classList.toggle('hidden', on);
+    $('restore-form').classList.toggle('hidden', !on);
+    $('login-subtitle').textContent = on ? 'Restore From Backup' : 'Initial Store Setup';
+    $(on ? 'rs-file' : 'su-store').focus();
+  }
+
   function showSetup() {
     state.user = null;
     $('app-shell').classList.add('hidden');
@@ -1451,7 +1458,7 @@
     } else if (view === 'expenses') {
       loadExpensesView();
     } else if (view === 'settings') {
-      if (!isAdmin() && state.setTab !== 'feedback' && state.setTab !== 'appearance') {
+      if (!isAdmin() && ['feedback', 'appearance', 'account'].indexOf(state.setTab) < 0) {
         state.setTab = 'appearance';
       } else if (!isSuperAdmin() && (state.setTab === 'users' || state.setTab === 'backup' || state.setTab === 'logs')) {
         state.setTab = 'store';
@@ -1459,7 +1466,7 @@
       if ($('settings-page-sub')) {
         $('settings-page-sub').textContent = isAdmin()
           ? 'Customize appearance, send feedback, and configure store GST details, categories, updates, and administration.'
-          : 'Customize your personal theme, text size and layout, and submit bug reports or feedback.';
+          : 'Customize your theme, text size and layout, change your password, and send feedback.';
       }
       applySettingsTabVisibility();
       applyAppSize(state.appSize || loadSavedAppSize(state.user), false);
@@ -1518,7 +1525,7 @@
     if (!list.length) {
       var msg = !state.allProducts.length
         ? (isAdmin()
-            ? 'No products added yet. Open <strong>Inventory -> + Add Product</strong> (or Import CSV) to start billing.'
+            ? 'No products added yet. Open <strong>Inventory -> New Stock-In</strong> (or Import CSV) to start billing.'
             : 'No products available yet. Ask your store administrator to add products in Inventory.')
         : 'No matching products found.';
       grid.innerHTML = '<div class="grid-note">' + msg + '</div>';
@@ -1579,6 +1586,20 @@
     sel.value = prev;
   }
 
+  function canChangeGst() {
+    return isAdmin() || !(state.settings && state.settings.cashier_can_change_gst === false);
+  }
+
+  // The server refuses it too. Said here first, before the customer is asked to pay.
+  function overDiscountLimit(quote) {
+    var limit = state.settings ? state.settings.cashier_max_discount_percent : 100;
+    if (isAdmin() || limit == null || limit >= 100) return false;
+    var list = quote.lines.reduce(function (sum, l) { return sum + l.gross_paise; }, 0);
+    if (quote.line_discount_total_paise + quote.bill_discount_paise <= list * limit / 100 + 50) return false;
+    toast('Cashiers can give up to ' + limit + '% discount. Ask an administrator to make this bill.', 'warn');
+    return true;
+  }
+
   function updateToggleButtons() {
     var ng = Boolean(state.noGst);
     $('toggle-supply-intra').classList.toggle('active', !ng && state.supplyType === 'intra');
@@ -1587,7 +1608,8 @@
     $('toggle-tax-mode').textContent = state.taxInclusive ? 'Incl. GST' : 'Excl. GST';
     $('toggle-supply-intra').disabled = ng;
     $('toggle-supply-inter').disabled = ng;
-    $('toggle-tax-mode').disabled = ng;
+    $('toggle-tax-mode').disabled = ng || !canChangeGst();
+    $('toggle-no-gst').disabled = !canChangeGst();
     $('toggle-no-gst').classList.toggle('active', ng);
     document.querySelectorAll('.cart-toggles .toggle-seg').forEach(function (b) {
       b.setAttribute('aria-pressed', b.classList.contains('active') ? 'true' : 'false');
@@ -2258,6 +2280,7 @@
       return;
     }
     var quote = state.lastQuote;
+    if (overDiscountLimit(quote)) return;
     var customer = state.cartCustomerId
       ? state.customers.filter(function (x) { return x.id === state.cartCustomerId; })[0]
       : null;
@@ -2297,7 +2320,7 @@
           '<h3>' + (isEdit ? ('Step 1/2: Preview Edited Bill ' + esc(state.editingInvoiceNo)) : 'Step 1/2: Estimation / Bill Preview') + '</h3>' +
           '<div class="toolbar">' +
             '<button type="button" class="btn btn-sm' + (!noGst ? ' btn-primary' : '') + '" data-dgst="gst">GST</button>' +
-            '<button type="button" class="btn btn-sm' + (noGst ? ' btn-primary' : '') + '" data-dgst="nogst">No GST</button>' +
+            '<button type="button" class="btn btn-sm' + (noGst ? ' btn-primary' : '') + '" data-dgst="nogst"' + (canChangeGst() ? '' : ' disabled') + '>No GST</button>' +
             '<button type="button" class="btn btn-sm' + (paper === '58mm' ? ' btn-primary' : '') + '" data-dp="58mm">58mm</button>' +
             '<button type="button" class="btn btn-sm' + (paper === '80mm' ? ' btn-primary' : '') + '" data-dp="80mm">80mm</button>' +
             '<button type="button" class="btn btn-sm' + (paper === 'a4' ? ' btn-primary' : '') + '" data-dp="a4">A4</button>' +
@@ -4792,6 +4815,14 @@
     return prefix + '-' + String(Date.now()).slice(-4);
   }
 
+  // Today's rates, the 12% and 28% that ended on 22 Sep 2025 for older products, and whatever
+  // rate this product already has, so that saving it never changes its GST.
+  function gstRateChoices(p) {
+    var rates = [0, 300, 500, 1200, 1800, 2800, 4000];
+    if (p && rates.indexOf(p.gst_rate_bps) < 0) rates.push(p.gst_rate_bps);
+    return rates.sort(function (a, b) { return a - b; });
+  }
+
   function openProductModal(p, onDone) {
     var editing = Boolean(p);
     var curCat = p ? (p.category || 'General') : (state.categories[0] || 'General');
@@ -4829,7 +4860,7 @@
           '<div class="field"><label>Cost Price (Rs.)</label><input id="mp-cost" class="input tabular" type="number" step="any" min="0" value="' + (p ? (p.cost_paise / 100).toFixed(2) : '0.00') + '" /></div>' +
           '<div class="field"><label>GST Rate</label>' +
             '<select id="mp-gst" class="select">' +
-              [0, 500, 1200, 1800, 2800].map(function (bps) {
+              gstRateChoices(p).map(function (bps) {
                 return '<option value="' + bps + '"' + ((p ? p.gst_rate_bps : 1800) === bps ? ' selected' : '') + '>' + printer.fmtPct(bps) + '</option>';
               }).join('') +
             '</select>' +
@@ -5681,10 +5712,10 @@
     api.salesReport(fromVal, toVal).then(function (r) {
       var bankPaise = r.bank_paise || 0;
       var kpiHtml =
-        '<div class="kpi-card"><div class="kpi-label">Gross Sales</div><div class="kpi-value">' + money(r.gross_sales_paise) + '</div><div class="kpi-sub">' + r.bill_count + ' paid bills | ' + (r.void_count || 0) + ' voided</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Total GST Collected</div><div class="kpi-value">' + money(r.total_tax_paise) + '</div><div class="kpi-sub">Taxable: ' + money(r.taxable_paise) + '</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">Gross Sales</div><div class="kpi-value">' + money(r.gross_sales_paise) + '</div><div class="kpi-sub">' + r.bill_count + ' bills | ' + (r.void_count || 0) + ' voided</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">GST After Returns</div><div class="kpi-value">' + money(r.total_tax_paise) + '</div><div class="kpi-sub">Taxable: ' + money(r.taxable_paise) + '</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">Average Bill</div><div class="kpi-value">' + money(r.avg_bill_paise) + '</div><div class="kpi-sub">Discounts: ' + money(r.discount_paise) + '</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Refunds &amp; Returns</div><div class="kpi-value">' + money((r.refund_total_paise || 0) + (r.returns_total_paise || 0)) + '</div><div class="kpi-sub">' + r.refund_count + ' full | Cash out: ' + money(r.cash_refunds_paise || 0) + '</div></div>';
+        '<div class="kpi-card"><div class="kpi-label">Refunds &amp; Returns</div><div class="kpi-value">' + money(r.returns_total_paise || 0) + '</div><div class="kpi-sub">' + r.refund_count + ' full | Cash out: ' + money(r.cash_refunds_paise || 0) + '</div></div>';
       if (isAdmin()) {
         kpiHtml +=
           '<div class="kpi-card"><div class="kpi-label">Total Expenses</div><div class="kpi-value" style="color:var(--danger);">' + money(r.total_expenses_paise || 0) + '</div><div class="kpi-sub">Shop outflows in range</div></div>' +
@@ -6067,6 +6098,9 @@
     $('set-show-preview').checked = s.show_bill_preview !== false;
     $('set-refund-pw').checked = s.require_refund_password !== false;
     if ($('set-allow-neg-stock')) $('set-allow-neg-stock').checked = Boolean(s.allow_negative_stock);
+    $('set-cash-disc').value = s.cashier_max_discount_percent == null ? 100 : s.cashier_max_discount_percent;
+    $('set-cash-gst').checked = s.cashier_can_change_gst !== false;
+    $('set-auto-lock').value = s.auto_lock_minutes || 0;
     $('set-footer').value = s.receipt_footer || '';
   }
 
@@ -6162,6 +6196,7 @@
       x.classList.toggle('active', x.getAttribute('data-set-tab') === state.setTab);
     });
     if ($('set-appearance-wrap')) $('set-appearance-wrap').classList.toggle('hidden', state.setTab !== 'appearance');
+    $('set-account-wrap').classList.toggle('hidden', state.setTab !== 'account');
     if ($('set-feedback-wrap')) $('set-feedback-wrap').classList.toggle('hidden', state.setTab !== 'feedback');
     if ($('set-store-wrap')) $('set-store-wrap').classList.toggle('hidden', !(isAdmin() && state.setTab === 'store'));
     if ($('set-categories-wrap')) $('set-categories-wrap').classList.toggle('hidden', !(isAdmin() && state.setTab === 'categories'));
@@ -6309,6 +6344,12 @@
           'Effective folder: ' + (cfg.effective_dir || '-') +
           (cfg.last_date ? ' | Last daily backup: ' + cfg.last_date + (cfg.last_status ? ' (' + cfg.last_status + ')' : '') : ' | Last daily backup: Pending');
       }
+      $('backup-pw-badge').textContent = cfg.has_password ? 'Set' : 'Not set';
+      $('backup-pw-badge').className = 'badge ' + (cfg.has_password ? 'badge-green' : 'badge-amber');
+      $('backup-pw-note').textContent = cfg.has_password
+        ? 'Backups open on another computer with this password. A new password applies to backups made from now on; older ones keep the old password.'
+        : 'Without it, backups open only on this computer and this Windows user. If the computer breaks, they cannot be opened. Set a password, write it down, and keep a copy of the backups on a USB drive.';
+      $('btn-backup-pw').textContent = cfg.has_password ? 'Change Backup Password' : 'Set Backup Password';
     }).catch(function (err) { showError(err); });
 
     api.listBackups().then(function (list) {
@@ -6370,6 +6411,10 @@
           '<label for="rst-password">Super Admin Password *</label>' +
           '<input id="rst-password" class="input" type="password" autocomplete="off" data-lpignore="true" placeholder="Enter your Super Admin password to restore" />' +
         '</div>' +
+        '<div class="field" style="margin-top:10px;">' +
+          '<label for="rst-backup-pw">Backup Password (only if the backup is from another computer)</label>' +
+          '<input id="rst-backup-pw" class="input" type="password" autocomplete="off" data-lpignore="true" />' +
+        '</div>' +
       '</div>' +
       '<div class="modal-foot">' +
         '<button type="button" class="btn" data-close-modal>Cancel</button>' +
@@ -6383,7 +6428,7 @@
       var btn = $('btn-confirm-restore');
       btn.disabled = true;
       btn.textContent = 'Restoring...';
-      api.restoreBackup(filename, pw).then(function (res) {
+      api.restoreBackup(filename, pw, $('rst-backup-pw').value).then(function (res) {
         closeModal();
         toast('Database restored! Safety backup saved.', 'ok');
         if ($('backup-result') && res && res.pre_restore_backup) {
@@ -6825,6 +6870,80 @@
     connectionTimer = setTimeout(check, 2000);
   }
 
+  // ---------------------------------------------------------------------------
+  // Auto-lock (Store Settings). Locking ends the session on the server, so the page
+  // holds nothing that works without the password. The screen underneath is kept.
+  // ---------------------------------------------------------------------------
+
+  var LAST_ACTIVE_KEY = 'tilvosmartbills_last_active';
+  var lastActive = 0;
+
+  // Shared between tabs, and written at most every 5 seconds.
+  function markActive() {
+    var now = Date.now();
+    if (now - lastActive < 5000 && now >= lastActive) return;
+    lastActive = now;
+    storageSet(LAST_ACTIVE_KEY, String(now));
+  }
+
+  function isLocked() {
+    return $('lock-screen').open;
+  }
+
+  function lockIfIdle() {
+    var minutes = state.user && state.settings ? Number(state.settings.auto_lock_minutes) || 0 : 0;
+    if (!minutes || isLocked() || state.updateInstalling) return;
+    var since = Number(storageGet(LAST_ACTIVE_KEY)) || lastActive;
+    if (!since) return markActive();
+    if (Date.now() - since < minutes * 60000) return;
+    $('lock-user').textContent = state.user.display_name;
+    $('lock-password').value = '';
+    $('lock-error').classList.add('hidden');
+    $('lock-screen').showModal();
+    $('lock-password').focus();
+    api.logout().catch(function () {});
+    api.setToken('');
+  }
+
+  function bindLockScreen() {
+    ['pointerdown', 'pointermove', 'keydown', 'wheel'].forEach(function (name) {
+      window.addEventListener(name, function () { if (state.user && !isLocked()) markActive(); }, { capture: true, passive: true });
+    });
+    setInterval(lockIfIdle, 5000);
+    // Shortcuts and the barcode scanner must not reach the screen underneath.
+    window.addEventListener('keydown', function (e) {
+      if (!isLocked()) return;
+      e.stopImmediatePropagation();
+      if (e.key === 'Escape' || /^F\d+$/.test(e.key)) e.preventDefault();
+    }, true);
+    $('lock-screen').addEventListener('cancel', function (e) { e.preventDefault(); });
+
+    $('lock-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var btn = $('lock-submit');
+      setBusy(btn, true);
+      api.login(state.user.username, $('lock-password').value).then(function (res) {
+        api.setToken(res.token);
+        lastActive = 0;
+        markActive();
+        state.settings = res.settings;
+        $('lock-screen').close();
+        loadCoreData();
+      }).catch(function (err) {
+        $('lock-error').textContent = err.message || 'Could not unlock';
+        $('lock-error').classList.remove('hidden');
+        $('lock-password').select();
+      }).finally(function () {
+        $('lock-password').value = '';
+        setBusy(btn, false);
+      });
+    });
+    $('btn-lock-switch').addEventListener('click', function () {
+      $('lock-screen').close();
+      api.onSessionExpired();
+    });
+  }
+
   // The session ended while someone was working: sign in again, keeping the open bill.
   api.onSessionExpired = function () {
     if (!state.user) return;
@@ -6867,9 +6986,12 @@
         invoice_prefix: $('su-prefix').value || 'INV',
         admin_username: $('su-user').value,
         admin_display_name: $('su-display').value,
-        admin_password: pw1
+        admin_password: pw1,
+        backup_password: $('su-backup-pass').value
       }).then(function (res) {
+        $('su-backup-pass').value = '';
         api.setToken(res.token);
+        markActive();
         enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
         toast('Store initialized! Add products in Inventory to start billing.', 'ok');
       }).catch(function (err) {
@@ -6880,6 +7002,45 @@
       });
     });
 
+    $('btn-setup-restore').classList.toggle('hidden', api.mode() === 'tauri');
+    $('btn-setup-restore').addEventListener('click', function () { showRestoreForm(true); });
+    $('btn-restore-back').addEventListener('click', function () { showRestoreForm(false); });
+    $('restore-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var errEl = $('restore-error');
+      errEl.classList.add('hidden');
+      var btn = $('restore-submit');
+      setBusy(btn, true);
+      api.restoreAtSetup($('rs-file').files[0], $('rs-pass').value).then(function () {
+        $('restore-form').reset();
+        showRestoreForm(false);
+        showLogin();
+        toast('Your shop is back. Sign in with your usual username and password.', 'ok');
+      }).catch(function (err) {
+        errEl.textContent = err.message || 'Restore failed';
+        errEl.classList.remove('hidden');
+      }).finally(function () {
+        setBusy(btn, false);
+      });
+    });
+
+    $('my-password-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      if ($('my-pw-new').value !== $('my-pw-new2').value) return toast('The new passwords do not match', 'warn');
+      var btn = $('btn-my-password');
+      setBusy(btn, true);
+      api.changeMyPassword($('my-pw-old').value, $('my-pw-new').value).then(function () {
+        $('my-password-form').reset();
+        toast('Password changed', 'ok');
+      }).catch(function (err) {
+        showError(err);
+      }).finally(function () {
+        setBusy(btn, false);
+      });
+    });
+
+    bindLockScreen();
+
     $('login-form').addEventListener('submit', function (e) {
       e.preventDefault();
       var errEl = $('login-error');
@@ -6888,6 +7049,7 @@
       setBusy(btn, true);
       api.login($('login-username').value, $('login-password').value).then(function (res) {
         api.setToken(res.token);
+        markActive();
         enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
       }).catch(function (err) {
         errEl.textContent = err.message || 'Sign in failed';
@@ -7563,6 +7725,9 @@
         show_bill_preview: $('set-show-preview').checked,
         require_refund_password: willProtect,
         allow_negative_stock: $('set-allow-neg-stock') ? $('set-allow-neg-stock').checked : false,
+        cashier_max_discount_percent: Number($('set-cash-disc').value),
+        cashier_can_change_gst: $('set-cash-gst').checked,
+        auto_lock_minutes: Math.round(Number($('set-auto-lock').value)),
         receipt_footer: $('set-footer').value
       };
       if (wasProtected && !willProtect) {
@@ -7617,6 +7782,20 @@
         });
       });
     }
+    $('backup-pw-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var btn = $('btn-backup-pw');
+      setBusy(btn, true);
+      api.setBackupPassword($('bk-pw-own').value, $('bk-pw-new').value).then(function () {
+        $('backup-pw-form').reset();
+        toast('Backup password set. Write it down and keep it safe.', 'ok');
+        loadBackupsView();
+      }).catch(function (err) {
+        showError(err);
+      }).finally(function () {
+        setBusy(btn, false);
+      });
+    });
     if ($('btn-backup-browse')) {
       $('btn-backup-browse').addEventListener('click', function () {
         var btn = $('btn-backup-browse');
@@ -8002,8 +8181,12 @@
       return;
     }
     api.session().then(function (res) {
-      if (res && res.user) enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
-      else showSetupOrLogin();
+      if (res && res.user) {
+        enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
+        lockIfIdle(); // closing and opening the app is no way around the lock
+      } else {
+        showSetupOrLogin();
+      }
     }).catch(function (err) {
       if (err && err.network) {
         showLogin();
