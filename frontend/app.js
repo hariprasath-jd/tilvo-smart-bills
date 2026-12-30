@@ -300,6 +300,46 @@
     }, action ? 6000 : 3200);
   }
 
+  function confirmDialog(message, onOk, opts) {
+    opts = opts || {};
+    var prev = $('tilvo-confirm-overlay');
+    if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+    var ov = document.createElement('div');
+    ov.id = 'tilvo-confirm-overlay';
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.48);display:flex;align-items:center;justify-content:center;z-index:9999;padding:16px;';
+    var danger = opts.danger !== false;
+    var okLabel = opts.okLabel || 'Confirm';
+    var title = opts.title || 'Please Confirm';
+    ov.innerHTML =
+      '<div class="modal-card" style="width:100%;max-width:420px;box-shadow:0 20px 50px rgba(0,0,0,0.28);">' +
+        '<div class="modal-head"><h3>' + esc(title) + '</h3><button type="button" class="btn btn-ghost btn-sm" id="tcf-close">' + ICONS.close + '</button></div>' +
+        '<div class="modal-body"><p style="margin:0;line-height:1.45;">' + esc(message) + '</p></div>' +
+        '<div class="modal-foot">' +
+          '<button type="button" class="btn" id="tcf-cancel">Cancel</button>' +
+          '<button type="button" class="btn ' + (danger ? 'btn-danger' : 'btn-primary') + '" id="tcf-ok">' + esc(okLabel) + '</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(ov);
+    function close() {
+      document.removeEventListener('keydown', onKey, true);
+      if (ov.parentNode) ov.parentNode.removeChild(ov);
+    }
+    function onKey(e) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    }
+    document.addEventListener('keydown', onKey, true);
+    $('tcf-close').addEventListener('click', close);
+    $('tcf-cancel').addEventListener('click', close);
+    $('tcf-ok').addEventListener('click', function () {
+      close();
+      if (typeof onOk === 'function') onOk();
+    });
+    ov.addEventListener('click', function (e) {
+      if (e.target === ov) close();
+    });
+    setTimeout(function () { if ($('tcf-ok')) $('tcf-ok').focus(); }, 20);
+  }
+
   var ICONS = {
     plus: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>',
     minus: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="3" y1="8" x2="13" y2="8"/></svg>',
@@ -1222,13 +1262,14 @@
         var id = Number(x.getAttribute('data-tab-discard'));
         var found = (state.heldBills || []).filter(function (h) { return h.id === id; })[0];
         var label = found ? found.hold_code : 'this held bill';
-        if (!window.confirm('Discard held bill ' + label + '?')) return;
-        api.deleteHeldBill(id).then(function () {
-          if (state.resumedHoldId === id) clearCart(false);
-          return refreshHeldTabs();
-        }).then(function () {
-          toast('Held bill discarded');
-        }).catch(function (err) { toast(err.message, 'err'); });
+        confirmDialog('Discard held bill ' + label + '?', function () {
+          api.deleteHeldBill(id).then(function () {
+            if (state.resumedHoldId === id) clearCart(false);
+            return refreshHeldTabs();
+          }).then(function () {
+            toast('Held bill discarded');
+          }).catch(function (err) { toast(err.message, 'err'); });
+        }, { title: 'Discard Held Bill', okLabel: 'Discard' });
       });
     });
   }
@@ -1944,17 +1985,18 @@
           var id = Number(btn.getAttribute('data-del-hold'));
           var found = list.filter(function (x) { return x.id === id; })[0];
           var label = found ? found.hold_code : 'this held bill';
-          if (!window.confirm('Discard held bill ' + label + '?')) return;
-          btn.disabled = true;
-          api.deleteHeldBill(id).then(function () {
-            if (state.resumedHoldId === id) clearCart(false);
-            loadHeldBills();
-            refreshHeldTabs();
-            toast('Held bill discarded');
-          }).catch(function (err) {
-            btn.disabled = false;
-            toast(err.message || 'Failed to discard held bill', 'err');
-          });
+          confirmDialog('Discard held bill ' + label + '?', function () {
+            btn.disabled = true;
+            api.deleteHeldBill(id).then(function () {
+              if (state.resumedHoldId === id) clearCart(false);
+              loadHeldBills();
+              refreshHeldTabs();
+              toast('Held bill discarded');
+            }).catch(function (err) {
+              btn.disabled = false;
+              toast(err.message || 'Failed to discard held bill', 'err');
+            });
+          }, { title: 'Discard Held Bill', okLabel: 'Discard' });
         });
       });
 
@@ -2835,12 +2877,13 @@
     });
     if (editing) {
       $('ms-del').addEventListener('click', function () {
-        if (!window.confirm('Delete supplier "' + s.name + '"? Past stock-in bills keep their saved copy.')) return;
-        api.deleteSupplier(s.id).then(function () {
-          closeModal();
-          toast('Supplier deleted');
-          switchView('suppliers');
-        }).catch(function (err) { toast(err.message, 'err'); });
+        confirmDialog('Delete supplier "' + s.name + '"? Suppliers with historical bills will be archived.', function () {
+          api.deleteSupplier(s.id).then(function () {
+            closeModal();
+            toast('Supplier removed');
+            switchView('suppliers');
+          }).catch(function (err) { toast(err.message, 'err'); });
+        }, { title: 'Delete Supplier', okLabel: 'Delete' });
       });
     }
   }
@@ -3006,11 +3049,12 @@
           : '<tr><td colspan="7" class="text-center muted" style="padding:20px;">No products linked to this supplier yet. Click "Link Product" or create a Stock-In bill.</td></tr>';
         ptb.querySelectorAll('[data-sd-unlink]').forEach(function (b) {
           b.addEventListener('click', function () {
-            if (!window.confirm('Unlink this product from ' + s.name + '? Past stock-in bills are preserved.')) return;
-            api.unlinkSupplierProduct(s.id, Number(b.getAttribute('data-sd-unlink'))).then(function () {
-              toast('Product unlinked');
-              loadSupplierDetailView(s.id);
-            }).catch(function (err) { toast(err.message, 'err'); });
+            confirmDialog('Unlink this product from ' + s.name + '? Past stock-in bills are preserved.', function () {
+              api.unlinkSupplierProduct(s.id, Number(b.getAttribute('data-sd-unlink'))).then(function () {
+                toast('Product unlinked');
+                loadSupplierDetailView(s.id);
+              }).catch(function (err) { toast(err.message, 'err'); });
+            }, { title: 'Unlink Product', okLabel: 'Unlink' });
           });
         });
       }
@@ -3783,17 +3827,18 @@
     });
     if (editing) {
       $('mp-delete').addEventListener('click', function () {
-        if (!window.confirm('Archive product "' + p.name + '"? It will be hidden from billing.')) return;
-        var delBtn = $('mp-delete');
-        delBtn.disabled = true;
-        api.deleteProduct(p.id).then(function () {
-          closeModal();
-          loadCoreData().then(loadInventory);
-          toast('Product archived');
-        }).catch(function (err) {
-          delBtn.disabled = false;
-          toast(err.message, 'err');
-        });
+        confirmDialog('Archive product "' + p.name + '"? It will be hidden from billing.', function () {
+          var delBtn = $('mp-delete');
+          delBtn.disabled = true;
+          api.deleteProduct(p.id).then(function () {
+            closeModal();
+            loadCoreData().then(loadInventory);
+            toast('Product archived');
+          }).catch(function (err) {
+            delBtn.disabled = false;
+            toast(err.message, 'err');
+          });
+        }, { title: 'Archive Product', okLabel: 'Archive' });
       });
     }
   }
@@ -4167,17 +4212,18 @@
     });
     if (editing && isAdmin()) {
       $('mc-del').addEventListener('click', function () {
-        if (!window.confirm('Delete customer "' + c.name + '"? Customers linked to invoices cannot be deleted.')) return;
-        var delBtn = $('mc-del');
-        delBtn.disabled = true;
-        api.deleteCustomer(c.id).then(function () {
-          closeModal();
-          loadCoreData().then(loadCustomersView);
-          toast('Customer deleted');
-        }).catch(function (err) {
-          delBtn.disabled = false;
-          toast(err.message, 'err');
-        });
+        confirmDialog('Delete customer "' + c.name + '"? Customers linked to invoices or held bills cannot be deleted.', function () {
+          var delBtn = $('mc-del');
+          delBtn.disabled = true;
+          api.deleteCustomer(c.id).then(function () {
+            closeModal();
+            loadCoreData().then(loadCustomersView);
+            toast('Customer deleted');
+          }).catch(function (err) {
+            delBtn.disabled = false;
+            toast(err.message, 'err');
+          });
+        }, { title: 'Delete Customer', okLabel: 'Delete' });
       });
     }
   }
@@ -4361,7 +4407,7 @@
             : '');
         if ($('btn-dayend-close')) {
           $('btn-dayend-close').addEventListener('click', function () {
-            if (!window.confirm('Close and lock business day ' + p.business_date + '? No new bills, edits, voids, or returns will be allowed on this date.')) return;
+            confirmDialog('Close and lock business day ' + p.business_date + '? No new bills, edits, voids, or returns will be allowed on this date.', function () {
             var btn = $('btn-dayend-close');
             btn.disabled = true;
             api.closeDay({
@@ -4374,6 +4420,7 @@
               btn.disabled = false;
               toast(err.message, 'err');
             });
+            }, { title: 'Close & Lock Day', okLabel: 'Close Day' });
           });
         }
       }
@@ -4605,15 +4652,16 @@
         b.addEventListener('click', function () {
           var id = Number(b.getAttribute('data-del-exp'));
           var row = list.filter(function (x) { return x.id === id; })[0];
-          if (!window.confirm('Delete expense "' + (row ? row.description : 'entry') + '"?')) return;
-          b.disabled = true;
-          api.deleteExpense(id).then(function () {
-            loadExpensesView();
-            toast('Expense deleted');
-          }).catch(function (err) {
-            b.disabled = false;
-            toast(err.message, 'err');
-          });
+          confirmDialog('Delete expense "' + (row ? row.description : 'entry') + '"?', function () {
+            b.disabled = true;
+            api.deleteExpense(id).then(function () {
+              loadExpensesView();
+              toast('Expense deleted');
+            }).catch(function (err) {
+              b.disabled = false;
+              toast(err.message, 'err');
+            });
+          }, { title: 'Delete Expense', okLabel: 'Delete' });
         });
       });
     }).catch(function (err) { toast(err.message, 'err'); });
@@ -4860,17 +4908,18 @@
         b.addEventListener('click', function () {
           var id = Number(b.getAttribute('data-del-cat'));
           var cat = cats.filter(function (x) { return x.id === id; })[0];
-          if (!window.confirm('Delete category "' + (cat ? cat.name : '') + '"?')) return;
-          b.disabled = true;
-          api.deleteCategory(id).then(function () {
-            if (cat && state.selectedCategory === cat.name) state.selectedCategory = 'All';
-            loadCategoriesManage();
-            loadCoreData();
-            toast('Category deleted');
-          }).catch(function (err) {
-            b.disabled = false;
-            toast(err.message, 'err');
-          });
+          confirmDialog('Delete category "' + (cat ? cat.name : '') + '"?', function () {
+            b.disabled = true;
+            api.deleteCategory(id).then(function () {
+              if (cat && state.selectedCategory === cat.name) state.selectedCategory = 'All';
+              loadCategoriesManage();
+              loadCoreData();
+              toast('Category deleted');
+            }).catch(function (err) {
+              b.disabled = false;
+              toast(err.message, 'err');
+            });
+          }, { title: 'Delete Category', okLabel: 'Delete' });
         });
       });
     }).catch(function (err) { toast(err.message, 'err'); });
@@ -5201,11 +5250,12 @@
         });
         tb.querySelectorAll('[data-fb-del]').forEach(function (b) {
           b.addEventListener('click', function () {
-            if (!window.confirm('Delete this feedback report?')) return;
-            b.disabled = true;
-            api.deleteFeedback(Number(b.getAttribute('data-fb-del')))
-              .then(function () { loadFeedbackView(); toast('Report deleted', 'ok'); })
-              .catch(function (err) { b.disabled = false; toast(err.message, 'err'); });
+            confirmDialog('Delete this feedback report?', function () {
+              b.disabled = true;
+              api.deleteFeedback(Number(b.getAttribute('data-fb-del')))
+                .then(function () { loadFeedbackView(); toast('Report deleted', 'ok'); })
+                .catch(function (err) { b.disabled = false; toast(err.message, 'err'); });
+            }, { title: 'Delete Feedback', okLabel: 'Delete' });
           });
         });
       }
@@ -5423,11 +5473,12 @@
       });
       tb.querySelectorAll('[data-err-del]').forEach(function (b) {
         b.addEventListener('click', function () {
-          if (!window.confirm('Delete this captured error report?')) return;
-          api.deleteErrorReport(Number(b.getAttribute('data-err-del'))).then(function () {
-            loadErrorReportsView();
-            toast('Error report deleted');
-          }).catch(function (err) { toast(err.message, 'err'); });
+          confirmDialog('Delete this captured error report?', function () {
+            api.deleteErrorReport(Number(b.getAttribute('data-err-del'))).then(function () {
+              loadErrorReportsView();
+              toast('Error report deleted');
+            }).catch(function (err) { toast(err.message, 'err'); });
+          }, { title: 'Delete Error Report', okLabel: 'Delete' });
         });
       });
     }).catch(function (err) { toast(err.message, 'err'); });
