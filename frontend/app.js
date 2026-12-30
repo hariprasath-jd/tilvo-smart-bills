@@ -4483,6 +4483,21 @@
       if (!category) {
         return toast('Please enter a new category name', 'warn');
       }
+      // Asked, not refused: a shop may stock one barcode at two prices.
+      var barcode = $('mp-bc').value.trim().toLowerCase();
+      var same = barcode && (!p || barcode !== (p.barcode || '').trim().toLowerCase())
+        ? state.allProducts.filter(function (x) {
+            return (!p || x.id !== p.id) && (x.barcode || '').trim().toLowerCase() === barcode;
+          })[0]
+        : null;
+      if (!same) return saveProduct(category);
+      confirmDialog(
+        '"' + same.name + '" (' + same.sku + ') already uses this barcode. Scanning it on Billing adds only one of the two products.',
+        function () { saveProduct(category); },
+        { title: 'Barcode Already Used', okLabel: 'Save Anyway', danger: false, focusCancel: true }
+      );
+    });
+    function saveProduct(category) {
       var btn = $('mp-save');
       btn.disabled = true;
       api.upsertProduct({
@@ -4513,7 +4528,7 @@
         btn.disabled = false;
         showError(err);
       });
-    });
+    }
     if (editing) {
       $('mp-delete').addEventListener('click', function () {
         confirmDialog('Archive product "' + p.name + '"? It will be hidden from billing.', function () {

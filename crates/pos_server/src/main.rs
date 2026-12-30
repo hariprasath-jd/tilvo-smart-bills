@@ -64,7 +64,17 @@ fn confirm_recovery(question: &str) -> bool {
 /// Opens the data file, or explains in plain words why it cannot be opened and exits.
 fn open_database(db_path: &str, no_open: bool, recover: bool) -> Arc<PosService> {
     let err = match PosService::open(db_path) {
-        Ok(s) => return Arc::new(s),
+        Ok(s) => {
+            if let Some(copy) = s.upgraded_from_copy() {
+                log_event(
+                    db_path,
+                    "INFO",
+                    "SYSTEM",
+                    &format!("Data moved to v{}. All records checked. Old file kept as {}", updater::APP_VERSION, copy.display()),
+                );
+            }
+            return Arc::new(s);
+        }
         Err(e) => e,
     };
     log_event(db_path, "ERROR", "SYSTEM", &format!("Failed to open data file {}: {}", db_path, err));

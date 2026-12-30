@@ -37,6 +37,7 @@ pub struct PosService {
     /// Set when RAM can no longer be trusted to match the disk; see `lock`.
     stale: AtomicBool,
     /// Keeps any other copy of the app away from this data file.
+    upgraded: bool,
     _db_lock: Option<DbLock>,
 }
 
@@ -69,7 +70,7 @@ impl PosService {
 
     /// Earlier copies of the data file, newest first. Not checked for readability.
     fn earlier_copies(enc_path: &Path) -> Vec<PathBuf> {
-        let mut found = vec![crypto::previous_copy_path(enc_path)];
+        let mut found = vec![crypto::previous_copy_path(enc_path), crypto::before_upgrade_path(enc_path)];
         if let Ok(dir) = std::fs::read_dir(Self::default_backup_dir(enc_path)) {
             found.extend(dir.flatten().map(|e| e.path()).filter(|p| {
                 p.file_name().map_or(false, |n| n.to_string_lossy().to_ascii_lowercase().ends_with(".db.enc"))
@@ -151,8 +152,34 @@ impl PosService {
                 conn.deserialize(DatabaseName::Main, owned, false)?;
             }
         }
-        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        // Temp storage in RAM too, so compacting or a big sort never writes readable data to the disk.
+        conn.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON;")?;
         Ok(conn)
+    }
+
+    /// Brings a loaded database up to this version. Fails, leaving the file on the disk as it was,
+    /// if any of the shop's records went missing or its money totals changed on the way.
+    fn upgrade_schema(conn: &Connection, seed_demo: bool) -> PosResult<()> {
+        let before = crate::db::record_counts(conn)?;
+        let totals = crate::db::money_totals(conn)?;
+        init_schema_and_seed_with_mode(conn, seed_demo)?;
+        crate::db::compact_if_wasteful(conn);
+        let after: HashMap<_, _> = crate::db::record_counts(conn)?.into_iter().collect();
+        for (table, rows) in before {
+            let now = after.get(table).copied().unwrap_or(0);
+            if now < rows {
+                return Err(PosError::Validation(format!(
+                    "Update stopped to protect your data: '{}' had {} rows and now has {}. Nothing was changed on the disk.",
+                    table, rows, now
+                )));
+            }
+        }
+        if totals != crate::db::money_totals(conn)? {
+            return Err(PosError::Validation(
+                "Update stopped to protect your data: the bill or payment totals changed. Nothing was changed on the disk.".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Open (or create) the AES-256-GCM encrypted SQLite database.
@@ -182,12 +209,17 @@ impl PosService {
         let key = crypto::load_or_create_key(&enc_path)?;
 
         let mut migrated_legacy = None;
+        let mut upgraded = false;
         let conn = if enc_path.is_file() {
             let blob = std::fs::read(&enc_path)?;
             let plain = crypto::decrypt_bytes(&key, &blob)
                 .map_err(|e| PosError::DataFileDamaged(e.to_string()))?;
             let conn = Self::load_bytes_into_memory_conn(&plain)?;
-            init_schema_and_seed_with_mode(&conn, seed_demo)?;
+            upgraded = crate::db::needs_upgrade(&conn);
+            if upgraded {
+                crypto::keep_before_upgrade_copy(&enc_path)?;
+            }
+            Self::upgrade_schema(&conn, seed_demo)?;
             conn
         } else if let Some(ref legacy_path) = legacy_path_opt {
             if legacy_path.is_file() {
@@ -201,7 +233,7 @@ impl PosService {
                     Err(_) => std::fs::read(legacy_path)?,
                 };
                 let conn = Self::load_bytes_into_memory_conn(&plain)?;
-                init_schema_and_seed_with_mode(&conn, seed_demo)?;
+                Self::upgrade_schema(&conn, seed_demo)?;
                 migrated_legacy = Some(legacy_path.clone());
                 conn
             } else {
@@ -222,6 +254,7 @@ impl PosService {
             demo_mode: seed_demo,
             login_failures: Mutex::new(HashMap::new()),
             stale: AtomicBool::new(false),
+            upgraded,
             _db_lock: Some(db_lock),
         };
         {
@@ -255,6 +288,7 @@ impl PosService {
             demo_mode: cfg!(feature = "demo"),
             login_failures: Mutex::new(HashMap::new()),
             stale: AtomicBool::new(false),
+            upgraded: false,
             _db_lock: None,
         })
     }
@@ -270,6 +304,7 @@ impl PosService {
             demo_mode: false,
             login_failures: Mutex::new(HashMap::new()),
             stale: AtomicBool::new(false),
+            upgraded: false,
             _db_lock: None,
         })
     }
@@ -285,8 +320,14 @@ impl PosService {
             demo_mode: true,
             login_failures: Mutex::new(HashMap::new()),
             stale: AtomicBool::new(false),
+            upgraded: false,
             _db_lock: None,
         })
+    }
+
+    /// The copy kept of the old data file, if this start upgraded it from an older app version.
+    pub fn upgraded_from_copy(&self) -> Option<PathBuf> {
+        self.upgraded.then(|| crypto::before_upgrade_path(Path::new(&self.db_path)))
     }
 
     pub fn is_demo(&self) -> bool {
@@ -2363,6 +2404,7 @@ impl PosService {
                 result.inserted += 1;
             }
         }
+        crate::db::link_product_categories(&tx)?;
         Self::log_activity(
             &tx,
             Some(admin.id),
@@ -3174,14 +3216,15 @@ impl PosService {
             }
         }
 
+        let cost_by_product: HashMap<i64, i64> = products.iter().map(|p| (p.id, p.cost_paise)).collect();
         for line in &quote.lines {
             tx.execute(
                 "INSERT INTO sale_items (
                     sale_id, product_id, sku, name, hsn_code, unit, qty, returned_qty,
                     unit_price_paise, line_discount_paise, raw_line_discount_paise,
                     bill_discount_share_paise, gst_rate_bps,
-                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise
-                ) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise, cost_paise
+                ) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
                 params![
                     sale_id,
                     line.product_id,
@@ -3199,7 +3242,8 @@ impl PosService {
                     line.cgst_paise,
                     line.sgst_paise,
                     line.igst_paise,
-                    line.total_paise
+                    line.total_paise,
+                    cost_by_product.get(&line.product_id)
                 ],
             )?;
             tx.execute(
@@ -3664,6 +3708,19 @@ impl PosService {
             ],
         )?;
 
+        // An item that stays on the bill keeps the cost it was sold at, even if that is "not known".
+        let mut cost_by_product: HashMap<i64, Option<i64>> =
+            products.iter().map(|p| (p.id, Some(p.cost_paise))).collect();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT product_id, cost_paise FROM sale_items WHERE sale_id = ?1 AND product_id IS NOT NULL",
+            )?;
+            let rows = stmt.query_map(params![req.id], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))?;
+            for row in rows {
+                let (pid, cost) = row?;
+                cost_by_product.insert(pid, cost);
+            }
+        }
         tx.execute("DELETE FROM sale_items WHERE sale_id = ?1", params![req.id])?;
 
         for line in &quote.lines {
@@ -3672,8 +3729,8 @@ impl PosService {
                     sale_id, product_id, sku, name, hsn_code, unit, qty, returned_qty,
                     unit_price_paise, line_discount_paise, raw_line_discount_paise,
                     bill_discount_share_paise, gst_rate_bps,
-                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise
-                ) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise, cost_paise
+                ) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
                 params![
                     req.id,
                     line.product_id,
@@ -3691,7 +3748,8 @@ impl PosService {
                     line.cgst_paise,
                     line.sgst_paise,
                     line.igst_paise,
-                    line.total_paise
+                    line.total_paise,
+                    cost_by_product.get(&line.product_id)
                 ],
             )?;
             tx.execute(
@@ -4348,14 +4406,15 @@ impl PosService {
             }
         }
 
+        let cost_by_product: HashMap<i64, i64> = products.iter().map(|p| (p.id, p.cost_paise)).collect();
         for line in &quote.lines {
             tx.execute(
                 "INSERT INTO sale_items (
                     sale_id, product_id, sku, name, hsn_code, unit, qty, returned_qty,
                     unit_price_paise, line_discount_paise, raw_line_discount_paise,
                     bill_discount_share_paise, gst_rate_bps,
-                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise
-                ) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise, cost_paise
+                ) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
                 params![
                     new_sale_id,
                     line.product_id,
@@ -4373,7 +4432,8 @@ impl PosService {
                     line.cgst_paise,
                     line.sgst_paise,
                     line.igst_paise,
-                    line.total_paise
+                    line.total_paise,
+                    cost_by_product.get(&line.product_id)
                 ],
             )?;
             tx.execute(
@@ -5230,7 +5290,7 @@ impl PosService {
         let today = Self::today_str();
         let (today_sales_paise, today_bills, today_tax_paise): (i64, i64, i64) = conn.query_row(
             "SELECT COALESCE(SUM(grand_total_paise),0), COUNT(*), COALESCE(SUM(total_tax_paise),0)
-             FROM sales WHERE status = 'completed' AND SUBSTR(created_at, 1, 10) = ?1",
+             FROM sales WHERE status = 'completed' AND created_at BETWEEN ?1 AND ?1 || '~'",
             params![today],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
@@ -5337,7 +5397,7 @@ impl PosService {
                 COALESCE(SUM(CASE WHEN payment_method = 'card' THEN (CASE WHEN COALESCE(kind,'payment') = 'refund' THEN -amount_paise ELSE amount_paise END) ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN payment_method = 'bank' THEN (CASE WHEN COALESCE(kind,'payment') = 'refund' THEN -amount_paise ELSE amount_paise END) ELSE 0 END), 0)
              FROM sale_payments
-             WHERE SUBSTR(paid_at, 1, 10) BETWEEN ?1 AND ?2
+             WHERE paid_at BETWEEN ?1 AND ?2 || '~'
                AND COALESCE(voided_at, '') = ''",
             params![from, to],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -5497,7 +5557,7 @@ impl PosService {
         let paid_from_installments: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount_paise), 0)
              FROM expense_payments
-             WHERE SUBSTR(paid_at, 1, 10) BETWEEN ?1 AND ?2
+             WHERE paid_at BETWEEN ?1 AND ?2 || '~'
                AND COALESCE(voided_at, '') = ''",
             params![from, to],
             |r| r.get(0),
@@ -5514,7 +5574,7 @@ impl PosService {
         let paid_stock_purchases: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount_paise), 0)
              FROM stock_purchase_payments
-             WHERE SUBSTR(paid_at, 1, 10) BETWEEN ?1 AND ?2
+             WHERE paid_at BETWEEN ?1 AND ?2 || '~'
                AND COALESCE(voided_at, '') = ''",
             params![from, to],
             |r| r.get(0),
@@ -5522,7 +5582,7 @@ impl PosService {
         let paid_supplier_direct: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount_paise), 0)
              FROM supplier_payments
-             WHERE SUBSTR(paid_at, 1, 10) BETWEEN ?1 AND ?2
+             WHERE paid_at BETWEEN ?1 AND ?2 || '~'
                AND COALESCE(voided_at, '') = ''
                AND COALESCE(is_historical, 0) = 0",
             params![from, to],
@@ -6213,7 +6273,7 @@ impl PosService {
         let pre_path = self.write_encrypted_backup_file(&conn, &dir, &pre_name)?;
 
         // Ensure schema migrations & build-time su-admin remain present after restore
-        if let Err(e) = init_schema_and_seed_with_mode(&restored_conn, self.demo_mode) {
+        if let Err(e) = Self::upgrade_schema(&restored_conn, self.demo_mode) {
             let _ = std::fs::remove_file(&pre_path);
             return Err(e);
         }
@@ -8068,25 +8128,25 @@ impl PosService {
                     COALESCE(SUM(CASE WHEN payment_method='bank' AND COALESCE(kind,'payment')='payment' THEN amount_paise ELSE 0 END),0),
                     COALESCE(SUM(CASE WHEN COALESCE(kind,'payment')='refund' THEN amount_paise ELSE 0 END),0)
                  FROM sale_payments
-                 WHERE SUBSTR(paid_at, 1, 10) = ?1 AND COALESCE(voided_at, '') = ''",
+                 WHERE paid_at BETWEEN ?1 AND ?1 || '~' AND COALESCE(voided_at, '') = ''",
                 params![business_date],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
         let expenses_paid_only: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount_paise),0) FROM expense_payments
-             WHERE SUBSTR(paid_at, 1, 10) = ?1 AND COALESCE(voided_at, '') = ''",
+             WHERE paid_at BETWEEN ?1 AND ?1 || '~' AND COALESCE(voided_at, '') = ''",
             params![business_date],
             |r| r.get(0),
         )?;
         let stock_purchases_paid: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount_paise),0) FROM stock_purchase_payments
-             WHERE SUBSTR(paid_at, 1, 10) = ?1 AND COALESCE(voided_at, '') = ''",
+             WHERE paid_at BETWEEN ?1 AND ?1 || '~' AND COALESCE(voided_at, '') = ''",
             params![business_date],
             |r| r.get(0),
         )?;
         let supplier_direct_paid: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount_paise),0) FROM supplier_payments
-             WHERE SUBSTR(paid_at, 1, 10) = ?1 AND COALESCE(voided_at, '') = '' AND COALESCE(is_historical, 0) = 0",
+             WHERE paid_at BETWEEN ?1 AND ?1 || '~' AND COALESCE(voided_at, '') = '' AND COALESCE(is_historical, 0) = 0",
             params![business_date],
             |r| r.get(0),
         )?;
@@ -9932,6 +9992,101 @@ impl PosService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cash_bill(svc: &PosService, t: &str, items: serde_json::Value) -> SaleRecord {
+        let req = serde_json::json!({"items": items, "payment_method": "cash", "tendered_paise": 90_000_000});
+        svc.checkout(t, serde_json::from_value(req).unwrap()).unwrap()
+    }
+
+    fn costs(svc: &PosService, sale_id: i64) -> Vec<Option<i64>> {
+        let conn = svc.lock();
+        let mut stmt = conn.prepare("SELECT cost_paise FROM sale_items WHERE sale_id = ?1 ORDER BY id").unwrap();
+        let rows = stmt.query_map([sale_id], |r| r.get(0)).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    }
+
+    #[test]
+    fn cost_at_sale_time_is_kept() {
+        let svc = PosService::open_in_memory_demo().unwrap();
+        let t = svc.login("admin", "admin123").unwrap().token;
+        let ps = svc.list_products(&t, None, None, false, false).unwrap();
+        let (a, b) = (&ps[0], &ps[1]);
+        let sale = cash_bill(&svc, &t, serde_json::json!([{"product_id": a.id, "qty": 1.0}]));
+        assert_eq!(costs(&svc, sale.id), [Some(a.cost_paise)]);
+
+        svc.lock().execute("UPDATE products SET cost_paise = cost_paise + 500", []).unwrap();
+        let edit = |id: i64| {
+            let req = serde_json::json!({"id": id, "payment_method": "cash", "tendered_paise": 90_000_000,
+                "items": [{"product_id": a.id, "qty": 2.0}, {"product_id": b.id, "qty": 1.0}]});
+            svc.update_sale(&t, serde_json::from_value(req).unwrap()).unwrap();
+            costs(&svc, id)
+        };
+        assert_eq!(edit(sale.id), [Some(a.cost_paise), Some(b.cost_paise + 500)]);
+        svc.lock().execute("UPDATE sale_items SET cost_paise = NULL", []).unwrap();
+        assert_eq!(edit(sale.id), [None, None], "an unknown cost is not guessed");
+    }
+
+    #[test]
+    fn old_data_file_is_upgraded_without_loss() {
+        let dir = std::env::temp_dir().join(format!("tilvo_upgrade_{}", crate::security::try_random_hex(6).unwrap()));
+        let path = dir.join("pos.db.enc");
+        let (sale_id, pid);
+        {
+            let svc = PosService::open_with_mode(&path, true).unwrap();
+            assert!(svc.upgraded_from_copy().is_none(), "a new shop has nothing to upgrade");
+            let t = svc.login("admin", "admin123").unwrap().token;
+            pid = svc.list_products(&t, None, None, false, false).unwrap()[0].id;
+            sale_id = cash_bill(&svc, &t, serde_json::json!([{"product_id": pid, "qty": 1.0}])).id;
+            let conn = svc.lock();
+            conn.execute_batch(
+                "ALTER TABLE sale_items DROP COLUMN cost_paise;
+                 DROP INDEX idx_sales_voided;
+                 CREATE INDEX idx_sales_status ON sales(status);
+                 UPDATE products SET category_id = (SELECT MAX(id) FROM categories);",
+            )
+            .unwrap();
+            svc.persist(&conn).unwrap();
+        }
+        let old_bytes = std::fs::read(&path).unwrap();
+        {
+            let svc = PosService::open_with_mode(&path, true).unwrap();
+            let copy = svc.upgraded_from_copy().unwrap();
+            assert_eq!(std::fs::read(&copy).unwrap(), old_bytes, "the old file is kept as it was");
+            let t = svc.login("admin", "admin123").unwrap().token;
+            assert_eq!(svc.list_sales(&t, None, None, None, 10).unwrap().len(), 1);
+            assert_eq!(costs(&svc, sale_id), [None]);
+            let bad_links: i64 = svc
+                .lock()
+                .query_row(
+                    "SELECT COUNT(*) FROM products p LEFT JOIN categories c ON c.id = p.category_id
+                     WHERE c.name IS NULL OR c.name != p.category",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(bad_links, 0);
+            cash_bill(&svc, &t, serde_json::json!([{"product_id": pid, "qty": 1.0}]));
+        }
+        let svc = PosService::open_with_mode(&path, true).unwrap();
+        assert!(svc.upgraded_from_copy().is_none(), "upgraded once only");
+        assert_eq!(std::fs::read(crypto::before_upgrade_path(&path)).unwrap(), old_bytes);
+        drop(svc);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn database_refuses_impossible_amounts() {
+        let svc = PosService::open_in_memory_demo().unwrap();
+        let conn = svc.lock();
+        for sql in [
+            "UPDATE products SET cost_paise = -1",
+            "INSERT INTO sale_payments (sale_id, amount_paise, payment_method, paid_at, created_at) VALUES (1, 0, 'cash', '', '')",
+            "INSERT INTO sale_items (sale_id, sku, name, qty, unit_price_paise, taxable_paise, total_paise) VALUES (1, '', '', 0, 1, 1, 1)",
+        ] {
+            let err = conn.execute(sql, []).unwrap_err().to_string();
+            assert!(err.contains("above zero") || err.contains("negative"), "{}", err);
+        }
+    }
 
     #[test]
     fn end_to_end_auth_checkout_hold_refund_csv_report() {
