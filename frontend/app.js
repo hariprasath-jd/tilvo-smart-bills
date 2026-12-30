@@ -381,10 +381,12 @@
   }
 
   var modalReturnFocus = null;
+  var modalDirty = false; // the open dialog has unsaved input
 
   function openModal(html, size) {
     var root = $('modal-root');
     if (!isModalOpen()) modalReturnFocus = document.activeElement;
+    modalDirty = false;
     var cls = size === 'xl' ? ' modal-xl' : (size ? ' modal-lg' : '');
     root.innerHTML = '<div class="modal' + cls + '" tabindex="-1">' + html + '</div>';
     root.classList.remove('hidden');
@@ -397,6 +399,7 @@
     errorPromptOpen = false;
     var root = $('modal-root');
     var wasOpen = isModalOpen();
+    modalDirty = false;
     root.classList.add('hidden');
     root.innerHTML = '';
     syncInert();
@@ -6148,11 +6151,25 @@
 
     // Modal backdrop close (blocked during active update install)
     $('modal-root').addEventListener('click', function (e) {
-      if (e.target === $('modal-root') || (e.target && e.target.closest && e.target.closest('[data-close-modal]'))) {
+      var onBackdrop = e.target === $('modal-root');
+      if (onBackdrop || (e.target && e.target.closest && e.target.closest('[data-close-modal]'))) {
         if (state.updateInstalling) return;
+        if (onBackdrop && modalDirty) {
+          toast('You have unsaved changes. Use Cancel or X to close.', 'warn');
+          return;
+        }
         closeModal();
       }
     });
+
+    // Track unsaved input. Capture phase, so a button that opens another dialog resets it after this.
+    function markModalDirty() { modalDirty = true; }
+    $('modal-root').addEventListener('input', markModalDirty, true);
+    $('modal-root').addEventListener('change', markModalDirty, true);
+    $('modal-root').addEventListener('click', function (e) {
+      // Buttons can edit a form too (presets, added rows), but not in a view-only dialog.
+      if (e.target.closest('button') && $('modal-root').querySelector('input, select, textarea')) markModalDirty();
+    }, true);
 
     // POS search & barcode scanner Enter key
     $('pos-search').addEventListener('input', renderProductGrid);

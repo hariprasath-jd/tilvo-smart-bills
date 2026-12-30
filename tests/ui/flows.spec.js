@@ -125,3 +125,18 @@ test("one user's unfinished bill is not shown to another", async ({ page, login 
   await login('cashier');
   await expect(page.locator('#cart-items .cart-empty')).toBeVisible();
 });
+
+test('clicking outside still closes a dialog with nothing typed', async ({ page, login }) => {
+  await login();
+  await page.click('.nav-btn[data-view=customers]');
+  await page.click('#btn-cust-add');
+  await page.mouse.click(5, 5);
+  await expect(page.locator('#modal-root')).toBeHidden();
+  // Typing in one dialog must not affect the next.
+  await page.click('#btn-cust-add');
+  await page.locator('#modal-root input').first().fill('Half typed');
+  await page.keyboard.press('Escape');
+  await page.click('#btn-cust-add');
+  await page.mouse.click(5, 5);
+  await expect(page.locator('#modal-root')).toBeHidden();
+});

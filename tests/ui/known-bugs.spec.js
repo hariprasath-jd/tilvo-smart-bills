@@ -46,7 +46,6 @@ test('Clear asks before emptying the bill', async ({ page, login }) => {
 });
 
 test('clicking outside keeps a half-filled form open', async ({ page, login }) => {
-  test.fail();
   await login();
   await page.click('.nav-btn[data-view=customers]');
   await page.click('#btn-cust-add');
