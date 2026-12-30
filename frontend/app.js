@@ -1394,11 +1394,11 @@
           '<div class="cart-line-ctrl">' +
             '<div class="qty-stepper">' +
               '<button type="button" data-qdec="' + idx + '" title="Decrease quantity" aria-label="Decrease quantity">' + ICONS.minus + '</button>' +
-              '<input type="number" step="0.001" min="0.001" value="' + printer.fmtQty(line.qty) + '" data-qinp="' + idx + '" aria-label="Quantity or weight" />' +
+              '<input type="number" step="any" min="0.001" value="' + printer.fmtQty(line.qty) + '" data-qinp="' + idx + '" aria-label="Quantity or weight" />' +
               '<button type="button" data-qinc="' + idx + '" title="Increase quantity" aria-label="Increase quantity">' + ICONS.plus + '</button>' +
             '</div>' +
             '<button type="button" class="wt-btn" data-qwt="' + idx + '" title="Enter custom weight / qty">Wt</button>' +
-            '<span class="disc-inline">Disc Rs. <input type="number" min="0" step="1" value="' + ((line.line_discount_paise || 0) / 100) + '" data-ldisc="' + idx + '" aria-label="Line discount in rupees" /></span>' +
+            '<span class="disc-inline">Disc Rs. <input type="number" min="0" step="any" value="' + ((line.line_discount_paise || 0) / 100) + '" data-ldisc="' + idx + '" aria-label="Line discount in rupees" /></span>' +
             '<button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);padding:3px 6px;" data-qdel="' + idx + '" title="Remove item">' + ICONS.trash + '</button>' +
           '</div>' +
         '</div>'
@@ -1439,7 +1439,7 @@
       '<div class="modal-body">' +
         '<div style="margin-bottom:10px;"><strong>' + esc(p.name) + '</strong><div class="small muted">Base rate: ' + money(p.price_paise) + ' / ' + esc(p.unit) + ' | Available: ' + printer.fmtQty(availableStockFor(p)) + ' ' + esc(p.unit) + '</div></div>' +
         '<div class="form-grid">' +
-          '<div class="field"><label for="wt-val">Weight / Qty</label><input id="wt-val" class="input tabular" type="number" min="0.001" step="0.001" value="' + esc(curVal) + '" /></div>' +
+          '<div class="field"><label for="wt-val">Weight / Qty</label><input id="wt-val" class="input tabular" type="number" min="0.001" step="any" value="' + esc(curVal) + '" /></div>' +
           '<div class="field"><label for="wt-unit">Entry Unit</label><select id="wt-unit" class="select">' +
             unitOptions.map(function (u) { return '<option value="' + esc(u) + '"' + (u === defaultEntryUnit ? ' selected' : '') + '>' + esc(u) + '</option>'; }).join('') +
           '</select></div>' +
@@ -1723,7 +1723,7 @@
             '<button type="button" class="pay-tab' + (method === 'credit' ? ' active' : '') + '" data-pm="credit">Pay Later</button>' +
           '</div>' +
           '<div id="pm-cash-pane"' + (method !== 'cash' ? ' class="hidden"' : '') + '>' +
-            '<div class="field"><label for="chk-tendered">Cash Tendered (' + esc(sym()) + ')</label><input id="chk-tendered" class="input tabular" type="number" step="0.01" min="0" value="' + esc(savedTendered) + '" style="font-size:17px;font-weight:700;" /></div>' +
+            '<div class="field"><label for="chk-tendered">Cash Tendered (' + esc(sym()) + ')</label><input id="chk-tendered" class="input tabular" type="number" step="any" min="0" value="' + esc(savedTendered) + '" style="font-size:17px;font-weight:700;" /></div>' +
             '<div class="quick-cash">' +
               '<button type="button" class="btn btn-sm" data-qc="' + totalRupees + '">Exact</button>' +
               '<button type="button" class="btn btn-sm" data-qc="100">Rs. 100</button>' +
@@ -1742,9 +1742,9 @@
           '</div>' +
           '<div id="pm-split-pane"' + (method !== 'split' ? ' class="hidden"' : '') + '>' +
             '<div class="form-grid">' +
-              '<div class="field"><label>Cash (' + esc(sym()) + ')</label><input id="sp-cash" class="input tabular" type="number" min="0" step="0.01" value="' + esc(savedCash) + '" /></div>' +
-              '<div class="field"><label>UPI (' + esc(sym()) + ')</label><input id="sp-upi" class="input tabular" type="number" min="0" step="0.01" value="' + esc(savedUpi) + '" /></div>' +
-              '<div class="field"><label>Card (' + esc(sym()) + ')</label><input id="sp-card" class="input tabular" type="number" min="0" step="0.01" value="' + esc(savedCard) + '" /></div>' +
+              '<div class="field"><label>Cash (' + esc(sym()) + ')</label><input id="sp-cash" class="input tabular" type="number" min="0" step="any" value="' + esc(savedCash) + '" /></div>' +
+              '<div class="field"><label>UPI (' + esc(sym()) + ')</label><input id="sp-upi" class="input tabular" type="number" min="0" step="any" value="' + esc(savedUpi) + '" /></div>' +
+              '<div class="field"><label>Card (' + esc(sym()) + ')</label><input id="sp-card" class="input tabular" type="number" min="0" step="any" value="' + esc(savedCard) + '" /></div>' +
               '<div class="field" style="justify-content:center;"><div class="small muted">Remaining</div><strong id="sp-rem" class="tabular">' + money(0) + '</strong></div>' +
             '</div>' +
           '</div>' +
@@ -1756,7 +1756,7 @@
                 '<option value="upi"' + (savedPartialMethod === 'upi' ? ' selected' : '') + '>UPI</option>' +
                 '<option value="card"' + (savedPartialMethod === 'card' ? ' selected' : '') + '>Card</option>' +
               '</select></div>' +
-              '<div class="field"><label>Paid Now (' + esc(sym()) + ')</label><input id="pt-paid" class="input tabular" type="number" min="0.01" step="0.01" value="' + esc(savedPartialAmt) + '" /></div>' +
+              '<div class="field"><label>Paid Now (' + esc(sym()) + ')</label><input id="pt-paid" class="input tabular" type="number" min="0.01" step="any" value="' + esc(savedPartialAmt) + '" /></div>' +
             '</div>' +
             '<div class="change-box" style="margin-top:8px;"><span>Balance Due Later</span><strong id="pt-due" class="tabular">' + money(total) + '</strong></div>' +
           '</div>' +
@@ -2202,7 +2202,7 @@
         '<tr>' +
           '<td>' + esc(it.name) + '<div class="small muted mono">' + esc(it.sku) + '</div></td>' +
           '<td class="text-right tabular">' + printer.fmtQty(avail) + '</td>' +
-          '<td class="text-right"><input type="number" class="input tabular rr-item-qty" data-sale-item-id="' + it.id + '" data-max-qty="' + avail + '" min="0" max="' + avail + '" step="0.001" value="0" style="width:90px;text-align:right;" id="rr-qty-' + idx + '" /></td>' +
+          '<td class="text-right"><input type="number" class="input tabular rr-item-qty" data-sale-item-id="' + it.id + '" data-max-qty="' + avail + '" min="0" max="' + avail + '" step="any" value="0" style="width:90px;text-align:right;" id="rr-qty-' + idx + '" /></td>' +
         '</tr>'
       );
     }).join('');
@@ -2347,7 +2347,7 @@
         '<tr>' +
           '<td>' + esc(it.name) + '<div class="small muted mono">' + esc(it.sku) + '</div></td>' +
           '<td class="text-right tabular">' + printer.fmtQty(avail) + '</td>' +
-          '<td class="text-right"><input type="number" class="input tabular pr-item-qty" data-sale-item-id="' + it.id + '" min="0" max="' + avail + '" step="0.001" value="0" style="width:90px;text-align:right;" /></td>' +
+          '<td class="text-right"><input type="number" class="input tabular pr-item-qty" data-sale-item-id="' + it.id + '" min="0" max="' + avail + '" step="any" value="0" style="width:90px;text-align:right;" /></td>' +
         '</tr>'
       );
     }).join('');
@@ -2693,14 +2693,14 @@
           '<button type="button" class="pay-tab" data-rpm="split">Split</button>' +
         '</div>' +
         '<div id="rpm-cash-pane">' +
-          '<div class="field"><label for="rpm-tendered">Cash Tendered (' + esc(sym()) + ')</label><input id="rpm-tendered" class="input tabular" type="number" step="0.01" min="0" value="' + totalRupees + '" style="font-size:16px;font-weight:700;" /></div>' +
+          '<div class="field"><label for="rpm-tendered">Cash Tendered (' + esc(sym()) + ')</label><input id="rpm-tendered" class="input tabular" type="number" step="any" min="0" value="' + totalRupees + '" style="font-size:16px;font-weight:700;" /></div>' +
           '<div id="rpm-change-box" class="change-box"><span>Change to Return</span><span id="rpm-change-val">' + money(0) + '</span></div>' +
         '</div>' +
         '<div id="rpm-split-pane" class="hidden">' +
           '<div class="form-grid">' +
-            '<div class="field"><label>Cash (' + esc(sym()) + ')</label><input id="rsp-cash" class="input tabular" type="number" min="0" step="0.01" value="' + totalRupees + '" /></div>' +
-            '<div class="field"><label>UPI (' + esc(sym()) + ')</label><input id="rsp-upi" class="input tabular" type="number" min="0" step="0.01" value="0" /></div>' +
-            '<div class="field"><label>Card (' + esc(sym()) + ')</label><input id="rsp-card" class="input tabular" type="number" min="0" step="0.01" value="0" /></div>' +
+            '<div class="field"><label>Cash (' + esc(sym()) + ')</label><input id="rsp-cash" class="input tabular" type="number" min="0" step="any" value="' + totalRupees + '" /></div>' +
+            '<div class="field"><label>UPI (' + esc(sym()) + ')</label><input id="rsp-upi" class="input tabular" type="number" min="0" step="any" value="0" /></div>' +
+            '<div class="field"><label>Card (' + esc(sym()) + ')</label><input id="rsp-card" class="input tabular" type="number" min="0" step="any" value="0" /></div>' +
             '<div class="field" style="justify-content:center;"><div class="small muted">Remaining</div><strong id="rsp-rem" class="tabular">' + money(0) + '</strong></div>' +
           '</div>' +
         '</div>' +
@@ -2817,12 +2817,14 @@
 
   function loadStockPurchasesView() {
     if (!isAdmin()) return;
+    var request = state.poRequest = (state.poRequest || 0) + 1;
     api.listStockPurchases({
       search: $('po-search') ? $('po-search').value : '',
       from: $('po-from') ? $('po-from').value : '',
       to: $('po-to') ? $('po-to').value : '',
-      limit: 200
+      limit: 5000
     }).then(function (rows) {
+      if (request !== state.poRequest) return;
       var list = rows || [];
       var totalBilled = 0;
       var totalPaid = 0;
@@ -2848,11 +2850,15 @@
       }
       var tb = $('purchases-tbody');
       if (!tb) return;
+      var poFiltered = $('po-search').value.trim() || $('po-from').value || $('po-to').value;
       if (!list.length) {
-        tb.innerHTML = '<tr><td colspan="9" class="text-center muted" style="padding:26px;">No stock-in purchase bills yet. Click "+ New Stock-In" to add stock from a supplier.</td></tr>';
+        tb.innerHTML = '<tr><td colspan="9" class="text-center muted" style="padding:26px;">' +
+          (poFiltered ? 'No stock-in bills match your search.' : 'No stock-in purchase bills yet. Click "+ New Stock-In" to add stock from a supplier.') + '</td></tr>';
         return;
       }
-      tb.innerHTML = list.map(function (p) {
+      // Totals above cover every bill; only the newest rows are drawn to stay fast on old PCs.
+      var MAX_ROWS = 300;
+      tb.innerHTML = list.slice(0, MAX_ROWS).map(function (p) {
         var isVoid = p.status === 'voided';
         var stBadge = p.status === 'paid'
           ? '<span class="badge badge-green">Paid</span>'
@@ -2883,7 +2889,9 @@
             '</td>' +
           '</tr>'
         );
-      }).join('');
+      }).join('') + (list.length > MAX_ROWS
+        ? '<tr><td colspan="9" class="text-center muted small">Showing the latest ' + MAX_ROWS + ' of ' + list.length + ' bills. Search or pick dates to find older ones.</td></tr>'
+        : '');
       tb.querySelectorAll('[data-po-sup]').forEach(function (a) {
         a.addEventListener('click', function (ev) {
           ev.preventDefault();
@@ -2921,7 +2929,7 @@
           '<div class="field"><label for="ms-phone">Phone</label><input id="ms-phone" class="input" value="' + esc(s ? s.phone : '') + '" placeholder="Phone number" /></div>' +
           '<div class="field"><label for="ms-gstin">GSTIN</label><input id="ms-gstin" class="input mono" value="' + esc(s ? s.gstin : '') + '" placeholder="Optional GSTIN" /></div>' +
           '<div class="field span-2"><label for="ms-addr">Address</label><input id="ms-addr" class="input" value="' + esc(s ? s.address : '') + '" placeholder="City / address" /></div>' +
-          '<div class="field"><label for="ms-ob">Opening Balance (Rs.)</label><input id="ms-ob" class="input mono" type="number" min="0" step="0.01" value="' + esc(obRupees) + '" placeholder="0.00 (previous due)" /></div>' +
+          '<div class="field"><label for="ms-ob">Opening Balance (Rs.)</label><input id="ms-ob" class="input mono" type="number" min="0" step="any" value="' + esc(obRupees) + '" placeholder="0.00 (previous due)" /></div>' +
           '<div class="field"><label for="ms-ob-date">Opening Balance As-of Date</label><input id="ms-ob-date" class="input" type="date" value="' + esc(obDate) + '" /></div>' +
           '<div class="field span-2"><label for="ms-notes">Notes</label><input id="ms-notes" class="input" value="' + esc(s ? s.notes : '') + '" placeholder="Payment terms, contact person..." /></div>' +
         '</div>' +
@@ -3000,7 +3008,7 @@
               '<option value="set">Set Exact Opening Balance (replaces current amount)</option>' +
             '</select>' +
           '</div>' +
-          '<div class="field"><label for="sob-amt">Amount (Rs.) *</label><input id="sob-amt" class="input mono" type="number" min="0" step="0.01" placeholder="0.00" /></div>' +
+          '<div class="field"><label for="sob-amt">Amount (Rs.) *</label><input id="sob-amt" class="input mono" type="number" min="0" step="any" placeholder="0.00" /></div>' +
           '<div class="field"><label for="sob-date">As-of Date</label><input id="sob-date" class="input" type="date" value="' + esc(defaultDate) + '" max="' + esc(today) + '" /></div>' +
           '<div class="field span-2"><label for="sob-note">Charge / Reason (optional)</label><input id="sob-note" class="input" placeholder="e.g. Old pending bill, freight charge, adjustment..." /></div>' +
         '</div>' +
@@ -3086,7 +3094,7 @@
               '<option value="current"' + (defaultHistorical === false ? ' selected' : '') + '>Current Payment (paid from shop today; counted in Reports &amp; Day-End)</option>' +
             '</select>' +
           '</div>' +
-          '<div class="field"><label for="sdp-amt">Amount (Rs.) *</label><input id="sdp-amt" class="input mono" type="number" min="0.01" step="0.01" value="' + esc(suggestedDue) + '" placeholder="0.00" /></div>' +
+          '<div class="field"><label for="sdp-amt">Amount (Rs.) *</label><input id="sdp-amt" class="input mono" type="number" min="0.01" step="any" value="' + esc(suggestedDue) + '" placeholder="0.00" /></div>' +
           '<div class="field"><label for="sdp-date">Payment Date *</label><input id="sdp-date" class="input" type="date" value="' + esc(today) + '" max="' + esc(today) + '" /></div>' +
           '<div class="field"><label for="sdp-method">Method</label>' +
             '<select id="sdp-method" class="input">' +
@@ -3219,7 +3227,7 @@
         '<div class="modal-body">' +
           '<div class="form-grid">' +
             '<div class="field span-2"><label for="lsp-prod">Product *</label><select id="lsp-prod" class="select">' + opts + '</select></div>' +
-            '<div class="field"><label for="lsp-cost">Last Purchase Cost (Rs.)</label><input id="lsp-cost" class="input tabular" type="number" min="0" step="0.01" value="0.00" /></div>' +
+            '<div class="field"><label for="lsp-cost">Last Purchase Cost (Rs.)</label><input id="lsp-cost" class="input tabular" type="number" min="0" step="any" value="0.00" /></div>' +
             '<div class="field"><label for="lsp-sku">Supplier SKU / Code (optional)</label><input id="lsp-sku" class="input mono" placeholder="Supplier reference code" /></div>' +
           '</div>' +
         '</div>' +
@@ -3486,7 +3494,7 @@
                 return '<option value="' + m + '"' + (payMethod === m ? ' selected' : '') + '>' + m.toUpperCase() + '</option>';
               }).join('') +
             '</select></div>' +
-            '<div class="field"><label for="po-init-paid">Paid Now (Rs., blank = full)</label><input id="po-init-paid" class="input tabular" type="number" min="0" step="0.01" value="' + esc(d.initial_paid || '') + '" placeholder="Leave blank if paid in full" /></div>' +
+            '<div class="field"><label for="po-init-paid">Paid Now (Rs., blank = full)</label><input id="po-init-paid" class="input tabular" type="number" min="0" step="any" value="' + esc(d.initial_paid || '') + '" placeholder="Leave blank if paid in full" /></div>' +
             '<div class="field"><label for="po-due">Due Date (optional)</label><input id="po-due" class="input" type="date" value="' + esc(d.due_date || '') + '" /></div>' +
             '<div class="field"><label for="po-notes">Notes</label><input id="po-notes" class="input" value="' + esc(d.notes || '') + '" placeholder="Batch, vehicle #, terms..." /></div>' +
           '</div>' +
@@ -3527,8 +3535,8 @@
         var tr = document.createElement('tr');
         tr.innerHTML =
           '<td><select class="select po-row-prod" style="width:100%;min-width:280px;">' + prodOpts + '</select></td>' +
-          '<td><input type="number" class="input tabular text-right po-row-qty" min="0.001" step="0.001" value="1" /></td>' +
-          '<td><input type="number" class="input tabular text-right po-row-cost" min="0" step="0.01" value="0.00" /></td>' +
+          '<td><input type="number" class="input tabular text-right po-row-qty" min="0.001" step="any" value="1" /></td>' +
+          '<td><input type="number" class="input tabular text-right po-row-cost" min="0" step="any" value="0.00" /></td>' +
           '<td class="text-center"><input type="checkbox" class="po-row-updcost" checked title="Update product cost price in inventory" /></td>' +
           '<td class="text-right tabular po-row-total"><strong>Rs. 0.00</strong></td>' +
           '<td class="text-center"><button type="button" class="btn btn-sm btn-ghost po-row-del" title="Remove row">' + ICONS.trash + '</button></td>';
@@ -3830,7 +3838,7 @@
       '<div class="modal-body">' +
         '<div class="small" style="margin-bottom:10px;">Supplier: <strong>' + esc(p.supplier_name) + '</strong> | Remaining Due: <strong style="color:var(--danger);">' + money(p.balance_due_paise) + '</strong></div>' +
         '<div class="form-grid">' +
-          '<div class="field"><label for="pop-amt">Payment Amount (Rs.) *</label><input id="pop-amt" class="input tabular" type="number" step="0.01" min="0.01" value="' + (p.balance_due_paise / 100).toFixed(2) + '" /></div>' +
+          '<div class="field"><label for="pop-amt">Payment Amount (Rs.) *</label><input id="pop-amt" class="input tabular" type="number" step="any" min="0.01" value="' + (p.balance_due_paise / 100).toFixed(2) + '" /></div>' +
           '<div class="field"><label for="pop-method">Payment Method</label><select id="pop-method" class="select"><option value="cash">CASH</option><option value="upi">UPI</option><option value="card">CARD</option><option value="bank">BANK</option></select></div>' +
           '<div class="field"><label for="pop-date">Payment Date</label><input id="pop-date" class="input" type="date" value="' + todayIso() + '" /></div>' +
           '<div class="field"><label for="pop-notes">Notes</label><input id="pop-notes" class="input" placeholder="Installment / reference #" /></div>' +
@@ -3916,14 +3924,19 @@
       return;
     }
 
+    // Answers can arrive out of order while typing; only the latest search may fill the list.
+    var request = state.invRequest = (state.invRequest || 0) + 1;
     api.listProducts({
       search: $('prod-search').value,
       category: $('prod-cat-filter').value,
       low_stock: state.invTab === 'low'
     }).then(function (rows) {
+      if (request !== state.invRequest) return;
       var tb = $('inventory-tbody');
       if (!rows.length) {
-        tb.innerHTML = '<tr><td colspan="' + (isAdmin() ? 9 : 8) + '" class="text-center muted" style="padding:24px;">No products match this view.</td></tr>';
+        var filtered = $('prod-search').value.trim() || $('prod-cat-filter').value;
+        tb.innerHTML = '<tr><td colspan="' + (isAdmin() ? 9 : 8) + '" class="text-center muted" style="padding:24px;">' +
+          (filtered ? 'No products match your search.' : (state.invTab === 'low' ? 'No products are low on stock.' : 'No products yet. Use New Stock-In or Import CSV to add them.')) + '</td></tr>';
         return;
       }
       tb.innerHTML = rows.map(function (p) {
@@ -3967,7 +3980,7 @@
         });
       });
     }).catch(function (err) {
-      showError(err, 'Failed to load inventory');
+      if (request === state.invRequest) showError(err, 'Failed to load inventory');
     });
   }
 
@@ -3984,7 +3997,7 @@
             '<option value="add">Add to stock</option>' +
             '<option value="count">Set to counted quantity</option>' +
           '</select></div>' +
-          '<div class="field"><label for="adj-qty">Quantity (' + esc(p.unit) + ') *</label><input id="adj-qty" class="input tabular" type="number" min="0" step="0.001" /></div>' +
+          '<div class="field"><label for="adj-qty">Quantity (' + esc(p.unit) + ') *</label><input id="adj-qty" class="input tabular" type="number" min="0" step="any" /></div>' +
           '<div class="field"><label for="adj-reason">Reason *</label><select id="adj-reason" class="select">' +
             '<option value="">Select a reason</option>' +
             ['Damaged', 'Expired', 'Lost / Stolen', 'Own Use', 'Count Correction', 'Other'].map(function (x) {
@@ -4114,8 +4127,8 @@
             '<input id="mp-cat-new" class="input hidden" style="margin-top:6px;" placeholder="Enter new category name" />' +
           '</div>' +
           '<div class="field"><label>HSN Code</label><input id="mp-hsn" class="input" value="' + esc(p ? p.hsn_code : '') + '" /></div>' +
-          '<div class="field"><label>Selling Price (Rs.)</label><input id="mp-price" class="input tabular" type="number" step="0.01" min="0" value="' + (p ? (p.price_paise / 100).toFixed(2) : '0.00') + '" /></div>' +
-          '<div class="field"><label>Cost Price (Rs.)</label><input id="mp-cost" class="input tabular" type="number" step="0.01" min="0" value="' + (p ? (p.cost_paise / 100).toFixed(2) : '0.00') + '" /></div>' +
+          '<div class="field"><label>Selling Price (Rs.)</label><input id="mp-price" class="input tabular" type="number" step="any" min="0" value="' + (p ? (p.price_paise / 100).toFixed(2) : '0.00') + '" /></div>' +
+          '<div class="field"><label>Cost Price (Rs.)</label><input id="mp-cost" class="input tabular" type="number" step="any" min="0" value="' + (p ? (p.cost_paise / 100).toFixed(2) : '0.00') + '" /></div>' +
           '<div class="field"><label>GST Rate</label>' +
             '<select id="mp-gst" class="select">' +
               [0, 500, 1200, 1800, 2800].map(function (bps) {
@@ -4124,8 +4137,8 @@
             '</select>' +
           '</div>' +
           '<div class="field"><label>Unit</label><input id="mp-unit" class="input" value="' + esc(p ? p.unit : 'pcs') + '" /></div>' +
-          '<div class="field"><label>Stock Qty <span class="small muted">(via Stock-In)</span></label><input id="mp-stock" class="input tabular" type="number" step="0.01" value="' + (p ? p.stock_qty : 0) + '" readonly style="background:var(--bg-muted,#f3f4f6);cursor:not-allowed;" /><div class="small muted" style="margin-top:4px;">Use <b>New Stock-In</b> for purchases, or <b>Adjust</b> in the product list for corrections.</div></div>' +
-          '<div class="field"><label>Low Stock Alert At</label><input id="mp-thresh" class="input tabular" type="number" step="0.01" min="0" value="' + (p ? p.low_stock_threshold : 5) + '" /></div>' +
+          '<div class="field"><label>Stock Qty <span class="small muted">(via Stock-In)</span></label><input id="mp-stock" class="input tabular" type="number" step="any" value="' + (p ? p.stock_qty : 0) + '" readonly style="background:var(--bg-muted,#f3f4f6);cursor:not-allowed;" /><div class="small muted" style="margin-top:4px;">Use <b>New Stock-In</b> for purchases, or <b>Adjust</b> in the product list for corrections.</div></div>' +
+          '<div class="field"><label>Low Stock Alert At</label><input id="mp-thresh" class="input tabular" type="number" step="any" min="0" value="' + (p ? p.low_stock_threshold : 5) + '" /></div>' +
           (editing ? '<div class="field span-2"><label>Linked Suppliers</label><div id="mp-suppliers-list" class="small muted" style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-muted,#f9fafb);">Loading suppliers...</div></div>' : '') +
         '</div>' +
       '</div>' +
@@ -4340,7 +4353,7 @@
       '<div class="modal-body">' +
         '<p class="small" style="margin-top:0;">Invoice <strong class="mono">' + esc(invoiceNo) + '</strong> &mdash; Remaining Balance: <strong class="tabular" style="color:var(--danger);">' + money(balanceDuePaise) + '</strong></p>' +
         '<div class="form-grid">' +
-          '<div class="field"><label for="spay-amt">Amount Received (Rs.) *</label><input id="spay-amt" class="input tabular" type="number" step="0.01" min="0.01" max="' + (balanceDuePaise / 100).toFixed(2) + '" value="' + (balanceDuePaise / 100).toFixed(2) + '" /></div>' +
+          '<div class="field"><label for="spay-amt">Amount Received (Rs.) *</label><input id="spay-amt" class="input tabular" type="number" step="any" min="0.01" max="' + (balanceDuePaise / 100).toFixed(2) + '" value="' + (balanceDuePaise / 100).toFixed(2) + '" /></div>' +
           '<div class="field"><label for="spay-method">Payment Method</label><select id="spay-method" class="select"><option value="cash">CASH</option><option value="upi">UPI</option><option value="card">CARD</option><option value="bank">BANK</option></select></div>' +
           '<div class="field"><label for="spay-date">Payment Date</label><input id="spay-date" class="input" type="date" value="' + esc(todayIso()) + '" /></div>' +
           '<div class="field"><label for="spay-notes">Notes (optional)</label><input id="spay-notes" class="input" placeholder="e.g. 2nd installment / UPI ref" /></div>' +
@@ -4672,7 +4685,7 @@
           '<div class="modal-head"><h3>Open Cash Drawer Shift</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
           '<div class="modal-body">' +
             '<p class="small muted" style="margin-top:0;">Enter your starting cash float in the drawer to begin tracking sales, refunds, pay-ins, and drops.</p>' +
-            '<div class="field" style="margin-bottom:10px;"><label for="sh-float">Opening Cash Float (' + esc(sym()) + ')</label><input id="sh-float" class="input tabular" type="number" min="0" step="0.01" value="0.00" /></div>' +
+            '<div class="field" style="margin-bottom:10px;"><label for="sh-float">Opening Cash Float (' + esc(sym()) + ')</label><input id="sh-float" class="input tabular" type="number" min="0" step="any" value="0.00" /></div>' +
             '<div class="field"><label for="sh-open-notes">Notes</label><input id="sh-open-notes" class="input" placeholder="e.g. Morning counter" /></div>' +
           '</div>' +
           '<div class="modal-foot">' +
@@ -4713,7 +4726,7 @@
             '<div class="small" style="font-weight:600;margin-bottom:6px;">Cash Pay-In / Safe Drop</div>' +
             '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">' +
               '<select id="sh-mv-kind" class="select" style="width:110px;"><option value="pay_in">Pay-In</option><option value="drop">Safe Drop</option></select>' +
-              '<input id="sh-mv-amt" class="input tabular" type="number" min="0.01" step="0.01" placeholder="Amount" style="width:110px;" />' +
+              '<input id="sh-mv-amt" class="input tabular" type="number" min="0.01" step="any" placeholder="Amount" style="width:110px;" />' +
               '<input id="sh-mv-reason" class="input" placeholder="Reason" style="flex:1;min-width:140px;" />' +
               '<button type="button" class="btn btn-sm" id="btn-sh-mv-add">Record</button>' +
             '</div>' +
@@ -4722,7 +4735,7 @@
           '<div class="card" style="padding:10px 12px;">' +
             '<div class="small" style="font-weight:600;margin-bottom:6px;">Close Shift</div>' +
             '<div class="form-grid">' +
-              '<div class="field"><label for="sh-counted">Counted Cash in Drawer (' + esc(sym()) + ')</label><input id="sh-counted" class="input tabular" type="number" min="0" step="0.01" value="' + (sh.expected_cash_paise / 100).toFixed(2) + '" /></div>' +
+              '<div class="field"><label for="sh-counted">Counted Cash in Drawer (' + esc(sym()) + ')</label><input id="sh-counted" class="input tabular" type="number" min="0" step="any" value="' + (sh.expected_cash_paise / 100).toFixed(2) + '" /></div>' +
               '<div class="field"><label for="sh-close-notes">Closing Notes</label><input id="sh-close-notes" class="input" placeholder="Optional variance note" /></div>' +
             '</div>' +
           '</div>' +
@@ -5079,7 +5092,7 @@
       '<div class="modal-body">' +
         '<p class="small" style="margin-top:0;"><strong>' + esc(exp.description) + '</strong>' + (exp.vendor ? ' (' + esc(exp.vendor) + ')' : '') + '<br/>Total: ' + money(exp.amount_paise) + ' | Paid: ' + money(exp.paid_amount_paise) + ' | Remaining: <strong style="color:var(--danger);">' + money(bal) + '</strong></p>' +
         '<div class="form-grid">' +
-          '<div class="field"><label for="epay-amt">Installment Amount (Rs.) *</label><input id="epay-amt" class="input tabular" type="number" step="0.01" min="0.01" max="' + (bal / 100).toFixed(2) + '" value="' + (bal / 100).toFixed(2) + '" /></div>' +
+          '<div class="field"><label for="epay-amt">Installment Amount (Rs.) *</label><input id="epay-amt" class="input tabular" type="number" step="any" min="0.01" max="' + (bal / 100).toFixed(2) + '" value="' + (bal / 100).toFixed(2) + '" /></div>' +
           '<div class="field"><label for="epay-method">Payment Method</label><select id="epay-method" class="select"><option value="cash">CASH</option><option value="upi">UPI</option><option value="card">CARD</option><option value="bank">BANK</option></select></div>' +
           '<div class="field"><label for="epay-date">Payment Date</label><input id="epay-date" class="input" type="date" value="' + esc(todayIso()) + '" /></div>' +
           '<div class="field"><label for="epay-notes">Notes (optional)</label><input id="epay-notes" class="input" placeholder="e.g. Receipt # / ref" /></div>' +
@@ -5183,9 +5196,9 @@
             '<input id="me-cat-new" class="input hidden" style="margin-top:6px;" placeholder="Enter custom category" />' +
           '</div>' +
           '<div class="field span-2"><label for="me-desc">Description *</label><input id="me-desc" class="input" value="' + esc(exp ? exp.description : '') + '" placeholder="e.g. Monthly shop electricity bill / Supplier invoice" /></div>' +
-          '<div class="field"><label for="me-amt">Total Bill Amount (Rs.) *</label><input id="me-amt" class="input tabular" type="number" step="0.01" min="0.01" value="' + (exp ? (exp.amount_paise / 100).toFixed(2) : '') + '" placeholder="0.00" /></div>' +
+          '<div class="field"><label for="me-amt">Total Bill Amount (Rs.) *</label><input id="me-amt" class="input tabular" type="number" step="any" min="0.01" value="' + (exp ? (exp.amount_paise / 100).toFixed(2) : '') + '" placeholder="0.00" /></div>' +
           (!editing
-            ? '<div class="field"><label for="me-init-paid">Paid Now (Rs., blank = full)</label><input id="me-init-paid" class="input tabular" type="number" step="0.01" min="0" placeholder="Leave blank if paid in full" /></div>'
+            ? '<div class="field"><label for="me-init-paid">Paid Now (Rs., blank = full)</label><input id="me-init-paid" class="input tabular" type="number" step="any" min="0" placeholder="Leave blank if paid in full" /></div>'
             : '<div class="field"><label>Already Paid</label><div class="input tabular" style="background:var(--surface-alt);">' + money(exp.paid_amount_paise) + '</div></div>') +
           '<div class="field"><label for="me-method">Payment Method</label>' +
             '<select id="me-method" class="select">' +
@@ -6974,7 +6987,7 @@
     });
 
     // Increment/decrement numeric/amount inputs as whole numbers (1) on ArrowUp/ArrowDown
-    // while keeping step="0.01" / "0.001" so decimal entry remains valid.
+    // step="any" makes the on-screen arrows do the same and still accepts decimals.
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
@@ -6997,14 +7010,7 @@
         var maxVal = Number(maxAttr);
         if (!isNaN(maxVal) && next > maxVal) next = maxVal;
       }
-      var stepAttr = el.getAttribute('step') || '';
-      var formatted;
-      if (stepAttr === '0.01' && (raw === '' || raw.indexOf('.') >= 0)) {
-        formatted = next.toFixed(2);
-      } else {
-        formatted = String(next);
-      }
-      el.value = formatted;
+      el.value = /\.\d\d$/.test(raw) ? next.toFixed(2) : String(next);
       el.dispatchEvent(new Event('input', { bubbles: true }));
     });
 
