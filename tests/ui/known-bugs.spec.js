@@ -13,7 +13,6 @@ async function openCheckout(page) {
 }
 
 test('Enter inside checkout must not change what gets billed', async ({ page, login }) => {
-  test.fail();
   await login();
   await openCheckout(page);
   await page.keyboard.press('Enter');
@@ -26,7 +25,6 @@ test('Enter inside checkout must not change what gets billed', async ({ page, lo
 });
 
 test('checkout dialog takes keyboard focus', async ({ page, login }) => {
-  test.fail();
   await login();
   await openCheckout(page);
   await expect.poll(() => page.evaluate(() => !!document.activeElement.closest('#modal-root')), { timeout: 2000 }).toBe(true);

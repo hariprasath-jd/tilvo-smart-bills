@@ -302,6 +302,7 @@
 
   function confirmDialog(message, onOk, opts) {
     opts = opts || {};
+    var returnFocus = document.activeElement;
     var prev = $('tilvo-confirm-overlay');
     if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
     var ov = document.createElement('div');
@@ -320,9 +321,12 @@
         '</div>' +
       '</div>';
     document.body.appendChild(ov);
+    syncInert();
     function close() {
       document.removeEventListener('keydown', onKey, true);
       if (ov.parentNode) ov.parentNode.removeChild(ov);
+      syncInert();
+      restoreFocus(returnFocus);
     }
     function onKey(e) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
@@ -347,18 +351,53 @@
     trash: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="2.5 4.5 13.5 4.5"/><path d="M5.5 4.5V3a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5"/><path d="M4 4.5l.8 9a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.8-9"/></svg>'
   };
 
+  function isModalOpen() {
+    return !$('modal-root').classList.contains('hidden');
+  }
+
+  // Only the topmost dialog may take clicks, keys or focus.
+  function syncInert() {
+    var confirmOpen = Boolean($('tilvo-confirm-overlay'));
+    var blocked = confirmOpen || isModalOpen();
+    $('app-shell').inert = blocked;
+    $('login-screen').inert = blocked;
+    $('modal-root').inert = confirmOpen;
+  }
+
+  // Put focus back after a dialog closes. On Billing, fall back to the search box
+  // rather than a product card, where a stray Enter would add another unit.
+  function restoreFocus(el) {
+    var root = $('modal-root');
+    if (isModalOpen()) {
+      if (!el || !root.contains(el)) el = root.querySelector('.modal');
+    } else if (state.activeView === 'pos' && (!el || !el.offsetParent || $('pos-product-grid').contains(el))) {
+      el = $('pos-search');
+    }
+    if (el && el.offsetParent) el.focus();
+  }
+
+  var modalReturnFocus = null;
+
   function openModal(html, size) {
     var root = $('modal-root');
+    if (!isModalOpen()) modalReturnFocus = document.activeElement;
     var cls = size === 'xl' ? ' modal-xl' : (size ? ' modal-lg' : '');
-    root.innerHTML = '<div class="modal' + cls + '">' + html + '</div>';
+    root.innerHTML = '<div class="modal' + cls + '" tabindex="-1">' + html + '</div>';
     root.classList.remove('hidden');
+    syncInert();
+    // Focus the dialog itself, not a button, so a scanner's Enter does nothing.
+    root.firstElementChild.focus();
   }
 
   function closeModal() {
     errorPromptOpen = false;
     var root = $('modal-root');
+    var wasOpen = isModalOpen();
     root.classList.add('hidden');
     root.innerHTML = '';
+    syncInert();
+    if (wasOpen) restoreFocus(modalReturnFocus);
+    modalReturnFocus = null;
   }
 
   function downloadCsv(filename, csvText) {
@@ -1635,6 +1674,19 @@
     var savedPartialAmt = '0';
     var savedPartialMethod = 'cash';
     var savedNotes = isEdit ? (state.editingNotes || '') : '';
+    // Bill exactly what was quoted, whatever happens to the cart while this is open.
+    var editingSaleId = state.editingSaleId;
+    var bill = {
+      items: cartToInputs(),
+      customer_id: state.cartCustomerId,
+      supply_type: state.supplyType,
+      discount_type: state.discountType,
+      discount_value: Number(state.discountValue || 0),
+      tax_inclusive: state.taxInclusive,
+      no_gst: Boolean(state.noGst)
+    };
+    var heldBillId = state.resumedHoldId;
+    var invoiceDate = state.invoiceDate || null;
     var clientRequestId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
 
     // STEP 1: Printable Bill / Estimation Preview FIRST (before payment)
@@ -1719,7 +1771,7 @@
         '</div>' +
         '<div class="modal-body">' +
           '<div class="checkout-total-banner">' +
-            '<div><div class="small muted">Amount Payable (' + state.cart.length + ' items)</div><div class="small">' + (state.noGst ? 'No GST Bill' : ('GST: ' + money(quote.total_tax_paise))) + '</div></div>' +
+            '<div><div class="small muted">Amount Payable (' + bill.items.length + ' items)</div><div class="small">' + (bill.no_gst ? 'No GST Bill' : ('GST: ' + money(quote.total_tax_paise))) + '</div></div>' +
             '<div class="amt">' + money(total) + '</div>' +
           '</div>' +
           '<div class="pay-method-tabs" style="grid-template-columns:repeat(6,1fr);">' +
@@ -1773,7 +1825,7 @@
               ? '<span style="color:#92400e;"><strong>Customer required:</strong> Select or add a customer in the cart before creating an unpaid / Pay Later bill.</span>'
               : '<span style="color:#92400e;">Full amount <strong>' + money(total) + '</strong> will be recorded as <strong>Unpaid Balance</strong> under <strong>' + esc(customer.name) + '</strong>. Collect installments anytime from Customers.</span>') +
           '</div>' +
-          (state.invoiceDate && !isEdit ? '<div class="backdate-banner" style="margin-top:10px;margin-bottom:0;"><span><strong>Invoice Date:</strong> ' + esc(state.invoiceDate) + ' (Backdated)</span></div>' : '') +
+          (invoiceDate && !isEdit ? '<div class="backdate-banner" style="margin-top:10px;margin-bottom:0;"><span><strong>Invoice Date:</strong> ' + esc(invoiceDate) + ' (Backdated)</span></div>' : '') +
           '<div class="form-grid" style="margin-top:12px;">' +
             '<div class="field"><label for="chk-paper">Receipt Format</label>' +
               '<select id="chk-paper" class="select">' +
@@ -1910,7 +1962,7 @@
             return toast('Split payment amounts must equal ' + money(total), 'warn');
           }
         } else if (method === 'partial') {
-          if (!state.cartCustomerId) {
+          if (!bill.customer_id) {
             return toast('Please select or add a customer for partial payment bills', 'warn');
           }
           var ptAmt = parsePaiseStrict($('pt-paid').value || '0');
@@ -1923,32 +1975,25 @@
           else cPaise = ptAmt;
           tendPaise = ptAmt;
         } else if (method === 'credit') {
-          if (!state.cartCustomerId) {
+          if (!bill.customer_id) {
             return toast('Please select or add a customer for Pay Later / Unpaid bills', 'warn');
           }
           tendPaise = 0;
         }
-        var basePayload = {
-          items: cartToInputs(),
-          customer_id: state.cartCustomerId,
-          supply_type: state.supplyType,
-          discount_type: state.discountType,
-          discount_value: Number(state.discountValue || 0),
-          tax_inclusive: state.taxInclusive,
-          no_gst: Boolean(state.noGst),
+        var basePayload = Object.assign({}, bill, {
           payment_method: method,
           cash_paise: cPaise,
           upi_paise: uPaise,
           card_paise: kPaise,
           tendered_paise: tendPaise,
           notes: $('chk-notes').value || ''
-        };
+        });
         $('confirm-pay-btn').disabled = true;
         var reqPromise = isEdit
-          ? api.updateSale(Object.assign({ id: state.editingSaleId }, basePayload))
+          ? api.updateSale(Object.assign({ id: editingSaleId }, basePayload))
           : api.checkout(Object.assign({
-              held_bill_id: state.resumedHoldId,
-              invoice_date: state.invoiceDate || null,
+              held_bill_id: heldBillId,
+              invoice_date: invoiceDate,
               client_request_id: clientRequestId
             }, basePayload));
 
@@ -6798,6 +6843,11 @@
       });
     }
 
+    // Keep focus inside an open dialog on engines without `inert` (before Chrome 102).
+    document.addEventListener('focusin', function (e) {
+      if (isModalOpen() && $('app-shell').contains(e.target)) restoreFocus(null);
+    });
+
     // Auto-select value on focus for numeric/amount inputs so typing replaces immediately
     document.addEventListener('focusin', function (e) {
       var el = e.target;
@@ -6861,15 +6911,16 @@
       );
       var mod = e.ctrlKey || e.metaKey;
 
-      var modalOpen = !$('modal-root').classList.contains('hidden');
-      if (e.key === 'Escape' && modalOpen) {
+      var confirmOpen = Boolean($('tilvo-confirm-overlay')); // handles its own Escape
+      var modalOpen = isModalOpen();
+      if (e.key === 'Escape' && modalOpen && !confirmOpen) {
         e.preventDefault();
         if (!state.updateInstalling) closeModal();
         return;
       }
 
       // POS shortcuts (without Ctrl/Meta/Alt; ignore while a modal is open)
-      if (!mod && !e.altKey && !modalOpen) {
+      if (!mod && !e.altKey && !modalOpen && !confirmOpen) {
         if (k === 'f2') {
           e.preventDefault();
           if (state.user) {
