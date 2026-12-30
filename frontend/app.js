@@ -17,7 +17,7 @@
     user: null,
     settings: null,
     dbPath: '',
-    appVersion: '2.0.1',
+    appVersion: '2.0.2',
     appEdition: 'retail',
     appArch: 'x64',
     bootId: '',
@@ -5785,7 +5785,7 @@
     var stack = String(errInfo.stack || '');
     var sysInfo = 'UserAgent: ' + (navigator.userAgent || 'unknown') +
       '\nView: ' + (state.activeView || 'unknown') +
-      '\nApp Version: v' + (state.appVersion || '2.0.1') +
+      '\nApp Version: v' + (state.appVersion || '2.0.2') +
       '\nEdition: ' + (state.appEdition || 'retail') + ' (' + (state.appArch || 'x64') + ')';
     openModal(
       '<div class="modal-head"><h3>Unexpected Error Occurred</h3><button type="button" class="btn btn-ghost btn-sm" id="btn-err-modal-close">' + ICONS.close + '</button></div>' +
@@ -6372,7 +6372,7 @@
           title: $('fb-title').value,
           description: $('fb-desc').value,
           page_context: state.activeView || 'feedback',
-          app_version: state.appVersion || '2.0.1'
+          app_version: state.appVersion || '2.0.2'
         }).then(function () {
           $('fb-title').value = '';
           $('fb-desc').value = '';
