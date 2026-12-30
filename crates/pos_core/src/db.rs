@@ -654,6 +654,10 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
             [],
         )?;
     }
+    // Tells which shift paid the supplier. Older rows stay blank.
+    if !table_has_col("stock_purchase_payments", "created_at")? {
+        conn.execute("ALTER TABLE stock_purchase_payments ADD COLUMN created_at TEXT NOT NULL DEFAULT ''", [])?;
+    }
     if !table_has_col("sales", "client_request_id")? {
         conn.execute("ALTER TABLE sales ADD COLUMN client_request_id TEXT", [])?;
     }

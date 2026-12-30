@@ -23,13 +23,14 @@ fn setup_clean_retail() -> (PosService, String, String) {
             store_name: "Lakshmi Traders".into(),
             store_phone: "9845000011".into(),
             store_address: "Main Bazaar Road".into(),
-            gstin: "29ABCDE1234F1Z5".into(),
+            gstin: "29ABCDE1234F1ZW".into(),
             state_code: "29".into(),
             state_name: "Karnataka".into(),
             invoice_prefix: "LT".into(),
             admin_username: "owner".into(),
             admin_display_name: "Lakshmi Owner".into(),
             admin_password: "OwnerStrongPassword1".into(),
+            backup_password: String::new(),
         })
         .unwrap();
     assert!(!clean.needs_setup().unwrap());
@@ -106,6 +107,7 @@ fn clean_retail_starts_empty_and_runs_one_time_setup_wizard() {
             admin_username: "boss".into(),
             admin_display_name: "Shop Owner".into(),
             admin_password: "StrongPassword!1".into(),
+            backup_password: String::new(),
         })
         .unwrap();
 
@@ -136,6 +138,7 @@ fn clean_retail_starts_empty_and_runs_one_time_setup_wizard() {
             admin_username: "hacker".into(),
             admin_display_name: "Hacker".into(),
             admin_password: "Password123".into(),
+            backup_password: String::new(),
         })
         .is_err());
 }
@@ -830,9 +833,11 @@ fn end_to_end_retail_day_sales_expenses_refunds_and_net_cash_flow() {
     .unwrap();
 
     let rep = svc.get_sales_report(&admin_tok, None, None).unwrap();
-    assert_eq!(rep.bill_count, 1);
+    // The refunded bill stays a sale; its credit note is counted once, as a return.
+    assert_eq!(rep.bill_count, 2);
     assert_eq!(rep.refund_count, 1);
-    assert_eq!(rep.gross_sales_paise, s1.grand_total_paise);
+    assert_eq!(rep.gross_sales_paise, s1.grand_total_paise + s2.grand_total_paise);
+    assert_eq!(rep.returns_total_paise, s2.grand_total_paise);
     assert_eq!(rep.cash_paise, 40000);
     assert_eq!(rep.upi_paise, 30000);
     assert_eq!(rep.card_paise, 0);
@@ -1596,7 +1601,7 @@ fn partial_csv_import_preserves_columns_and_rejects_bad_gst() {
     let bad = svc
         .import_products_csv(
             &admin.token,
-            "sku,name,price_inr,gst_percent\nBAD-2,Percent Sign,20.00,18%\nBAD-3,Over 28,20.00,35",
+            "sku,name,price_inr,gst_percent\nBAD-2,Percent Sign,20.00,18%\nBAD-3,Over 40,20.00,45",
         )
         .unwrap();
     assert_eq!(bad.skipped, 2);
@@ -2388,7 +2393,7 @@ fn v5_suppliers_and_bulk_stock_in_purchase_bills() {
                 supplier_id: None,
                 supplier_name: "Metro Wholesale".into(),
                 supplier_phone: "9988776655".into(),
-                supplier_gstin: "29ABCDE1234F1Z5".into(),
+                supplier_gstin: "29ABCDE1234F1ZW".into(),
                 supplier_address: "Bengaluru".into(),
                 save_supplier: true,
                 items: vec![
@@ -2637,7 +2642,7 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                 id: None,
                 name: "Zenith Traders".into(),
                 phone: "9900112233".into(),
-                gstin: "29ABCDE1234F1Z5".into(),
+                gstin: "29ABCDE1234F1ZW".into(),
                 address: "Bengaluru".into(),
                 notes: String::new(),
                 opening_balance_paise: None,
