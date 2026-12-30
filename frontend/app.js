@@ -2963,8 +2963,8 @@
     var curOb = s.opening_balance_paise || 0;
     var curPaid = s.opening_paid_paise || 0;
     var curDue = s.opening_due_paise || 0;
-    var defaultDate = s.opening_balance_date || todayStr();
-    var today = todayStr();
+    var defaultDate = s.opening_balance_date || todayIso();
+    var today = todayIso();
     openModal(
       '<div class="modal-head"><h3>Opening Balance &amp; Charges &mdash; ' + esc(s.name) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
@@ -3047,7 +3047,7 @@
 
   function openSupplierDirectPaymentModal(s, defaultHistorical, onSaved) {
     if (!s) return;
-    var today = todayStr();
+    var today = todayIso();
     var suggestedDue = (s.opening_due_paise && s.opening_due_paise > 0)
       ? (s.opening_due_paise / 100).toFixed(2)
       : '';
@@ -3327,21 +3327,79 @@
         });
       }
       var paytb = $('sd-payments-tbody');
-      var pays = d.payments || [];
+      var mergedPays = [];
+      (d.payments || []).forEach(function (pay) {
+        mergedPays.push({
+          kind: 'bill',
+          id: pay.id,
+          paid_at: pay.paid_at || '',
+          refLabel: pay.bill_no || ('#' + pay.purchase_id),
+          badge: '',
+          payment_method: pay.payment_method || '',
+          amount_paise: pay.amount_paise || 0,
+          notes: pay.notes || '',
+          created_by: pay.created_by || '',
+          voided_at: pay.voided_at || '',
+          void_reason: pay.void_reason || ''
+        });
+      });
+      (d.direct_payments || []).forEach(function (pay) {
+        mergedPays.push({
+          kind: 'direct',
+          id: pay.id,
+          paid_at: pay.paid_at || '',
+          refLabel: pay.is_historical ? 'Previous Payment' : 'Opening / Direct',
+          badge: pay.is_historical ? 'badge-amber' : 'badge-green',
+          payment_method: pay.payment_method || '',
+          amount_paise: pay.amount_paise || 0,
+          notes: pay.notes || '',
+          created_by: pay.created_by || '',
+          voided_at: pay.voided_at || '',
+          void_reason: pay.void_reason || ''
+        });
+      });
+      mergedPays.sort(function (a, b) {
+        if (a.paid_at < b.paid_at) return 1;
+        if (a.paid_at > b.paid_at) return -1;
+        return b.id - a.id;
+      });
       if (paytb) {
-        paytb.innerHTML = pays.length
-          ? pays.map(function (pay) {
+        paytb.innerHTML = mergedPays.length
+          ? mergedPays.map(function (pay) {
               var isVoid = Boolean(pay.voided_at);
+              var refHtml = pay.kind === 'direct'
+                ? '<span class="badge ' + pay.badge + '" style="text-decoration:none;">' + esc(pay.refLabel) + '</span>'
+                : '<span class="mono"><strong>' + esc(pay.refLabel) + '</strong></span>';
+              var actHtml = (!isVoid && pay.kind === 'direct')
+                ? '<button type="button" class="btn btn-sm" style="color:var(--danger);" data-sd-void-dpay="' + pay.id + '">Void</button>'
+                : '';
               return '<tr style="' + (isVoid ? 'opacity:0.6;text-decoration:line-through;' : '') + '">' +
                 '<td class="small mono">' + esc(pay.paid_at) + '</td>' +
-                '<td class="mono"><strong>' + esc(pay.bill_no || ('#' + pay.purchase_id)) + '</strong>' + (isVoid ? ' <span class="badge badge-gray" style="text-decoration:none;">Voided</span>' : '') + '</td>' +
+                '<td>' + refHtml + (isVoid ? ' <span class="badge badge-gray" style="text-decoration:none;">Voided</span>' : '') + '</td>' +
                 '<td><span class="badge badge-blue">' + esc((pay.payment_method || '').toUpperCase()) + '</span></td>' +
                 '<td class="text-right tabular"><strong>' + money(pay.amount_paise) + '</strong></td>' +
                 '<td class="small">' + esc(isVoid ? (pay.void_reason || pay.notes || 'Voided') : (pay.notes || '-')) + '</td>' +
                 '<td class="small">' + esc(pay.created_by || '-') + '</td>' +
+                '<td class="text-right">' + actHtml + '</td>' +
               '</tr>';
             }).join('')
-          : '<tr><td colspan="6" class="text-center muted" style="padding:20px;">No payments recorded yet.</td></tr>';
+          : '<tr><td colspan="7" class="text-center muted" style="padding:20px;">No payments recorded yet.</td></tr>';
+        paytb.querySelectorAll('[data-sd-void-dpay]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var pid = Number(btn.getAttribute('data-sd-void-dpay'));
+            promptReasonModal(
+              'Void Supplier Payment',
+              'Enter reason for voiding this supplier payment:',
+              'Void Payment',
+              function (reason) {
+                api.voidSupplierPayment({ payment_id: pid, reason: reason }).then(function () {
+                  toast('Supplier payment voided', 'ok');
+                  loadSupplierDetailView(s.id);
+                }).catch(function (err) { toast(err.message, 'err'); });
+              }
+            );
+          });
+        });
       }
     }).catch(function (err) {
       toast(err.message || 'Failed to load supplier details', 'err');
