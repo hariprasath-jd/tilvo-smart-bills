@@ -102,15 +102,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 10h20M6 15h4"/></svg>
             <span class="nav-label">Billing</span>
           </span>
-          <span class="nav-count">F2</span>
-        </button>
-
-        <button type="button" class="nav-btn" data-view="held" title="Held Bills">
-          <span class="nav-btn-left">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 4v4M14 4v4M4 10h16v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8z"/></svg>
-            <span class="nav-label">Held Bills</span>
+          <span class="nav-counts">
+            <span id="badge-held" class="nav-count warn hidden">0</span>
+            <span class="nav-count">F2</span>
           </span>
-          <span id="badge-held" class="nav-count hidden">0</span>
         </button>
 
         <button type="button" class="nav-btn" data-view="invoices" title="Invoices">
@@ -272,17 +267,6 @@
             </div>
           </div>
         </aside>
-      </section>
-
-      <!-- ==================== HELD BILLS VIEW ==================== -->
-      <section id="view-held" class="view-panel hidden">
-        <div class="page-header">
-          <div>
-            <h2>Held / Parked Bills</h2>
-            <p>Resume a paused customer cart right back into the checkout terminal.</p>
-          </div>
-        </div>
-        <div id="held-bills-list" class="held-grid"></div>
       </section>
 
       <!-- ==================== INVOICES VIEW ==================== -->

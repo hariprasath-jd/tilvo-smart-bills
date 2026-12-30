@@ -124,7 +124,6 @@
 
   var VIEW_TITLES = {
     pos: 'Billing',
-    held: 'Held Bills',
     invoices: 'Invoices',
     inventory: 'Inventory',
     customers: 'Customers',
@@ -945,6 +944,7 @@
     var held = $('badge-held');
     if (d.held_bill_count > 0) {
       held.textContent = String(d.held_bill_count);
+      held.title = d.held_bill_count + ' held bill(s)';
       held.classList.remove('hidden');
     } else {
       held.classList.add('hidden');
@@ -991,8 +991,6 @@
       renderProductGrid();
       updateBackdateBanner();
       $('pos-search').focus();
-    } else if (view === 'held') {
-      loadHeldBills();
     } else if (view === 'invoices') {
       renderSalesSubTabs();
       if (state.salesTab === 'refund-requests') loadRefundRequestsView();
@@ -1383,10 +1381,16 @@
     if (!strip) return;
     var activeNew = !state.resumedHoldId && !state.editingSaleId;
     var html = '<button type="button" class="bill-tab' + (activeNew ? ' active' : '') + '" data-tab-new="1">' + ICONS.plus + 'New Bill</button>';
+    // More tabs than fit are hard to look through.
+    if (state.heldBills.length > 2) {
+      html += '<button type="button" class="bill-tab held" id="btn-all-held">All held (' + state.heldBills.length + ')</button>';
+    }
     (state.heldBills || []).forEach(function (hb) {
       var isAct = state.resumedHoldId === hb.id;
-      html += '<button type="button" class="bill-tab held' + (isAct ? ' active' : '') + '" data-tab-hold="' + hb.id + '" title="' + esc(hb.label) + '">' +
-        '<span>' + esc(hb.hold_code) + ' | ' + money(hb.estimated_total_paise) + '</span>' +
+      html += '<button type="button" class="bill-tab held' + (isAct ? ' active' : '') + '" data-tab-hold="' + hb.id + '" title="' +
+          esc([hb.hold_code, hb.label, hb.item_count + ' item(s)', 'Held ' + hb.created_at].filter(Boolean).join(' | ') +
+            (hb.has_unavailable_items ? ' | Contains unavailable item(s)' : '')) + '">' +
+        '<span class="bill-tab-name">' + esc(hb.customer_id ? hb.customer_name : hb.hold_code) + '</span><span>| ' + money(hb.estimated_total_paise) + '</span>' +
         '<span class="bill-tab-x" data-tab-discard="' + hb.id + '" title="Discard held bill">' + ICONS.close + '</span>' +
       '</button>';
     });
@@ -1402,36 +1406,91 @@
         toast('Switched to new bill');
       });
     }
+    if ($('btn-all-held')) $('btn-all-held').addEventListener('click', openHeldBillsModal);
     strip.querySelectorAll('[data-tab-hold]').forEach(function (btn) {
       btn.addEventListener('click', function (e) {
         if (e.target && e.target.closest && e.target.closest('[data-tab-discard]')) return;
-        var id = Number(btn.getAttribute('data-tab-hold'));
-        if (state.resumedHoldId === id) return;
-        if (!confirmDiscardEditIfNeeded()) return;
-        var found = (state.heldBills || []).filter(function (x) { return x.id === id; })[0];
-        if (!found) return;
-        autoParkCurrentIfNeeded().then(function () {
-          loadHeldIntoCart(found);
-          return refreshHeldTabs();
-        }).then(function () {
-          toast('Loaded ' + found.hold_code, 'ok');
-        }).catch(function (err) { showError(err); });
+        resumeHeldBill(Number(btn.getAttribute('data-tab-hold')));
       });
     });
     strip.querySelectorAll('[data-tab-discard]').forEach(function (x) {
       x.addEventListener('click', function (e) {
         e.stopPropagation();
-        var id = Number(x.getAttribute('data-tab-discard'));
-        var found = (state.heldBills || []).filter(function (h) { return h.id === id; })[0];
-        var label = found ? found.hold_code : 'this held bill';
-        confirmDialog('Discard held bill ' + label + '?', function () {
-          api.deleteHeldBill(id).then(function () {
-            if (state.resumedHoldId === id) clearCart(false);
-            return refreshHeldTabs();
-          }).then(function () {
-            toast('Held bill discarded');
-          }).catch(function (err) { showError(err); });
-        }, { title: 'Discard Held Bill', okLabel: 'Discard' });
+        discardHeldBill(Number(x.getAttribute('data-tab-discard')));
+      });
+    });
+  }
+
+  function heldBillById(id) {
+    return state.heldBills.filter(function (h) { return h.id === id; })[0];
+  }
+
+  function resumeHeldBill(id) {
+    var found = heldBillById(id);
+    if (!found || state.resumedHoldId === id || !confirmDiscardEditIfNeeded()) return;
+    autoParkCurrentIfNeeded().then(function () {
+      loadHeldIntoCart(found);
+      return refreshHeldTabs();
+    }).then(function () {
+      toast('Resumed ' + found.hold_code, 'ok');
+    }).catch(function (err) { showError(err, 'Failed to resume held bill'); });
+  }
+
+  function discardHeldBill(id, onDone) {
+    var found = heldBillById(id);
+    confirmDialog('Discard held bill ' + (found ? found.hold_code : '') + '?', function () {
+      api.deleteHeldBill(id).then(function () {
+        if (state.resumedHoldId === id) clearCart(false);
+        return refreshHeldTabs();
+      }).then(function () {
+        toast('Held bill discarded');
+        if (onDone) onDone();
+      }).catch(function (err) { showError(err, 'Failed to discard held bill'); });
+    }, { title: 'Discard Held Bill', okLabel: 'Discard' });
+  }
+
+  function openHeldBillsModal() {
+    openModal(
+      '<div class="modal-head"><h3>Held Bills</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
+      '<div class="modal-body"><div id="held-bills-list" class="held-grid"></div></div>',
+      true
+    );
+    renderHeldBillsList();
+  }
+
+  function renderHeldBillsList() {
+    var wrap = $('held-bills-list');
+    if (!wrap) return;
+    if (!state.heldBills.length) return closeModal();
+    wrap.innerHTML = state.heldBills.map(function (b) {
+      return (
+        '<div class="held-card">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+            '<strong>' + esc(b.hold_code) + ' | ' + esc(b.label) + '</strong>' +
+            '<span class="badge badge-amber">' + b.item_count + ' item(s)</span>' +
+          '</div>' +
+          '<div class="small muted">' + esc(b.customer_name) + ' | ' + esc(b.created_at) + '</div>' +
+          (b.has_unavailable_items ? '<div class="small" style="color:var(--danger);">Contains unavailable/archived item(s)</div>' : '') +
+          (b.notes ? '<div class="small">' + esc(b.notes) + '</div>' : '') +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">' +
+            '<strong style="font-size:17px;" class="tabular">' + money(b.estimated_total_paise) + '</strong>' +
+            '<div class="toolbar">' +
+              '<button type="button" class="btn btn-sm" style="color:var(--danger);" data-del-hold="' + b.id + '">Discard</button>' +
+              '<button type="button" class="btn btn-primary btn-sm" data-resume-hold="' + b.id + '">Resume</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+    wrap.querySelectorAll('[data-del-hold]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        discardHeldBill(Number(btn.getAttribute('data-del-hold')), renderHeldBillsList);
+      });
+    });
+    wrap.querySelectorAll('[data-resume-hold]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        closeModal();
+        resumeHeldBill(Number(btn.getAttribute('data-resume-hold')));
       });
     });
   }
@@ -2185,80 +2244,6 @@
     });
     $('btn-print-now').addEventListener('click', function () {
       printer.printReceipt(sale, state.settings, paper);
-    });
-  }
-
-  // ---------------------------------------------------------------------------
-  // Held Bills View
-  // ---------------------------------------------------------------------------
-
-  function loadHeldBills() {
-    api.listHeldBills().then(function (bills) {
-      var list = bills || [];
-      var wrap = $('held-bills-list');
-      if (!list.length) {
-        wrap.innerHTML = '<div class="card muted">No parked bills right now. Use <strong>Hold F4</strong> on the Billing screen to pause a cart.</div>';
-        return;
-      }
-      wrap.innerHTML = list.map(function (b) {
-        return (
-          '<div class="held-card">' +
-            '<div style="display:flex;justify-content:space-between;align-items:center;">' +
-              '<strong>' + esc(b.hold_code) + ' | ' + esc(b.label) + '</strong>' +
-              '<span class="badge badge-amber">' + b.item_count + ' items</span>' +
-            '</div>' +
-            '<div class="small muted">' + esc(b.customer_name) + ' | ' + esc(b.created_at) + '</div>' +
-            (b.has_unavailable_items ? '<div class="small" style="color:var(--danger);">Contains unavailable/archived item(s)</div>' : '') +
-            (b.notes ? '<div class="small">' + esc(b.notes) + '</div>' : '') +
-            '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">' +
-              '<strong style="font-size:17px;" class="tabular">' + money(b.estimated_total_paise) + '</strong>' +
-              '<div class="toolbar">' +
-                '<button type="button" class="btn btn-sm" style="color:var(--danger);" data-del-hold="' + b.id + '">Discard</button>' +
-                '<button type="button" class="btn btn-primary btn-sm" data-resume-hold="' + b.id + '">Resume</button>' +
-              '</div>' +
-            '</div>' +
-          '</div>'
-        );
-      }).join('');
-
-      wrap.querySelectorAll('[data-del-hold]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var id = Number(btn.getAttribute('data-del-hold'));
-          var found = list.filter(function (x) { return x.id === id; })[0];
-          var label = found ? found.hold_code : 'this held bill';
-          confirmDialog('Discard held bill ' + label + '?', function () {
-            btn.disabled = true;
-            api.deleteHeldBill(id).then(function () {
-              if (state.resumedHoldId === id) clearCart(false);
-              loadHeldBills();
-              refreshHeldTabs();
-              toast('Held bill discarded');
-            }).catch(function (err) {
-              btn.disabled = false;
-              showError(err, 'Failed to discard held bill');
-            });
-          }, { title: 'Discard Held Bill', okLabel: 'Discard' });
-        });
-      });
-
-      wrap.querySelectorAll('[data-resume-hold]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var id = Number(btn.getAttribute('data-resume-hold'));
-          var found = list.filter(function (x) { return x.id === id; })[0];
-          if (!found) return;
-          if (!confirmDiscardEditIfNeeded()) return;
-          autoParkCurrentIfNeeded().then(function () {
-            loadHeldIntoCart(found);
-            switchView('pos');
-            refreshHeldTabs();
-            toast('Resumed ' + found.hold_code, 'ok');
-          }).catch(function (err) {
-            showError(err, 'Failed to resume held bill');
-          });
-        });
-      });
-    }).catch(function (err) {
-      showError(err, 'Failed to load held bills');
     });
   }
 
@@ -6497,7 +6482,7 @@
         ['logs-viewer', 'logs-summary', 'backup-result', 'rep-kpis', 'exp-kpis', 'cust-kpis', 'cd-kpis', 'sup-kpis', 'sd-kpis', 'po-kpis', 'rep-pay-bar', 'rep-pay-legend', 'pos-categories', 'pos-product-grid', 'dayend-preview-body'].forEach(function (id) {
           if ($(id)) $(id).innerHTML = '';
         });
-        ['backups-tbody', 'users-tbody', 'expenses-tbody', 'invoices-tbody', 'refund-requests-tbody', 'feedback-tbody', 'held-bills-list', 'inventory-tbody', 'purchases-tbody', 'movements-tbody', 'customers-tbody', 'cd-sales-tbody', 'cd-payments-tbody', 'suppliers-page-tbody', 'sd-products-tbody', 'sd-bills-tbody', 'sd-payments-tbody', 'categories-tbody', 'rep-slabs-tbody', 'rep-hsn-tbody', 'rep-top-tbody', 'dayend-history-tbody', 'rep-shifts-tbody', 'activity-tbody', 'errors-tbody'].forEach(function (id) {
+        ['backups-tbody', 'users-tbody', 'expenses-tbody', 'invoices-tbody', 'refund-requests-tbody', 'feedback-tbody', 'inventory-tbody', 'purchases-tbody', 'movements-tbody', 'customers-tbody', 'cd-sales-tbody', 'cd-payments-tbody', 'suppliers-page-tbody', 'sd-products-tbody', 'sd-bills-tbody', 'sd-payments-tbody', 'categories-tbody', 'rep-slabs-tbody', 'rep-hsn-tbody', 'rep-top-tbody', 'dayend-history-tbody', 'rep-shifts-tbody', 'activity-tbody', 'errors-tbody'].forEach(function (id) {
           if ($(id)) $(id).innerHTML = '';
         });
         ['pos-search', 'inv-search', 'prod-search', 'cust-search', 'sup-page-search', 'exp-search', 'fb-title', 'fb-desc', 'logs-filter', 'backup-dir', 'err-issue-token'].forEach(function (id) {

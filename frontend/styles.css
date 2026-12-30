@@ -481,6 +481,8 @@ input[type="number"]::-webkit-inner-spin-button { margin-left: 8px; }
   background: #f5b942;
   color: #3d2600;
 }
+.nav-counts { display: flex; gap: 4px; flex-shrink: 0; }
+.sidebar.collapsed #badge-held:not(.hidden) + .nav-count { display: none; }
 .sidebar-footer {
   flex-shrink: 0;
   padding: 11px 12px 10px;
@@ -971,6 +973,11 @@ table.data-table th.text-right, table.data-table td.text-right { text-align: rig
   background: var(--amber);
   border-color: var(--amber);
   color: #fff;
+}
+.bill-tab-name {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .bill-tab-x {
   display: inline-flex;
