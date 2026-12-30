@@ -11,6 +11,10 @@ default-members = [
 exclude = [
     "src-tauri",
 ]
+[profile.release]
+# Stop on money arithmetic that overflows instead of saving a wrong total.
+overflow-checks = true
+
 # Note: src-tauri is intentionally kept as a separate Cargo package so that
 # `cargo test` and `cargo run -p pos_server` run on headless Linux/CI without
 # requiring GTK/WebKit2GTK dev libraries. Build the desktop app with:

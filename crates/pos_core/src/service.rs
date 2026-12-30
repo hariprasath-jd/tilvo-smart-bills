@@ -1,5 +1,6 @@
 use crate::crypto;
 use crate::db::{init_schema_and_seed, init_schema_and_seed_with_mode};
+use crate::lockfile::DbLock;
 use crate::error::{PosError, PosResult};
 use crate::gst::{compute_quote, PricingLine};
 use crate::models::*;
@@ -9,6 +10,7 @@ use rusqlite::{params, Connection, DatabaseName, OptionalExtension};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -32,9 +34,100 @@ pub struct PosService {
     enc_key: Option<[u8; crypto::KEY_LEN]>,
     demo_mode: bool,
     login_failures: Mutex<HashMap<String, (u32, Instant)>>,
+    /// Set when RAM can no longer be trusted to match the disk; see `lock`.
+    stale: AtomicBool,
+    /// Keeps any other copy of the app away from this data file.
+    _db_lock: Option<DbLock>,
 }
 
+/// A readable earlier copy of the data file, offered when the live one is damaged.
+pub struct RecoveryCopy {
+    pub path: PathBuf,
+    /// Date and time of the newest bill in the copy, empty if it has none.
+    pub last_bill_at: String,
+}
+
+/// Highest single amount accepted anywhere (Rs. 1,000 crore). Larger values are typing or barcode
+/// scanning mistakes and could overflow report totals.
+const MAX_AMOUNT_PAISE: i64 = 1_000_000_000_000;
+const MAX_STOCK_QTY: f64 = 1_000_000_000.0;
+/// Daily backups that are always kept, however old they look. Protects them from a wrong PC clock.
+const MIN_DAILY_BACKUPS: usize = 7;
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+
 impl PosService {
+    fn check_amount(paise: i64, label: &str) -> PosResult<()> {
+        if paise > MAX_AMOUNT_PAISE {
+            return Err(PosError::Validation(format!("{} is too large. Please check the amount", label)));
+        }
+        Ok(())
+    }
+
+    fn default_backup_dir(db_path: &Path) -> PathBuf {
+        db_path.parent().map(|p| p.join("backups")).unwrap_or_else(|| PathBuf::from("backups"))
+    }
+
+    /// Earlier copies of the data file, newest first. Not checked for readability.
+    fn earlier_copies(enc_path: &Path) -> Vec<PathBuf> {
+        let mut found = vec![crypto::previous_copy_path(enc_path)];
+        if let Ok(dir) = std::fs::read_dir(Self::default_backup_dir(enc_path)) {
+            found.extend(dir.flatten().map(|e| e.path()).filter(|p| {
+                p.file_name().map_or(false, |n| n.to_string_lossy().to_ascii_lowercase().ends_with(".db.enc"))
+            }));
+        }
+        let mut dated: Vec<(std::time::SystemTime, PathBuf)> = found
+            .into_iter()
+            .filter(|p| p.is_file())
+            .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
+            .collect();
+        dated.sort_by(|a, b| b.0.cmp(&a.0));
+        dated.into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// Finds the readable earlier copy with the newest bill. Changes nothing.
+    pub fn find_recovery_copy<P: AsRef<Path>>(path: P) -> Option<RecoveryCopy> {
+        let (enc_path, _) = Self::normalize_encrypted_path(path.as_ref());
+        let key = crypto::load_existing_key(&enc_path)?;
+        let mut best: Option<RecoveryCopy> = None;
+        for path in Self::earlier_copies(&enc_path) {
+            let last_bill_at = (|| -> PosResult<String> {
+                let conn = Self::load_bytes_into_memory_conn(&crypto::decrypt_bytes(&key, &std::fs::read(&path)?)?)?;
+                let check: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+                if !check.eq_ignore_ascii_case("ok") {
+                    return Err(PosError::Validation(check));
+                }
+                Ok(conn.query_row("SELECT COALESCE(MAX(created_at), '') FROM sales", [], |r| r.get(0))?)
+            })();
+            if let Ok(last_bill_at) = last_bill_at {
+                if best.as_ref().map_or(true, |b| last_bill_at > b.last_bill_at) {
+                    best = Some(RecoveryCopy { path, last_bill_at });
+                }
+            }
+        }
+        best
+    }
+
+    /// Puts `copy` in place of a damaged data file. The damaged file is kept beside it.
+    /// Returns the damaged file's new path, or `None` if the live file was missing.
+    pub fn recover_from_copy<P: AsRef<Path>>(path: P, copy: &RecoveryCopy) -> PosResult<Option<PathBuf>> {
+        let (enc_path, _) = Self::normalize_encrypted_path(path.as_ref());
+        let _lock = DbLock::acquire(&enc_path, LOCK_WAIT)?;
+        let bytes = std::fs::read(&copy.path)?;
+        let damaged = if enc_path.is_file() {
+            let kept = PathBuf::from(format!(
+                "{}.damaged_{}",
+                enc_path.to_string_lossy(),
+                Local::now().format("%Y%m%d_%H%M%S")
+            ));
+            std::fs::copy(&enc_path, &kept)?;
+            Some(kept)
+        } else {
+            None
+        };
+        crypto::atomic_write(&enc_path, &bytes)?;
+        Ok(damaged)
+    }
+
     fn normalize_encrypted_path(path: &Path) -> (PathBuf, Option<PathBuf>) {
         let s = path.to_string_lossy();
         if s.ends_with(".enc") {
@@ -78,12 +171,21 @@ impl PosService {
                 std::fs::create_dir_all(parent)?;
             }
         }
+        let db_lock = DbLock::acquire(&enc_path, LOCK_WAIT)?;
+        // Never start an empty shop when this one's data file has gone missing.
+        if !enc_path.is_file()
+            && !legacy_path_opt.as_ref().map_or(false, |p| p.is_file())
+            && !Self::earlier_copies(&enc_path).is_empty()
+        {
+            return Err(PosError::DataFileDamaged(format!("{} is missing", enc_path.display())));
+        }
         let key = crypto::load_or_create_key(&enc_path)?;
 
         let mut migrated_legacy = None;
         let conn = if enc_path.is_file() {
             let blob = std::fs::read(&enc_path)?;
-            let plain = crypto::decrypt_bytes(&key, &blob)?;
+            let plain = crypto::decrypt_bytes(&key, &blob)
+                .map_err(|e| PosError::DataFileDamaged(e.to_string()))?;
             let conn = Self::load_bytes_into_memory_conn(&plain)?;
             init_schema_and_seed_with_mode(&conn, seed_demo)?;
             conn
@@ -119,6 +221,8 @@ impl PosService {
             enc_key: Some(key),
             demo_mode: seed_demo,
             login_failures: Mutex::new(HashMap::new()),
+            stale: AtomicBool::new(false),
+            _db_lock: Some(db_lock),
         };
         {
             let mut guard = svc.lock();
@@ -150,6 +254,8 @@ impl PosService {
             enc_key: None,
             demo_mode: cfg!(feature = "demo"),
             login_failures: Mutex::new(HashMap::new()),
+            stale: AtomicBool::new(false),
+            _db_lock: None,
         })
     }
 
@@ -163,6 +269,8 @@ impl PosService {
             enc_key: None,
             demo_mode: false,
             login_failures: Mutex::new(HashMap::new()),
+            stale: AtomicBool::new(false),
+            _db_lock: None,
         })
     }
 
@@ -176,6 +284,8 @@ impl PosService {
             enc_key: None,
             demo_mode: true,
             login_failures: Mutex::new(HashMap::new()),
+            stale: AtomicBool::new(false),
+            _db_lock: None,
         })
     }
 
@@ -396,34 +506,56 @@ impl PosService {
         let Some(ref key) = self.enc_key else {
             return Ok(());
         };
+        self.refuse_if_stale()?;
         let data = conn.serialize(DatabaseName::Main)?;
         let encrypted = crypto::encrypt_bytes(key, &data)?;
-        crypto::atomic_write(Path::new(&self.db_path), &encrypted)?;
-        Ok(())
+        let path = Path::new(&self.db_path);
+        crypto::keep_previous_copy(path);
+        crypto::atomic_write(path, &encrypted)
     }
 
     /// Persist encrypted DB to disk; on write failure, reload the intact on-disk DB into RAM
     /// so in-memory state can never silently diverge from disk (zero phantom commits).
     fn persist_or_reload(&self, conn: &mut Connection) -> PosResult<()> {
+        self.persist(conn).map_err(|e| {
+            self.reload_from_disk(conn);
+            e
+        })
+    }
+
+    /// Replaces RAM with what is on the disk. If the disk cannot be read either, RAM is emptied so
+    /// that every request fails and nothing unsaved is shown or written; `lock` keeps retrying.
+    fn reload_from_disk(&self, conn: &mut Connection) {
         let Some(ref key) = self.enc_key else {
-            return Ok(());
+            return;
         };
-        match self.persist(conn) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                let enc_path = Path::new(&self.db_path);
-                if enc_path.is_file() {
-                    if let Ok(blob) = std::fs::read(enc_path) {
-                        if let Ok(plain) = crypto::decrypt_bytes(key, &blob) {
-                            if let Ok(disk_conn) = Self::load_bytes_into_memory_conn(&plain) {
-                                *conn = disk_conn;
-                            }
-                        }
-                    }
+        let loaded = std::fs::read(&self.db_path)
+            .map_err(PosError::from)
+            .and_then(|blob| crypto::decrypt_bytes(key, &blob))
+            .and_then(|plain| Self::load_bytes_into_memory_conn(&plain));
+        match loaded {
+            Ok(disk_conn) => {
+                *conn = disk_conn;
+                self.stale.store(false, Ordering::Release);
+            }
+            Err(_) => {
+                self.stale.store(true, Ordering::Release);
+                if let Ok(empty) = Connection::open_in_memory() {
+                    *conn = empty;
                 }
-                Err(e)
             }
         }
+    }
+
+    /// An emptied database must never be saved or backed up over real data.
+    fn refuse_if_stale(&self) -> PosResult<()> {
+        if self.stale.load(Ordering::Acquire) {
+            return Err(PosError::Io(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "the data file could not be re-read after a failed save",
+            )));
+        }
+        Ok(())
     }
 
     pub fn db_path(&self) -> &str {
@@ -431,7 +563,20 @@ impl PosService {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+        let mut guard = match self.conn.lock() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                // A request crashed part-way. Go back to the last saved state.
+                self.conn.clear_poison();
+                let mut g = poisoned.into_inner();
+                self.reload_from_disk(&mut g);
+                g
+            }
+        };
+        if self.stale.load(Ordering::Acquire) {
+            self.reload_from_disk(&mut guard);
+        }
+        guard
     }
 
     fn now_str() -> String {
@@ -1600,6 +1745,9 @@ impl PosService {
                 "Stock quantity and threshold must be valid numbers".into(),
             ));
         }
+        if req.stock_qty.abs() > MAX_STOCK_QTY || req.low_stock_threshold > MAX_STOCK_QTY {
+            return Err(PosError::Validation("Stock quantity is too large".into()));
+        }
         if req.low_stock_threshold < 0.0 {
             return Err(PosError::Validation(
                 "Low stock threshold cannot be negative".into(),
@@ -1799,6 +1947,9 @@ impl PosService {
             .optional()?
             .ok_or_else(|| PosError::NotFound("Product not found".into()))?;
         let new_stock = ((cur_stock + delta_rounded) * 1000.0).round() / 1000.0;
+        if new_stock.abs() > MAX_STOCK_QTY {
+            return Err(PosError::Validation("Stock quantity is too large".into()));
+        }
         if !settings.allow_negative_stock && new_stock < -1e-6 {
             return Err(PosError::Validation(format!(
                 "Stock for '{}' cannot go below zero (current: {}, change: {})",
@@ -2075,7 +2226,7 @@ impl PosService {
 
             let parsed_thresh: Option<f64> = if has_val(thresh_i) {
                 match field(thresh_i).parse::<f64>() {
-                    Ok(v) if v.is_finite() && v >= 0.0 => Some(v),
+                    Ok(v) if (0.0..=MAX_STOCK_QTY).contains(&v) => Some(v),
                     _ => {
                         result.skipped += 1;
                         result.errors.push(format!("Row {}: invalid low_stock_threshold", line));
@@ -2751,6 +2902,7 @@ impl PosService {
         card_paise: i64,
         tendered_paise: i64,
     ) -> PosResult<PaymentResolution> {
+        Self::check_amount(tendered_paise, "Cash tendered")?;
         let method = payment_method.trim().to_ascii_lowercase();
         let (c, u, cd, bk, tend, chg, paid, bal, pstatus) = match method.as_str() {
             "cash" => {
@@ -4663,6 +4815,7 @@ impl PosService {
                 "Expense description is required".into(),
             ));
         }
+        Self::check_amount(req.amount_paise, "Expense amount")?;
         if req.amount_paise <= 0 {
             return Err(PosError::Validation(
                 "Expense amount must be greater than zero".into(),
@@ -5464,10 +5617,7 @@ impl PosService {
         if !configured.trim().is_empty() {
             return PathBuf::from(configured.trim());
         }
-        Path::new(&self.db_path)
-            .parent()
-            .map(|p| p.join("backups"))
-            .unwrap_or_else(|| PathBuf::from("backups"))
+        Self::default_backup_dir(Path::new(&self.db_path))
     }
 
     fn read_backup_config(&self, conn: &Connection) -> BackupConfig {
@@ -5631,6 +5781,7 @@ impl PosService {
                 "Cannot back up an in-memory database".into(),
             ));
         }
+        self.refuse_if_stale()?;
         std::fs::create_dir_all(target_dir)?;
         let Some(ref key) = self.enc_key else {
             return Err(PosError::Validation("No encryption key active".into()));
@@ -5639,6 +5790,12 @@ impl PosService {
         let encrypted = crypto::encrypt_bytes(key, &data)?;
         let out_path = target_dir.join(filename);
         crypto::atomic_write(&out_path, &encrypted)?;
+        if std::fs::read(&out_path)? != encrypted {
+            let _ = std::fs::remove_file(&out_path);
+            return Err(PosError::Validation(
+                "The backup did not read back correctly. Check the backup drive".into(),
+            ));
+        }
         // Per store rule 7: keep user activity logs & app logs synced in separate <backup_dir>/logs/
         self.export_activity_logs_to_dir(conn, target_dir);
         Ok(out_path)
@@ -5647,24 +5804,23 @@ impl PosService {
     fn prune_dir_by_date_prefix(dir: &Path, retention_days: i64, prefixes: &[(&str, &str)]) {
         let keep_days = retention_days.max(1);
         let today = Local::now().date_naive();
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let mut date_opt: Option<&str> = None;
-            for (pfx, sfx) in prefixes {
-                if let Some(d) = name.strip_prefix(pfx).and_then(|s| s.strip_suffix(sfx)) {
-                    date_opt = Some(d);
-                    break;
-                }
-            }
-            let Some(date_str) = date_opt else {
-                continue;
+        for (pfx, sfx) in prefixes {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
             };
-            if let Ok(file_date) = chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
+            let mut dated: Vec<(chrono::NaiveDate, PathBuf)> = entries
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let date = name.strip_prefix(pfx)?.strip_suffix(sfx)?;
+                    let date = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+                    Some((date, entry.path()))
+                })
+                .collect();
+            dated.sort_by(|a, b| b.0.cmp(&a.0));
+            for (file_date, path) in dated.into_iter().skip(MIN_DAILY_BACKUPS) {
                 if (today - file_date).num_days() > keep_days {
-                    let _ = std::fs::remove_file(entry.path());
+                    let _ = std::fs::remove_file(path);
                 }
             }
         }
@@ -5775,7 +5931,13 @@ impl PosService {
         if cfg.last_date == today && out_path.is_file() {
             return Ok(None);
         }
-        if out_path.is_file() {
+        // An existing file only counts if it can really be opened; otherwise it is written again.
+        let readable = |path: &Path| -> bool {
+            self.enc_key.as_ref().map_or(false, |key| {
+                std::fs::read(path).map_or(false, |blob| crypto::decrypt_bytes(key, &blob).is_ok())
+            })
+        };
+        if readable(&out_path) {
             conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES ('backup_last_date', ?)",
                 [&today],
@@ -5805,7 +5967,20 @@ impl PosService {
                 Ok(Some(created.to_string_lossy().to_string()))
             }
             Err(e) => {
-                let status = format!("Failed at {}: {}", Self::now_str(), e);
+                // The chosen folder is often a USB or network drive. Keep a copy on this computer.
+                let local_dir = Self::default_backup_dir(Path::new(&self.db_path));
+                let has_local = local_dir != target_dir
+                    && (readable(&local_dir.join(&filename))
+                        || self.write_encrypted_backup_file(&conn, &local_dir, &filename).is_ok());
+                if has_local {
+                    Self::prune_daily_backups(&local_dir, cfg.retention_days);
+                }
+                let status = format!(
+                    "Failed at {}: {}{}",
+                    Self::now_str(),
+                    e,
+                    if has_local { ". Saved on this computer instead" } else { "" }
+                );
                 let _ = conn.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('backup_last_status', ?)",
                     [&status],
@@ -7563,6 +7738,7 @@ impl PosService {
     pub fn open_shift(&self, token: &str, req: OpenShiftRequest) -> PosResult<ShiftRecord> {
         let mut conn = self.lock();
         let user = Self::require_user(&conn, token)?;
+        Self::check_amount(req.opening_float_paise, "Opening cash")?;
         if req.opening_float_paise < 0 {
             return Err(PosError::Validation(
                 "Opening cash float cannot be negative".into(),
@@ -7642,6 +7818,7 @@ impl PosService {
                 "Movement kind must be 'pay_in' or 'drop'".into(),
             ));
         }
+        Self::check_amount(req.amount_paise, "Amount")?;
         if req.amount_paise <= 0 {
             return Err(PosError::Validation(
                 "Amount must be greater than zero".into(),
@@ -7699,6 +7876,7 @@ impl PosService {
     pub fn close_shift(&self, token: &str, req: CloseShiftRequest) -> PosResult<ShiftRecord> {
         let mut conn = self.lock();
         let user = Self::require_user(&conn, token)?;
+        Self::check_amount(req.counted_cash_paise, "Counted cash")?;
         if req.counted_cash_paise < 0 {
             return Err(PosError::Validation(
                 "Counted cash cannot be negative".into(),
@@ -8156,6 +8334,7 @@ impl PosService {
         }
         let gstin = Self::validate_gstin(&req.gstin)?;
         if let Some(ob) = req.opening_balance_paise {
+            Self::check_amount(ob, "Opening balance")?;
             if ob < 0 {
                 return Err(PosError::Validation("Opening balance cannot be negative".into()));
             }
@@ -8474,7 +8653,7 @@ impl PosService {
         }
         sql.push_str(&format!(
             " ORDER BY p.purchase_date DESC, p.id DESC LIMIT {}",
-            limit.clamp(1, 500)
+            limit.clamp(1, 5000)
         ));
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
@@ -8612,6 +8791,7 @@ impl PosService {
                     "Stock-in quantity must be a positive number".into(),
                 ));
             }
+            Self::check_amount(it.unit_cost_paise, "Unit cost")?;
             if it.unit_cost_paise < 0 {
                 return Err(PosError::Validation(
                     "Unit cost price cannot be negative".into(),
@@ -8632,6 +8812,7 @@ impl PosService {
             total_paise = total_paise
                 .checked_add(line_total)
                 .ok_or_else(|| PosError::Validation("Bill total exceeds supported range".into()))?;
+            Self::check_amount(total_paise, "Bill total")?;
             lines.push(ValidLine {
                 product_id: it.product_id,
                 sku,
@@ -9263,6 +9444,7 @@ impl PosService {
     ) -> PosResult<SupplierPaymentRecord> {
         let mut conn = self.lock();
         let admin = Self::require_admin(&conn, token)?;
+        Self::check_amount(req.amount_paise, "Payment amount")?;
         if req.amount_paise <= 0 {
             return Err(PosError::Validation("Payment amount must be greater than zero".into()));
         }
@@ -9585,6 +9767,7 @@ impl PosService {
     ) -> PosResult<SupplierProductRecord> {
         let mut conn = self.lock();
         let admin = Self::require_admin(&conn, token)?;
+        Self::check_amount(req.last_cost_paise, "Cost price")?;
         if req.last_cost_paise < 0 {
             return Err(PosError::Validation("Cost price cannot be negative".into()));
         }
@@ -9927,6 +10110,163 @@ mod tests {
             )
             .is_err());
         assert!(svc.get_sale(&admin.token, sale.id).is_ok());
+    }
+
+    struct TempShop(PathBuf);
+    impl TempShop {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("tilvo_safety_{}", crate::security::random_hex(6)));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn db(&self) -> PathBuf {
+            self.0.join("retail_pos.db.enc")
+        }
+        fn open(&self) -> PosService {
+            PosService::open_with_mode(self.db(), true).unwrap()
+        }
+    }
+    impl Drop for TempShop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn add_note(svc: &PosService, token: &str, name: &str) -> PosResult<()> {
+        svc.upsert_category(token, UpsertCategoryRequest { id: None, name: name.into() }).map(|_| ())
+    }
+    fn has_note(svc: &PosService, token: &str, name: &str) -> bool {
+        svc.list_category_records(token).unwrap().iter().any(|c| c.name == name)
+    }
+
+    #[test]
+    fn unsaved_change_never_survives_when_disk_is_unavailable() {
+        let shop = TempShop::new();
+        let svc = shop.open();
+        let admin = svc.login("admin", "admin123").unwrap();
+        add_note(&svc, &admin.token, "Saved").unwrap();
+
+        // The disk goes away: the file can be neither replaced nor read back.
+        let away = shop.0.join("away");
+        std::fs::rename(shop.db(), &away).unwrap();
+        std::fs::create_dir(shop.db()).unwrap();
+        assert!(add_note(&svc, &admin.token, "Unsaved").is_err());
+        let err = svc.list_category_records(&admin.token).err().unwrap();
+        assert!(!matches!(err, PosError::Unauthorized), "must not sign the user out");
+        assert!(svc.run_scheduled_backup_if_due().is_err() || !shop.0.join("backups").exists());
+
+        // It comes back: work continues from the last saved state without a restart.
+        std::fs::remove_dir(shop.db()).unwrap();
+        std::fs::rename(&away, shop.db()).unwrap();
+        assert!(has_note(&svc, &admin.token, "Saved"));
+        assert!(!has_note(&svc, &admin.token, "Unsaved"));
+        add_note(&svc, &admin.token, "Later").unwrap();
+        drop(svc);
+        let svc = shop.open();
+        let admin = svc.login("admin", "admin123").unwrap();
+        assert!(has_note(&svc, &admin.token, "Later") && !has_note(&svc, &admin.token, "Unsaved"));
+    }
+
+    #[test]
+    fn crash_between_commit_and_save_goes_back_to_saved_state() {
+        let shop = TempShop::new();
+        let svc = shop.open();
+        let admin = svc.login("admin", "admin123").unwrap();
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let conn = svc.lock();
+            conn.execute("INSERT INTO categories (name, created_at) VALUES ('Phantom', '')", []).unwrap();
+            panic!("simulated crash");
+        }));
+        assert!(crashed.is_err());
+        assert!(!has_note(&svc, &admin.token, "Phantom"));
+        assert!(!svc.conn.is_poisoned());
+        add_note(&svc, &admin.token, "After").unwrap();
+    }
+
+    #[test]
+    fn data_file_opens_only_once_at_a_time() {
+        let shop = TempShop::new();
+        let first = shop.open();
+        assert!(matches!(PosService::open_with_mode(shop.db(), true), Err(PosError::Conflict(_))));
+        drop(first);
+        shop.open();
+    }
+
+    #[test]
+    fn damaged_or_missing_file_is_recovered_only_on_request() {
+        let shop = TempShop::new();
+        {
+            let svc = shop.open();
+            let admin = svc.login("admin", "admin123").unwrap();
+            add_note(&svc, &admin.token, "Old").unwrap();
+            add_note(&svc, &admin.token, "Newest").unwrap();
+        }
+        std::fs::write(shop.db(), b"garbage").unwrap();
+        assert!(matches!(PosService::open_with_mode(shop.db(), true), Err(PosError::DataFileDamaged(_))));
+        assert_eq!(std::fs::read(shop.db()).unwrap(), b"garbage", "opening must not touch it");
+
+        let copy = PosService::find_recovery_copy(shop.db()).unwrap();
+        let kept = PosService::recover_from_copy(shop.db(), &copy).unwrap().unwrap();
+        assert_eq!(std::fs::read(kept).unwrap(), b"garbage");
+        {
+            let svc = shop.open();
+            let admin = svc.login("admin", "admin123").unwrap();
+            assert!(has_note(&svc, &admin.token, "Old"));
+        }
+
+        std::fs::remove_file(shop.db()).unwrap();
+        assert!(matches!(PosService::open_with_mode(shop.db(), true), Err(PosError::DataFileDamaged(_))));
+        assert!(!shop.db().exists(), "must not start an empty shop");
+        assert!(PosService::find_recovery_copy(shop.db()).is_some());
+
+        // With the key gone too, nothing is readable and no new key may be made.
+        let key = crypto::key_file_path(&shop.db());
+        std::fs::remove_file(&key).unwrap();
+        assert!(PosService::open_with_mode(shop.db(), true).is_err());
+        assert!(PosService::find_recovery_copy(shop.db()).is_none());
+        assert!(!key.exists());
+    }
+
+    #[test]
+    fn unreadable_daily_backup_is_written_again() {
+        let shop = TempShop::new();
+        let svc = shop.open();
+        let dir = shop.0.join("backups");
+        std::fs::create_dir_all(&dir).unwrap();
+        let today = dir.join(format!("tilvo_backup_daily_{}.db.enc", PosService::today_str()));
+        std::fs::write(&today, b"cut off").unwrap();
+        assert!(svc.run_scheduled_backup_if_due().unwrap().is_some());
+        let key = crypto::load_existing_key(&shop.db()).unwrap();
+        assert!(crypto::decrypt_bytes(&key, &std::fs::read(&today).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn wrong_clock_cannot_delete_every_daily_backup() {
+        let shop = TempShop::new();
+        for day in 1..=20 {
+            std::fs::write(shop.0.join(format!("tilvo_backup_daily_2001-01-{:02}.db.enc", day)), b"x").unwrap();
+        }
+        PosService::prune_daily_backups(&shop.0, 30);
+        let mut left: Vec<String> = std::fs::read_dir(&shop.0)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        left.sort();
+        assert_eq!(left.len(), MIN_DAILY_BACKUPS);
+        assert_eq!(left.last().unwrap(), "tilvo_backup_daily_2001-01-20.db.enc");
+    }
+
+    #[test]
+    fn impossible_amounts_are_refused() {
+        let svc = PosService::open_in_memory_demo().unwrap();
+        let admin = svc.login("admin", "admin123").unwrap();
+        for paise in [MAX_AMOUNT_PAISE + 1, i64::MAX] {
+            let r = svc.open_shift(&admin.token, OpenShiftRequest { opening_float_paise: paise, notes: String::new() });
+            assert!(matches!(r, Err(PosError::Validation(_))));
+            assert!(PosService::resolve_payment_amounts("cash", 100, 0, 0, 0, paise).is_err());
+        }
+        assert!(PosService::resolve_payment_amounts("cash", 100, 0, 0, 0, 500).is_ok());
     }
 
     #[test]

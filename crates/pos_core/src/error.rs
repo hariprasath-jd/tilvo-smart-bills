@@ -28,6 +28,10 @@ pub enum PosError {
 
     #[error("Conflict: {0}")]
     Conflict(String),
+
+    /// The live data file is missing or unreadable, but earlier copies of it exist.
+    #[error("Data file problem: {0}")]
+    DataFileDamaged(String),
 }
 
 pub type PosResult<T> = Result<T, PosError>;

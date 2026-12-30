@@ -31,22 +31,131 @@ static ACTIVE_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 static UNAUTH_ERR_RATE: Mutex<Vec<std::time::Instant>> = Mutex::new(Vec::new());
 const MAX_CONCURRENT_REQUESTS: usize = 64;
 
+#[cfg(target_os = "windows")]
+fn message_box(text: &str, kind: u32) -> i32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    }
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (text, caption) = (wide(text), wide("Tilvo Smart Bills"));
+    // SAFETY: both strings are NUL-terminated and outlive the call; a null owner is allowed.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), kind) }
+}
+
+/// Asks before going back to an earlier copy, because bills made after it would be lost.
+fn confirm_recovery(question: &str) -> bool {
+    eprintln!("{}", question);
+    #[cfg(target_os = "windows")]
+    {
+        const MB_YESNO: u32 = 0x4;
+        const MB_ICONWARNING: u32 = 0x30;
+        const MB_DEFBUTTON2: u32 = 0x100;
+        const IDYES: i32 = 6;
+        message_box(question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        eprintln!("Start again with --recover to use this copy.");
+        false
+    }
+}
+
+/// Opens the data file, or explains in plain words why it cannot be opened and exits.
+fn open_database(db_path: &str, no_open: bool, recover: bool) -> Arc<PosService> {
+    let err = match PosService::open(db_path) {
+        Ok(s) => return Arc::new(s),
+        Err(e) => e,
+    };
+    log_event(db_path, "ERROR", "SYSTEM", &format!("Failed to open data file {}: {}", db_path, err));
+    match err {
+        PosError::Conflict(_) => {
+            // Another copy holds the data file. It may only have been slow to answer the first time.
+            if try_reopen_existing(db_path, no_open) {
+                std::process::exit(0);
+            }
+            fatal_startup(
+                "Tilvo Smart Bills is already running but is not answering. Restart the computer and open the app again.",
+                &err.to_string(),
+            )
+        }
+        PosError::DataFileDamaged(_) => {
+            let Some(copy) = PosService::find_recovery_copy(db_path) else {
+                fatal_startup(
+                    "The data file is damaged or missing, and no readable backup was found on this computer. Do not delete anything. Contact support, and keep any backup drive ready.",
+                    &err.to_string(),
+                );
+            };
+            let last_bill = if copy.last_bill_at.is_empty() {
+                "It has no bills in it.".to_string()
+            } else {
+                format!("Its last bill is from {}. Bills made after that will be missing.", copy.last_bill_at)
+            };
+            let question = format!(
+                "The data file is damaged or missing.\n\nA good earlier copy was found:\n{}\n{}\n\nUse this copy? The damaged file will be kept.",
+                copy.path.display(),
+                last_bill
+            );
+            if !recover && !confirm_recovery(&question) {
+                std::process::exit(1);
+            }
+            match PosService::recover_from_copy(db_path, &copy)
+                .and_then(|kept| PosService::open(db_path).map(|svc| (svc, kept)))
+            {
+                Ok((svc, kept)) => {
+                    log_event(
+                        db_path,
+                        "WARN",
+                        "DB",
+                        &format!("Recovered from {} (damaged file kept: {:?})", copy.path.display(), kept),
+                    );
+                    Arc::new(svc)
+                }
+                Err(e) => fatal_startup(
+                    "The earlier copy could not be put back. Nothing was deleted. Check that the disk is not full, then try again.",
+                    &e.to_string(),
+                ),
+            }
+        }
+        _ => fatal_startup(
+            "Tilvo Smart Bills could not open its data file. Do not delete anything. Close other copies of the app, check that the disk is not full, then try again.",
+            &err.to_string(),
+        ),
+    }
+}
+
+const LISTENER_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// False only when connections are refused, meaning that nothing listens on the port any more.
+fn is_listening(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3)) {
+        Err(e) => e.kind() != std::io::ErrorKind::ConnectionRefused,
+        Ok(_) => true,
+    }
+}
+
+/// Listens again on the same port, so open windows keep working.
+fn rebind(addr: &str) -> std::io::Result<Server> {
+    let mut last = None;
+    for _ in 0..240 {
+        match Server::http(addr) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Other,
+        last.map_or_else(String::new, |e| e.to_string()),
+    ))
+}
+
 /// The release build has no console on Windows, so without this a failed start shows nothing.
 fn fatal_startup(message: &str, detail: &str) -> ! {
     eprintln!("{} ({})", message, detail);
     #[cfg(target_os = "windows")]
-    {
-        #[link(name = "user32")]
-        extern "system" {
-            fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
-        }
-        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        let text = wide(&format!("{}\n\nDetails: {}", message, detail));
-        let caption = wide("Tilvo Smart Bills");
-        const MB_ICONERROR: u32 = 0x10;
-        // SAFETY: both strings are NUL-terminated and outlive the call; a null owner is allowed.
-        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_ICONERROR) };
-    }
+    message_box(&format!("{}\n\nDetails: {}", message, detail), 0x10); // MB_ICONERROR
     std::process::exit(1)
 }
 
@@ -145,9 +254,7 @@ fn scrub_sensitive_text(raw: &str) -> String {
 }
 
 fn allow_unauth_error_report() -> bool {
-    let Ok(mut stamps) = UNAUTH_ERR_RATE.lock() else {
-        return false;
-    };
+    let mut stamps = UNAUTH_ERR_RATE.lock().unwrap_or_else(|e| e.into_inner());
     let cutoff = std::time::Instant::now()
         .checked_sub(std::time::Duration::from_secs(3600))
         .unwrap_or_else(std::time::Instant::now);
@@ -294,6 +401,10 @@ fn error_response(db_path: &str, err: PosError) -> Response<std::io::Cursor<Vec<
         PosError::Database(_) => {
             log_event(db_path, "ERROR", "DB", &format!("Internal database error: {}", err));
             (500, "The database could not complete this. Please try again. If it keeps happening, restart Tilvo Smart Bills.".to_string())
+        }
+        PosError::DataFileDamaged(_) => {
+            log_event(db_path, "ERROR", "DB", &err.to_string());
+            (500, "The data file is damaged. Close the app and open it again to recover it.".to_string())
         }
         PosError::Io(_) => {
             log_event(db_path, "ERROR", "IO", &format!("File I/O error: {}", err));
@@ -504,9 +615,7 @@ fn resolve_frontend_dir() -> Option<PathBuf> {
 fn perform_update_check(ctx: &AppCtx) {
     let db_log = ctx.svc.db_path();
     {
-        let Ok(mut st) = ctx.update_state.lock() else {
-            return;
-        };
+        let mut st = ctx.update_state.lock().unwrap_or_else(|e| e.into_inner());
         if st.checking {
             return;
         }
@@ -1969,7 +2078,7 @@ fn main() {
         _ => "127.0.0.1:0".to_string(),
     };
 
-    let server = match Server::http(&bind_addr) {
+    let mut server = match Server::http(&bind_addr) {
         Ok(s) => s,
         Err(e) => {
             log_event(&db_path, "ERROR", "SYSTEM", &format!("Failed to bind {}: {}", bind_addr, e));
@@ -1990,13 +2099,7 @@ fn main() {
         format!("{}/?k={}", base_url, app_key)
     };
 
-    let svc = match PosService::open(&db_path) {
-        Ok(s) => Arc::new(s),
-        Err(e) => {
-            log_event(&db_path, "ERROR", "SYSTEM", &format!("Failed to open SQLite DB {}: {}", db_path, e));
-            fatal_startup("Tilvo Smart Bills could not open its data file. Do not delete anything. Close other copies of the app, check that the disk is not full, then try again.", &e.to_string());
-        }
-    };
+    let svc = open_database(&db_path, no_open, args.iter().any(|a| a == "--recover"));
 
     // Persist instance port + launch key in user AppData for single-instance relaunch
     let inst_path = instance_file_path(&db_path);
@@ -2126,7 +2229,9 @@ fn main() {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(30));
             loop {
-                if let Ok(pending) = svc_err.pending_error_reports(10) {
+                if let Some(Ok(pending)) =
+                    guarded(&err_log, "error report queue", || svc_err.pending_error_reports(10))
+                {
                     if !pending.is_empty() && updater::check_internet_connected() {
                         log_event(
                             &err_log,
@@ -2197,78 +2302,103 @@ fn main() {
 
     let key_arc = Arc::new(app_key);
 
-    for req in server.incoming_requests() {
-        let active = ACTIVE_REQUESTS.fetch_add(1, Ordering::AcqRel);
-        if active >= MAX_CONCURRENT_REQUESTS {
-            ACTIVE_REQUESTS.fetch_sub(1, Ordering::AcqRel);
-            let _ = req.respond(json_response(
-                503,
-                json!({ "error": "Server busy, please retry" }),
-            ));
-            continue;
-        }
-        let ctx_c = Arc::clone(&ctx);
-        let fd_c = frontend_dir.clone();
-        let key_c = Arc::clone(&key_arc);
-        let guard = RequestGuard;
-        // If Windows cannot start a thread, only this request fails; the server keeps running.
-        let spawned = std::thread::Builder::new().spawn(move || {
-            let _guard = guard;
-            let url = req.url().to_string();
-            let (path, query) = parse_query(&url);
-
-            if !disable_lock {
-                if !is_allowed_origin(&req, port) {
-                    let _ = req.respond(forbidden_page());
-                    return;
+    loop {
+        let mut last_check = std::time::Instant::now();
+        loop {
+            if last_check.elapsed() >= LISTENER_CHECK_EVERY {
+                if !is_listening(port) {
+                    break;
                 }
-                // One-time key handoff from desktop launcher -> HttpOnly; SameSite=Strict cookie
-                if path == "/" {
-                    if let Some(k) = query.get("k") {
-                        if ct_eq(k, &key_c) {
-                            let cookie = Header::from_bytes(
-                                &b"Set-Cookie"[..],
-                                format!(
-                                    "tilvosmartbills_app={}; HttpOnly; SameSite=Strict; Path=/",
-                                    key_c
+                last_check = std::time::Instant::now();
+            }
+            let req = match server.recv_timeout(LISTENER_CHECK_EVERY) {
+                Ok(Some(r)) => r,
+                Ok(None) => continue,
+                Err(_) => break,
+            };
+            let active = ACTIVE_REQUESTS.fetch_add(1, Ordering::AcqRel);
+            if active >= MAX_CONCURRENT_REQUESTS {
+                ACTIVE_REQUESTS.fetch_sub(1, Ordering::AcqRel);
+                let _ = req.respond(json_response(
+                    503,
+                    json!({ "error": "Server busy, please retry" }),
+                ));
+                continue;
+            }
+            let ctx_c = Arc::clone(&ctx);
+            let fd_c = frontend_dir.clone();
+            let key_c = Arc::clone(&key_arc);
+            let guard = RequestGuard;
+            // If Windows cannot start a thread, only this request fails; the server keeps running.
+            let spawned = std::thread::Builder::new().spawn(move || {
+                let _guard = guard;
+                let url = req.url().to_string();
+                let (path, query) = parse_query(&url);
+
+                if !disable_lock {
+                    if !is_allowed_origin(&req, port) {
+                        let _ = req.respond(forbidden_page());
+                        return;
+                    }
+                    // One-time key handoff from desktop launcher -> HttpOnly; SameSite=Strict cookie
+                    if path == "/" {
+                        if let Some(k) = query.get("k") {
+                            if ct_eq(k, &key_c) {
+                                let cookie = Header::from_bytes(
+                                    &b"Set-Cookie"[..],
+                                    format!(
+                                        "tilvosmartbills_app={}; HttpOnly; SameSite=Strict; Path=/",
+                                        key_c
+                                    )
+                                    .as_bytes(),
                                 )
-                                .as_bytes(),
-                            )
-                            .unwrap();
-                            let loc = Header::from_bytes(&b"Location"[..], &b"/"[..]).unwrap();
-                            let _ = req.respond(
-                                Response::from_data(Vec::<u8>::new())
-                                    .with_status_code(StatusCode(302))
-                                    .with_header(cookie)
-                                    .with_header(loc),
-                            );
-                            return;
+                                .unwrap();
+                                let loc = Header::from_bytes(&b"Location"[..], &b"/"[..]).unwrap();
+                                let _ = req.respond(
+                                    Response::from_data(Vec::<u8>::new())
+                                        .with_status_code(StatusCode(302))
+                                        .with_header(cookie)
+                                        .with_header(loc),
+                                );
+                                return;
+                            }
                         }
                     }
-                }
-                let supplied = extract_cookie(&req, "tilvosmartbills_app");
-                if !ct_eq(&supplied, &key_c) {
-                    if path.starts_with("/api/") {
-                        let _ = req.respond(json_response(
-                            403,
-                            json!({ "error": "Access restricted to Tilvo Smart Bills app" }),
-                        ));
-                    } else {
-                        let _ = req.respond(forbidden_page());
+                    let supplied = extract_cookie(&req, "tilvosmartbills_app");
+                    if !ct_eq(&supplied, &key_c) {
+                        if path.starts_with("/api/") {
+                            let _ = req.respond(json_response(
+                                403,
+                                json!({ "error": "Access restricted to Tilvo Smart Bills app" }),
+                            ));
+                        } else {
+                            let _ = req.respond(forbidden_page());
+                        }
+                        return;
                     }
-                    return;
                 }
-            }
 
-            if path.starts_with("/api/") {
-                handle_api(&ctx_c, req, path, query);
-            } else {
-                serve_static(req, fd_c.as_deref(), path);
+                if path.starts_with("/api/") {
+                    handle_api(&ctx_c, req, path, query);
+                } else {
+                    serve_static(req, fd_c.as_deref(), path);
+                }
+            });
+            if let Err(e) = spawned {
+                log_event(&db_path, "ERROR", "SYSTEM", &format!("Could not start a request thread: {}", e));
             }
-        });
-        if let Err(e) = spawned {
-            log_event(&db_path, "ERROR", "SYSTEM", &format!("Could not start a request thread: {}", e));
         }
+        // The HTTP library stops accepting for good after one failure (for example when Windows
+        // runs out of sockets), and sometimes without reporting it. Billing must carry on.
+        log_event(&db_path, "ERROR", "SYSTEM", "Billing server stopped listening; restarting it");
+        drop(server);
+        server = match rebind(&format!("127.0.0.1:{}", port)) {
+            Ok(s) => s,
+            Err(e) => {
+                log_event(&db_path, "ERROR", "SYSTEM", &format!("Could not listen again: {}", e));
+                fatal_startup("Tilvo Smart Bills lost its connection on this computer. Saved bills are safe. Open the app again.", &e.to_string());
+            }
+        };
     }
 }
 

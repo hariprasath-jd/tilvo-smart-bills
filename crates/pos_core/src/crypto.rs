@@ -53,6 +53,46 @@ pub fn decrypt_bytes(key: &[u8; KEY_LEN], blob: &[u8]) -> PosResult<Vec<u8>> {
     })
 }
 
+/// Antivirus and indexing tools on Windows briefly lock files they are scanning.
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    const ATTEMPTS: u32 = 10;
+    let mut attempt = 1;
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if cfg!(windows) && attempt < ATTEMPTS && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            // ERROR_SHARING_VIOLATION has no stable ErrorKind.
+            Err(e) if cfg!(windows) && attempt < ATTEMPTS && e.raw_os_error() == Some(32) => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Copy of the data file as it was before the latest save.
+pub fn previous_copy_path(db_path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.prev", db_path.to_string_lossy()))
+}
+
+/// Keep the current file under its `.prev` name before it is replaced. This is a second name for
+/// the same data, so it costs nothing and the live file is never missing. File systems without
+/// hard links (FAT32) go without; daily backups still cover them.
+pub fn keep_previous_copy(db_path: &Path) {
+    if !db_path.is_file() {
+        return;
+    }
+    let prev = previous_copy_path(db_path);
+    let next = PathBuf::from(format!("{}.next", prev.to_string_lossy()));
+    let _ = fs::remove_file(&next);
+    if fs::hard_link(db_path, &next).is_ok() && fs::rename(&next, &prev).is_err() {
+        let _ = fs::remove_file(&next);
+    }
+}
+
 /// Write bytes atomically (write unique temp file -> restrict permissions -> sync -> rename).
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> PosResult<()> {
     use std::io::Write;
@@ -78,14 +118,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> PosResult<()> {
         }
         let mut f = opts.open(&tmp)?;
         f.write_all(bytes)?;
-        let _ = f.sync_all();
+        // A save only counts once it is on the disk, so a failed flush is a failed save.
+        f.sync_all()?;
         Ok(())
     })();
     if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    if let Err(e) = fs::rename(&tmp, path) {
+    if let Err(e) = rename_with_retry(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(e.into());
     }
@@ -100,6 +141,16 @@ pub fn key_file_path(db_path: &Path) -> PathBuf {
         dir.join(".dbkey.dpapi")
     } else {
         dir.join(".dbkey")
+    }
+}
+
+/// The key already in use for `db_path`, or `None`. Never creates one.
+pub fn load_existing_key(db_path: &Path) -> Option<[u8; KEY_LEN]> {
+    let from_env = std::env::var("POS_DB_KEY").map_or(false, |v| !v.trim().is_empty());
+    if from_env || key_file_path(db_path).is_file() {
+        load_or_create_key(db_path).ok()
+    } else {
+        None
     }
 }
 
@@ -136,7 +187,7 @@ pub fn load_or_create_key(db_path: &Path) -> PosResult<[u8; KEY_LEN]> {
         return Ok(key);
     }
 
-    if db_path.is_file() {
+    if db_path.is_file() || previous_copy_path(db_path).is_file() {
         return Err(PosError::Forbidden(format!(
             "Encryption key file is missing ({}) for existing database {}. Restore the original key file or set POS_DB_KEY.",
             kp.display(),
