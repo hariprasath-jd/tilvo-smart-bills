@@ -588,6 +588,8 @@ fn validation_for_gstin_state_code_and_expense_date() {
                 gstin: "INVALID".into(),
                 state_code: "29".into(),
                 address: String::new(),
+                opening_balance_paise: None,
+                opening_balance_date: None,
             },
         )
         .is_err());
@@ -604,6 +606,8 @@ fn validation_for_gstin_state_code_and_expense_date() {
                 gstin: String::new(),
                 state_code: "KA".into(),
                 address: String::new(),
+                opening_balance_paise: None,
+                opening_balance_date: None,
             },
         )
         .is_err());
@@ -1458,6 +1462,8 @@ fn held_bill_double_checkout_conflict_and_customer_delete_guard() {
                 gstin: String::new(),
                 state_code: "29".into(),
                 address: String::new(),
+                opening_balance_paise: None,
+                opening_balance_date: None,
             },
         )
         .unwrap();
@@ -1717,6 +1723,8 @@ fn expense_installments_and_customer_credit_partial_ledgers() {
                 gstin: String::new(),
                 state_code: "29".into(),
                 address: "Market Road".into(),
+                opening_balance_paise: None,
+                opening_balance_date: None,
             },
         )
         .unwrap();
@@ -2181,6 +2189,8 @@ fn v4_shifts_day_end_lock_and_cashier_customer_installment_rule() {
                 gstin: "".into(),
                 state_code: "29".into(),
                 address: "".into(),
+                opening_balance_paise: None,
+                opening_balance_date: None,
             },
         )
         .unwrap();
@@ -2867,6 +2877,8 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                 gstin: String::new(),
                 state_code: "29".into(),
                 address: String::new(),
+                opening_balance_paise: None,
+                opening_balance_date: None,
             },
         )
         .unwrap();
@@ -2917,6 +2929,8 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
                 gstin: String::new(),
                 state_code: "29".into(),
                 address: String::new(),
+                opening_balance_paise: None,
+                opening_balance_date: None,
             },
         )
         .unwrap();
@@ -3456,4 +3470,63 @@ fn stock_in_item_discount_and_extra_expense() {
     let old = serde_json::from_value(serde_json::json!({"supplier_name": "Old", "items": [{"product_id": ps[0].id, "qty": 1.5, "unit_cost_paise": 1000}]})).unwrap();
     let old = svc.create_stock_purchase(&t, old).unwrap();
     assert_eq!((old.total_paise, old.extra_expense_paise, old.extra_expense_note.as_str()), (1500, 0, ""));
+}
+
+#[test]
+fn customer_opening_balance_is_collected_and_counted_as_money_in() {
+    let (svc, _su, t, cashier) = setup_demo_roles();
+    let cust = |id: Option<i64>, ob: Option<i64>, date: &str| -> pos_core::UpsertCustomerRequest {
+        serde_json::from_value(serde_json::json!({"id": id, "name": "Old Account", "opening_balance_paise": ob,
+            "opening_balance_date": if ob.is_some() { Some(date) } else { None }})).unwrap()
+    };
+    let pay = |id: i64, amt: i64, method: &str, on: &str| -> pos_core::RecordCustomerPaymentRequest {
+        serde_json::from_value(serde_json::json!({"customer_id": id, "amount_paise": amt, "payment_method": method, "paid_at": on})).unwrap()
+    };
+    let void = |id: i64| pos_core::VoidPaymentRequest { payment_id: id, reason: "wrong".into() };
+    let before = svc.get_sales_report(&t, None, None).unwrap();
+    let shift = svc.open_shift(&t, serde_json::from_value(serde_json::json!({"opening_float_paise": 0})).unwrap()).unwrap();
+    let shift_before = shift.expected_cash_paise;
+
+    assert!(svc.upsert_customer(&cashier, cust(None, Some(100), "")).is_err(), "cashiers cannot set it");
+    assert!(svc.upsert_customer(&t, cust(None, Some(-1), "")).is_err());
+    assert!(svc.upsert_customer(&t, cust(None, Some(100), "2999-01-01")).is_err());
+    let c = svc.upsert_customer(&t, cust(None, Some(250_000), "2026-04-01")).unwrap();
+    assert_eq!((c.opening_balance_paise, c.opening_due_paise, c.unpaid_balance_paise, c.unpaid_bill_count), (250_000, 250_000, 250_000, 0));
+
+    // An edit that does not mention it, as from a cashier, leaves it alone.
+    let c = svc.upsert_customer(&cashier, cust(Some(c.id), None, "")).unwrap();
+    assert_eq!((c.opening_balance_paise, c.opening_balance_date.as_str()), (250_000, "2026-04-01"));
+
+    assert!(svc.record_customer_payment(&t, pay(c.id, 250_001, "cash", "")).is_err(), "more than is due");
+    assert!(svc.record_customer_payment(&t, pay(c.id, 100, "cheque", "")).is_err());
+    assert!(svc.record_customer_payment(&t, pay(c.id, 100, "cash", "2026-03-31")).is_err(), "before the balance date");
+    assert_eq!(svc.record_customer_payment(&cashier, pay(c.id, 100_000, "cash", "")).unwrap().opening_due_paise, 150_000);
+    svc.record_customer_payment(&t, pay(c.id, 30_000, "upi", "")).unwrap();
+
+    let after = svc.get_sales_report(&t, None, None).unwrap();
+    assert_eq!(after.cash_paise - before.cash_paise, 100_000);
+    assert_eq!(after.upi_paise - before.upi_paise, 30_000);
+    assert_eq!(after.gross_sales_paise, before.gross_sales_paise, "it is not a sale");
+    assert_eq!(after.total_tax_paise, before.total_tax_paise);
+    assert_eq!(after.customer_receivable_paise - before.customer_receivable_paise, 120_000);
+    let day = svc.preview_day_end(&t, None).unwrap();
+    assert_eq!((day.cash_collected_paise, day.upi_collected_paise), (after.cash_paise, after.upi_paise));
+    let shift = svc.get_active_shift(&t).unwrap().unwrap();
+    assert_eq!(shift.expected_cash_paise - shift_before, 100_000);
+
+    let d = svc.get_customer_detail(&t, c.id).unwrap();
+    assert_eq!((d.total_due_paise, d.total_paid_paise, d.total_spent_paise, d.opening_payments.len()), (120_000, 130_000, 0, 2));
+    assert!(svc.upsert_customer(&t, cust(Some(c.id), Some(129_999), "")).is_err(), "less than already collected");
+    assert!(svc.delete_customer(&t, c.id).is_err());
+
+    let cash = d.opening_payments.iter().find(|p| p.payment_method == "cash").unwrap().id;
+    assert!(svc.void_customer_payment(&cashier, void(cash)).is_err());
+    assert_eq!(svc.void_customer_payment(&t, void(cash)).unwrap().opening_due_paise, 220_000);
+    assert!(svc.void_customer_payment(&t, void(cash)).is_err(), "only once");
+    assert_eq!(svc.get_sales_report(&t, None, None).unwrap().cash_paise, before.cash_paise);
+
+    let owing = svc.upsert_customer(&t, cust(None, Some(500), "")).unwrap();
+    assert!(svc.delete_customer(&t, owing.id).is_err(), "still owes money");
+    svc.upsert_customer(&t, cust(Some(owing.id), Some(0), "")).unwrap();
+    svc.delete_customer(&t, owing.id).unwrap();
 }

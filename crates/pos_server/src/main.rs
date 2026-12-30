@@ -64,7 +64,17 @@ fn confirm_recovery(question: &str) -> bool {
 /// Opens the data file, or explains in plain words why it cannot be opened and exits.
 fn open_database(db_path: &str, no_open: bool, recover: bool) -> Arc<PosService> {
     let err = match PosService::open(db_path) {
-        Ok(s) => return Arc::new(s),
+        Ok(s) => {
+            if let Some(copy) = s.upgraded_from_copy() {
+                log_event(
+                    db_path,
+                    "INFO",
+                    "SYSTEM",
+                    &format!("Data moved to v{}. All records checked. Old file kept as {}", updater::APP_VERSION, copy.display()),
+                );
+            }
+            return Arc::new(s);
+        }
         Err(e) => e,
     };
     log_event(db_path, "ERROR", "SYSTEM", &format!("Failed to open data file {}: {}", db_path, err));
@@ -996,6 +1006,16 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Post, "/api/customers/upsert") => read_json::<UpsertCustomerRequest>(&mut req)
             .and_then(|b| svc.upsert_customer(&token, b))
             .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Post, "/api/customers/payment") => {
+            read_json::<pos_core::models::RecordCustomerPaymentRequest>(&mut req)
+                .and_then(|b| svc.record_customer_payment(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Post, "/api/customers/payments/void") => {
+            read_json::<pos_core::models::VoidPaymentRequest>(&mut req)
+                .and_then(|b| svc.void_customer_payment(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
         (Method::Post, "/api/customers/delete") => read_json::<IdReq>(&mut req)
             .and_then(|b| svc.delete_customer(&token, b.id))
             .map(|_| json!({ "ok": true })),

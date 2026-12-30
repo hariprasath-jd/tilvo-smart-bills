@@ -363,7 +363,6 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
             z_report_json TEXT NOT NULL DEFAULT '{}'
         );
 
-        CREATE INDEX IF NOT EXISTS idx_day_closes_date ON day_closes(business_date);
 
         CREATE TABLE IF NOT EXISTS sale_returns (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -407,10 +406,7 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);
         CREATE INDEX IF NOT EXISTS idx_sale_items_product ON sale_items(product_id);
         CREATE INDEX IF NOT EXISTS idx_stock_movements_product ON stock_movements(product_id);
-        CREATE INDEX IF NOT EXISTS idx_stock_movements_date ON stock_movements(created_at);
         CREATE INDEX IF NOT EXISTS idx_sales_customer ON sales(customer_id);
-        CREATE INDEX IF NOT EXISTS idx_sales_cashier ON sales(cashier_id);
-        CREATE INDEX IF NOT EXISTS idx_sales_status ON sales(status);
         CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
         CREATE INDEX IF NOT EXISTS idx_held_bills_customer ON held_bills(customer_id);
 
@@ -586,10 +582,6 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
             [],
         )?;
     }
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_sales_payment_status ON sales(payment_status)",
-        [],
-    )?;
     if added_sale_paid {
         conn.execute(
             "UPDATE sales SET
@@ -969,19 +961,7 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         "INSERT OR IGNORE INTO categories (name, created_at) VALUES ('General', ?1)",
         params![now],
     )?;
-    // Backfill products.category_id from categories
-    conn.execute(
-        "UPDATE products
-         SET category_id = (
-             SELECT c.id FROM categories c
-             WHERE LOWER(TRIM(c.name)) = LOWER(TRIM(products.category))
-             LIMIT 1
-         )
-         WHERE category_id IS NULL OR NOT EXISTS (
-             SELECT 1 FROM categories c WHERE c.id = products.category_id
-         )",
-        [],
-    )?;
+    link_product_categories(conn)?;
 
     // Schema v7: safely deduplicate any legacy duplicate supplier names before adding UNIQUE index
     let dup_sups: Vec<(i64, String)> = {
@@ -1053,7 +1033,11 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         )?;
     }
     for (tbl, col, ddl) in [
+        // Cost at the time of sale. NULL = not known (sold before this column existed).
+        ("sale_items", "cost_paise", "INTEGER"),
         ("stock_purchase_items", "discount_paise", "INTEGER NOT NULL DEFAULT 0"),
+        ("customers", "opening_balance_paise", "INTEGER NOT NULL DEFAULT 0 CHECK (opening_balance_paise >= 0)"),
+        ("customers", "opening_balance_date", "TEXT NOT NULL DEFAULT ''"),
         ("stock_purchases", "extra_expense_paise", "INTEGER NOT NULL DEFAULT 0"),
         ("stock_purchases", "extra_expense_note", "TEXT NOT NULL DEFAULT ''"),
     ] {
@@ -1084,8 +1068,27 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
             FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE RESTRICT
         );
         CREATE INDEX IF NOT EXISTS idx_supplier_payments_sup ON supplier_payments(supplier_id);
-        CREATE INDEX IF NOT EXISTS idx_supplier_payments_date ON supplier_payments(paid_at);",
+        CREATE INDEX IF NOT EXISTS idx_supplier_payments_date ON supplier_payments(paid_at);
+
+        CREATE TABLE IF NOT EXISTS customer_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_id INTEGER NOT NULL,
+            amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+            payment_method TEXT NOT NULL,
+            paid_at TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            voided_at TEXT NOT NULL DEFAULT '',
+            void_reason TEXT NOT NULL DEFAULT '',
+            voided_by TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT
+        );
+        CREATE INDEX IF NOT EXISTS idx_customer_payments_cust ON customer_payments(customer_id);
+        CREATE INDEX IF NOT EXISTS idx_customer_payments_date ON customer_payments(paid_at);",
     )?;
+
+    tidy_indexes_and_rules(conn)?;
 
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at)
@@ -1097,8 +1100,123 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
          VALUES (?1, 'v8_supplier_opening_balance_and_previous_payments', ?2)",
         params![CURRENT_SCHEMA_VERSION, now],
     )?;
+    // A record only. `schema_version` stays at 8 because v2.0.x can still read this file.
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at)
+         VALUES (9, 'v9_item_cost_index_cleanup_amount_rules', ?1)",
+        params![now],
+    )?;
 
     Ok(())
+}
+
+/// Points `products.category_id` at the category named in `products.category`. A link is only ever
+/// set or corrected, never cleared.
+pub(crate) fn link_product_categories(conn: &Connection) -> PosResult<()> {
+    const MATCH: &str = "(SELECT c.id FROM categories c
+        WHERE LOWER(TRIM(c.name)) = LOWER(TRIM(products.category)) ORDER BY c.id LIMIT 1)";
+    conn.execute(
+        &format!("UPDATE products SET category_id = {m} WHERE category_id IS NOT COALESCE({m}, category_id)", m = MATCH),
+        [],
+    )?;
+    Ok(())
+}
+
+/// Indexes and rules only: no stored row is changed. Safe to repeat, because an older app version
+/// recreates the dropped indexes if a shop goes back to it.
+fn tidy_indexes_and_rules(conn: &Connection) -> PosResult<()> {
+    conn.execute_batch(
+        "DROP INDEX IF EXISTS idx_sales_status;
+         DROP INDEX IF EXISTS idx_sales_payment_status;
+         DROP INDEX IF EXISTS idx_sales_cashier;
+         DROP INDEX IF EXISTS idx_stock_movements_date;
+         DROP INDEX IF EXISTS idx_day_closes_date;
+
+         -- Nearly every bill is 'completed' and paid, so these stay tiny.
+         CREATE INDEX IF NOT EXISTS idx_sales_voided ON sales(created_at) WHERE status = 'voided';
+         CREATE INDEX IF NOT EXISTS idx_sales_refunded ON sales(created_at) WHERE status = 'refunded';
+         CREATE INDEX IF NOT EXISTS idx_sales_due ON sales(customer_id) WHERE balance_due_paise > 0;
+         CREATE INDEX IF NOT EXISTS idx_sale_return_items_item ON sale_return_items(sale_item_id);
+
+         -- Last line of defence for tables made before CHECK rules. Existing rows are not touched.
+         CREATE TRIGGER IF NOT EXISTS trg_sales_amounts BEFORE INSERT ON sales
+         WHEN NEW.grand_total_paise < 0 OR NEW.paid_amount_paise < 0 OR NEW.balance_due_paise < 0
+         BEGIN SELECT RAISE(ABORT, 'Bill amounts cannot be negative'); END;
+         CREATE TRIGGER IF NOT EXISTS trg_sale_items_amounts BEFORE INSERT ON sale_items
+         WHEN NEW.qty <= 0 OR NEW.unit_price_paise < 0
+         BEGIN SELECT RAISE(ABORT, 'Item quantity must be above zero and its price cannot be negative'); END;
+         CREATE TRIGGER IF NOT EXISTS trg_sale_payments_amount BEFORE INSERT ON sale_payments
+         WHEN NEW.amount_paise <= 0
+         BEGIN SELECT RAISE(ABORT, 'Payment amount must be above zero'); END;
+         CREATE TRIGGER IF NOT EXISTS trg_products_price_new BEFORE INSERT ON products
+         WHEN NEW.price_paise < 0 OR NEW.cost_paise < 0
+         BEGIN SELECT RAISE(ABORT, 'Product price and cost cannot be negative'); END;
+         CREATE TRIGGER IF NOT EXISTS trg_products_price_edit BEFORE UPDATE OF price_paise, cost_paise ON products
+         WHEN NEW.price_paise < 0 OR NEW.cost_paise < 0
+         BEGIN SELECT RAISE(ABORT, 'Product price and cost cannot be negative'); END;",
+    )?;
+    Ok(())
+}
+
+/// True if an older app version wrote this database.
+pub(crate) fn needs_upgrade(conn: &Connection) -> bool {
+    conn.prepare("SELECT cost_paise FROM sale_items LIMIT 0").is_err()
+}
+
+/// Rows in each table that holds the shop's records.
+pub(crate) fn record_counts(conn: &Connection) -> PosResult<Vec<(&'static str, i64)>> {
+    let mut out = Vec::new();
+    for tbl in [
+        "products", "categories", "customers", "suppliers", "users", "held_bills",
+        "sales", "sale_items", "sale_payments", "sale_returns", "sale_return_items", "credit_notes",
+        "stock_movements", "stock_purchases", "stock_purchase_items", "stock_purchase_payments",
+        "supplier_payments", "customer_payments", "supplier_products", "expenses", "expense_payments",
+        "shifts", "shift_cash_movements", "day_closes", "refund_requests", "activity_logs",
+    ] {
+        let exists: bool = conn.query_row(
+            "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![tbl],
+            |r| r.get(0),
+        )?;
+        if exists {
+            out.push((tbl, conn.query_row(&format!("SELECT COUNT(*) FROM {}", tbl), [], |r| r.get(0))?));
+        }
+    }
+    Ok(out)
+}
+
+/// Totals that an upgrade must not change.
+pub(crate) fn money_totals(conn: &Connection) -> PosResult<Vec<(&'static str, i64)>> {
+    let mut out = Vec::new();
+    for (tbl, col) in [
+        ("sales", "grand_total_paise"),
+        ("sale_items", "total_paise"),
+        ("sale_payments", "amount_paise"),
+        ("expenses", "amount_paise"),
+        ("stock_purchases", "total_paise"),
+        ("supplier_payments", "amount_paise"),
+        ("customer_payments", "amount_paise"),
+        ("customers", "opening_balance_paise"),
+    ] {
+        // A table that an older version did not have yet counts as empty.
+        let total = match conn.prepare(&format!("SELECT COALESCE(SUM({}), 0) FROM {}", col, tbl)) {
+            Ok(mut stmt) => stmt.query_row([], |r| r.get(0))?,
+            Err(_) => 0,
+        };
+        out.push((tbl, total));
+    }
+    Ok(out)
+}
+
+/// Gives back space left by deleted rows and dropped indexes, which every save would otherwise write
+/// out again. If it fails the database stays as it was.
+pub(crate) fn compact_if_wasteful(conn: &Connection) {
+    let pages = |name: &str| conn.query_row(&format!("PRAGMA {}", name), [], |r| r.get::<_, i64>(0)).unwrap_or(0);
+    if pages("freelist_count") * 10 > pages("page_count") {
+        if let Err(e) = conn.execute_batch("VACUUM;") {
+            eprintln!("Could not compact the database: {}", e);
+        }
+    }
 }
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 8;

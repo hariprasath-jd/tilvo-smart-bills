@@ -1,5 +1,5 @@
 use crate::error::{PosError, PosResult};
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, AeadInPlace, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,14 +17,16 @@ pub fn encrypt_bytes(key: &[u8; KEY_LEN], plaintext: &[u8]) -> PosResult<Vec<u8>
     getrandom::getrandom(&mut nonce_bytes)
         .map_err(|e| PosError::Validation(format!("CSPRNG failed: {}", e)))?;
     let nonce = Nonce::from_slice(&nonce_bytes);
-    let ciphertext = cipher
-        .encrypt(nonce, plaintext)
-        .map_err(|e| PosError::Validation(format!("Encryption failed: {}", e)))?;
-
-    let mut out = Vec::with_capacity(ENC_MAGIC.len() + NONCE_LEN + ciphertext.len());
+    // Encrypted inside the output buffer: a second copy of the whole database is a lot on a 32-bit PC.
+    let header = ENC_MAGIC.len() + NONCE_LEN;
+    let mut out = Vec::with_capacity(header + plaintext.len() + 16);
     out.extend_from_slice(ENC_MAGIC);
     out.extend_from_slice(&nonce_bytes);
-    out.extend_from_slice(&ciphertext);
+    out.extend_from_slice(plaintext);
+    let tag = cipher
+        .encrypt_in_place_detached(nonce, b"", &mut out[header..])
+        .map_err(|e| PosError::Validation(format!("Encryption failed: {}", e)))?;
+    out.extend_from_slice(&tag);
     Ok(out)
 }
 
@@ -78,19 +80,37 @@ pub fn previous_copy_path(db_path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.prev", db_path.to_string_lossy()))
 }
 
+/// The data file as it was before this version first changed its structure.
+pub fn before_upgrade_path(db_path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.before_upgrade", db_path.to_string_lossy()))
+}
+
 /// Keep the current file under its `.prev` name before it is replaced. This is a second name for
 /// the same data, so it costs nothing and the live file is never missing. File systems without
 /// hard links (FAT32) go without; daily backups still cover them.
 pub fn keep_previous_copy(db_path: &Path) {
-    if !db_path.is_file() {
-        return;
+    if db_path.is_file() {
+        let _ = second_name(db_path, &previous_copy_path(db_path));
     }
-    let prev = previous_copy_path(db_path);
-    let next = PathBuf::from(format!("{}.next", prev.to_string_lossy()));
+}
+
+/// Like `keep_previous_copy`, but makes a full copy where hard links are not available.
+pub fn keep_before_upgrade_copy(db_path: &Path) -> std::io::Result<()> {
+    let to = before_upgrade_path(db_path);
+    if second_name(db_path, &to).is_ok() {
+        return Ok(());
+    }
+    fs::copy(db_path, &to).map(|_| ())
+}
+
+fn second_name(from: &Path, to: &Path) -> std::io::Result<()> {
+    let next = PathBuf::from(format!("{}.next", to.to_string_lossy()));
     let _ = fs::remove_file(&next);
-    if fs::hard_link(db_path, &next).is_ok() && fs::rename(&next, &prev).is_err() {
+    fs::hard_link(from, &next)?;
+    fs::rename(&next, to).map_err(|e| {
         let _ = fs::remove_file(&next);
-    }
+        e
+    })
 }
 
 /// Write bytes atomically (write unique temp file -> restrict permissions -> sync -> rename).

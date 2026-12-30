@@ -37,6 +37,7 @@ pub struct PosService {
     /// Set when RAM can no longer be trusted to match the disk; see `lock`.
     stale: AtomicBool,
     /// Keeps any other copy of the app away from this data file.
+    upgraded: bool,
     _db_lock: Option<DbLock>,
 }
 
@@ -69,7 +70,7 @@ impl PosService {
 
     /// Earlier copies of the data file, newest first. Not checked for readability.
     fn earlier_copies(enc_path: &Path) -> Vec<PathBuf> {
-        let mut found = vec![crypto::previous_copy_path(enc_path)];
+        let mut found = vec![crypto::previous_copy_path(enc_path), crypto::before_upgrade_path(enc_path)];
         if let Ok(dir) = std::fs::read_dir(Self::default_backup_dir(enc_path)) {
             found.extend(dir.flatten().map(|e| e.path()).filter(|p| {
                 p.file_name().map_or(false, |n| n.to_string_lossy().to_ascii_lowercase().ends_with(".db.enc"))
@@ -151,8 +152,34 @@ impl PosService {
                 conn.deserialize(DatabaseName::Main, owned, false)?;
             }
         }
-        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        // Temp storage in RAM too, so compacting or a big sort never writes readable data to the disk.
+        conn.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON;")?;
         Ok(conn)
+    }
+
+    /// Brings a loaded database up to this version. Fails, leaving the file on the disk as it was,
+    /// if any of the shop's records went missing or its money totals changed on the way.
+    fn upgrade_schema(conn: &Connection, seed_demo: bool) -> PosResult<()> {
+        let before = crate::db::record_counts(conn)?;
+        let totals = crate::db::money_totals(conn)?;
+        init_schema_and_seed_with_mode(conn, seed_demo)?;
+        crate::db::compact_if_wasteful(conn);
+        let after: HashMap<_, _> = crate::db::record_counts(conn)?.into_iter().collect();
+        for (table, rows) in before {
+            let now = after.get(table).copied().unwrap_or(0);
+            if now < rows {
+                return Err(PosError::Validation(format!(
+                    "Update stopped to protect your data: '{}' had {} rows and now has {}. Nothing was changed on the disk.",
+                    table, rows, now
+                )));
+            }
+        }
+        if totals != crate::db::money_totals(conn)? {
+            return Err(PosError::Validation(
+                "Update stopped to protect your data: the bill or payment totals changed. Nothing was changed on the disk.".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Open (or create) the AES-256-GCM encrypted SQLite database.
@@ -182,12 +209,17 @@ impl PosService {
         let key = crypto::load_or_create_key(&enc_path)?;
 
         let mut migrated_legacy = None;
+        let mut upgraded = false;
         let conn = if enc_path.is_file() {
             let blob = std::fs::read(&enc_path)?;
             let plain = crypto::decrypt_bytes(&key, &blob)
                 .map_err(|e| PosError::DataFileDamaged(e.to_string()))?;
             let conn = Self::load_bytes_into_memory_conn(&plain)?;
-            init_schema_and_seed_with_mode(&conn, seed_demo)?;
+            upgraded = crate::db::needs_upgrade(&conn);
+            if upgraded {
+                crypto::keep_before_upgrade_copy(&enc_path)?;
+            }
+            Self::upgrade_schema(&conn, seed_demo)?;
             conn
         } else if let Some(ref legacy_path) = legacy_path_opt {
             if legacy_path.is_file() {
@@ -201,7 +233,7 @@ impl PosService {
                     Err(_) => std::fs::read(legacy_path)?,
                 };
                 let conn = Self::load_bytes_into_memory_conn(&plain)?;
-                init_schema_and_seed_with_mode(&conn, seed_demo)?;
+                Self::upgrade_schema(&conn, seed_demo)?;
                 migrated_legacy = Some(legacy_path.clone());
                 conn
             } else {
@@ -222,6 +254,7 @@ impl PosService {
             demo_mode: seed_demo,
             login_failures: Mutex::new(HashMap::new()),
             stale: AtomicBool::new(false),
+            upgraded,
             _db_lock: Some(db_lock),
         };
         {
@@ -255,6 +288,7 @@ impl PosService {
             demo_mode: cfg!(feature = "demo"),
             login_failures: Mutex::new(HashMap::new()),
             stale: AtomicBool::new(false),
+            upgraded: false,
             _db_lock: None,
         })
     }
@@ -270,6 +304,7 @@ impl PosService {
             demo_mode: false,
             login_failures: Mutex::new(HashMap::new()),
             stale: AtomicBool::new(false),
+            upgraded: false,
             _db_lock: None,
         })
     }
@@ -285,8 +320,14 @@ impl PosService {
             demo_mode: true,
             login_failures: Mutex::new(HashMap::new()),
             stale: AtomicBool::new(false),
+            upgraded: false,
             _db_lock: None,
         })
+    }
+
+    /// The copy kept of the old data file, if this start upgraded it from an older app version.
+    pub fn upgraded_from_copy(&self) -> Option<PathBuf> {
+        self.upgraded.then(|| crypto::before_upgrade_path(Path::new(&self.db_path)))
     }
 
     pub fn is_demo(&self) -> bool {
@@ -2363,6 +2404,7 @@ impl PosService {
                 result.inserted += 1;
             }
         }
+        crate::db::link_product_categories(&tx)?;
         Self::log_activity(
             &tx,
             Some(admin.id),
@@ -2399,37 +2441,42 @@ impl PosService {
             unpaid_balance_paise: r.get(9)?,
             unpaid_bill_count: r.get(10)?,
             created_at: r.get(11)?,
+            opening_balance_paise: r.get(12)?,
+            opening_balance_date: r.get(13)?,
+            opening_due_paise: r.get(14)?,
         })
+    }
+
+    /// Read with `row_to_customer`.
+    const CUSTOMER_SELECT: &'static str = "
+        SELECT id, name, phone, email, gstin, state_code, address, 0, total_spent_paise,
+               bill_due + opening_due, bill_count, created_at,
+               opening_balance_paise, opening_balance_date, opening_due
+        FROM (SELECT c.*,
+                     COALESCE((SELECT SUM(s.balance_due_paise) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0) AS bill_due,
+                     (SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0) AS bill_count,
+                     c.opening_balance_paise - COALESCE((SELECT SUM(cp.amount_paise) FROM customer_payments cp WHERE cp.customer_id = c.id AND cp.voided_at = ''), 0) AS opening_due
+              FROM customers c) ";
+
+    fn customer_by_id(conn: &Connection, id: i64) -> PosResult<Customer> {
+        conn.query_row(&format!("{} WHERE id = ?1", Self::CUSTOMER_SELECT), params![id], Self::row_to_customer)
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Customer not found".into()))
     }
 
     pub fn list_customers(&self, token: &str, search: Option<&str>) -> PosResult<Vec<Customer>> {
         let conn = self.lock();
         let _user = Self::require_user(&conn, token)?;
-        let (sql, args) = if let Some(q) = search.filter(|s| !s.trim().is_empty()) {
+        let (filter, args) = if let Some(q) = search.filter(|s| !s.trim().is_empty()) {
             let pat = format!("%{}%", Self::escape_like(q.trim()));
             (
-                "SELECT c.id, c.name, c.phone, c.email, c.gstin, c.state_code, c.address,
-                        0, c.total_spent_paise,
-                        COALESCE((SELECT SUM(s.balance_due_paise) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
-                        COALESCE((SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
-                        c.created_at
-                 FROM customers c
-                 WHERE c.name LIKE ?1 ESCAPE '\\' OR c.phone LIKE ?1 ESCAPE '\\' OR c.gstin LIKE ?1 ESCAPE '\\' OR c.email LIKE ?1 ESCAPE '\\'
-                 ORDER BY c.name ASC",
+                "WHERE name LIKE ?1 ESCAPE '\\' OR phone LIKE ?1 ESCAPE '\\' OR gstin LIKE ?1 ESCAPE '\\' OR email LIKE ?1 ESCAPE '\\'",
                 vec![pat],
             )
         } else {
-            (
-                "SELECT c.id, c.name, c.phone, c.email, c.gstin, c.state_code, c.address,
-                        0, c.total_spent_paise,
-                        COALESCE((SELECT SUM(s.balance_due_paise) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
-                        COALESCE((SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
-                        c.created_at
-                 FROM customers c ORDER BY c.name ASC",
-                vec![],
-            )
+            ("", vec![])
         };
-        let mut stmt = conn.prepare(sql)?;
+        let mut stmt = conn.prepare(&format!("{} {} ORDER BY name ASC", Self::CUSTOMER_SELECT, filter))?;
         let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), Self::row_to_customer)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
@@ -2437,19 +2484,7 @@ impl PosService {
     pub fn get_customer_detail(&self, token: &str, customer_id: i64) -> PosResult<CustomerDetail> {
         let conn = self.lock();
         let user = Self::require_user(&conn, token)?;
-        let customer = conn
-            .query_row(
-                "SELECT c.id, c.name, c.phone, c.email, c.gstin, c.state_code, c.address,
-                        0, c.total_spent_paise,
-                        COALESCE((SELECT SUM(s.balance_due_paise) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
-                        COALESCE((SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
-                        c.created_at
-                 FROM customers c WHERE c.id = ?1",
-                params![customer_id],
-                Self::row_to_customer,
-            )
-            .optional()?
-            .ok_or_else(|| PosError::NotFound("Customer not found".into()))?;
+        let customer = Self::customer_by_id(&conn, customer_id)?;
 
         let is_admin = user.role.is_admin_or_above();
         let uid = user.id;
@@ -2524,10 +2559,19 @@ impl PosService {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
+        let mut op_stmt = conn.prepare(
+            "SELECT id, customer_id, amount_paise, payment_method, paid_at, notes, created_by, created_at,
+                    voided_at, void_reason, voided_by
+             FROM customer_payments WHERE customer_id = ?1 ORDER BY paid_at DESC, id DESC",
+        )?;
+        let opening_payments = op_stmt
+            .query_map(params![customer_id], Self::row_to_customer_payment)?
+            .collect::<Result<Vec<_>, _>>()?;
+
         let mut total_bills: i64 = 0;
         let mut total_spent_paise: i64 = 0;
-        let mut total_paid_paise: i64 = 0;
-        let mut total_due_paise: i64 = 0;
+        let mut total_paid_paise: i64 = customer.opening_balance_paise - customer.opening_due_paise;
+        let mut total_due_paise: i64 = customer.opening_due_paise;
         let mut unpaid_bill_count: i64 = 0;
         for s in &sales {
             if s.status == "completed" {
@@ -2550,7 +2594,137 @@ impl PosService {
             unpaid_bill_count,
             sales,
             payments,
+            opening_payments,
         })
+    }
+
+    fn row_to_customer_payment(r: &rusqlite::Row<'_>) -> rusqlite::Result<CustomerPaymentRecord> {
+        Ok(CustomerPaymentRecord {
+            id: r.get(0)?,
+            customer_id: r.get(1)?,
+            amount_paise: r.get(2)?,
+            payment_method: r.get(3)?,
+            paid_at: r.get(4)?,
+            notes: r.get(5)?,
+            created_by: r.get(6)?,
+            created_at: r.get(7)?,
+            voided_at: r.get(8)?,
+            void_reason: r.get(9)?,
+            voided_by: r.get(10)?,
+        })
+    }
+
+    /// Money received against a customer's opening balance.
+    pub fn record_customer_payment(&self, token: &str, req: RecordCustomerPaymentRequest) -> PosResult<Customer> {
+        let mut conn = self.lock();
+        let user = Self::require_user(&conn, token)?;
+        if req.amount_paise <= 0 {
+            return Err(PosError::Validation("Payment amount must be greater than zero".into()));
+        }
+        let method = req.payment_method.trim().to_ascii_lowercase();
+        if !matches!(method.as_str(), "cash" | "upi" | "card" | "bank") {
+            return Err(PosError::Validation(
+                "Invalid payment method (use cash, upi, card, or bank)".into(),
+            ));
+        }
+        let today = Self::today_str();
+        let paid_at = if req.paid_at.trim().is_empty() {
+            today.clone()
+        } else {
+            Self::validate_iso_date(&req.paid_at)?
+        };
+        if paid_at > today {
+            return Err(PosError::Validation("Payment date cannot be in the future".into()));
+        }
+        let customer = Self::customer_by_id(&conn, req.customer_id)?;
+        if paid_at < customer.opening_balance_date {
+            return Err(PosError::Validation(format!(
+                "Payment date ({}) cannot be earlier than the opening balance date ({})",
+                paid_at, customer.opening_balance_date
+            )));
+        }
+        Self::ensure_day_open(&conn, &paid_at)?;
+        if customer.opening_due_paise <= 0 {
+            return Err(PosError::Conflict("This customer has no opening balance due".into()));
+        }
+        if req.amount_paise > customer.opening_due_paise {
+            return Err(PosError::Validation(format!(
+                "Payment (Rs.{:.2}) exceeds the opening balance due (Rs.{:.2})",
+                req.amount_paise as f64 / 100.0,
+                customer.opening_due_paise as f64 / 100.0
+            )));
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO customer_payments (customer_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                customer.id,
+                req.amount_paise,
+                method,
+                paid_at,
+                req.notes.trim(),
+                user.display_name,
+                Self::now_str()
+            ],
+        )?;
+        Self::log_activity(
+            &tx,
+            Some(user.id),
+            &user.username,
+            user.role.as_str(),
+            "CUSTOMER_PAYMENT",
+            "customer",
+            &customer.id.to_string(),
+            &format!(
+                "Collected Rs.{:.2} via {} against the opening balance of '{}'",
+                req.amount_paise as f64 / 100.0,
+                method,
+                customer.name
+            ),
+        );
+        tx.commit()?;
+        self.persist_or_reload(&mut conn)?;
+        Self::customer_by_id(&conn, customer.id)
+    }
+
+    pub fn void_customer_payment(&self, token: &str, req: VoidPaymentRequest) -> PosResult<Customer> {
+        let mut conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        let reason = req.reason.trim().to_string();
+        if reason.is_empty() {
+            return Err(PosError::Validation("Void reason is required".into()));
+        }
+        let (customer_id, amount_paise, paid_at, voided_at): (i64, i64, String, String) = conn
+            .query_row(
+                "SELECT customer_id, amount_paise, paid_at, voided_at FROM customer_payments WHERE id = ?1",
+                params![req.payment_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Customer payment not found".into()))?;
+        if !voided_at.is_empty() {
+            return Err(PosError::Conflict("Payment is already voided".into()));
+        }
+        Self::ensure_day_open(&conn, &paid_at)?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE customer_payments SET voided_at = ?1, void_reason = ?2, voided_by = ?3 WHERE id = ?4",
+            params![Self::now_str(), reason, admin.display_name, req.payment_id],
+        )?;
+        Self::log_activity(
+            &tx,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            "CUSTOMER_PAYMENT_VOID",
+            "customer",
+            &customer_id.to_string(),
+            &format!("Voided opening balance payment #{} (Rs.{:.2}): {}", req.payment_id, amount_paise as f64 / 100.0, reason),
+        );
+        tx.commit()?;
+        self.persist_or_reload(&mut conn)?;
+        Self::customer_by_id(&conn, customer_id)
     }
 
     pub fn upsert_customer(&self, token: &str, req: UpsertCustomerRequest) -> PosResult<Customer> {
@@ -2565,10 +2739,42 @@ impl PosService {
         Self::validate_gstin_state_match(&gstin, &state_code)?;
         let now = Self::now_str();
         let is_edit = req.id.is_some();
+        let stored = match req.id {
+            Some(cid) => {
+                let c = Self::customer_by_id(&conn, cid)?;
+                (c.opening_balance_paise, c.opening_balance_date, c.opening_balance_paise - c.opening_due_paise)
+            }
+            None => (0, String::new(), 0),
+        };
+        let opening = req.opening_balance_paise.unwrap_or(stored.0);
+        let opening_date = match req.opening_balance_date.as_deref().map(str::trim) {
+            None => stored.1.clone(),
+            Some("") => String::new(),
+            Some(d) => Self::validate_iso_date(d)?,
+        };
+        if opening != stored.0 || opening_date != stored.1 {
+            if !user.role.is_admin_or_above() {
+                return Err(PosError::Forbidden("Only administrators can set a customer's opening balance".into()));
+            }
+            Self::check_amount(opening, "Opening balance")?;
+            if opening < 0 {
+                return Err(PosError::Validation("Opening balance cannot be negative".into()));
+            }
+            if opening < stored.2 {
+                return Err(PosError::Validation(format!(
+                    "Opening balance cannot be less than the Rs.{:.2} already collected against it",
+                    stored.2 as f64 / 100.0
+                )));
+            }
+            if opening_date > Self::today_str() {
+                return Err(PosError::Validation("Opening balance date cannot be in the future".into()));
+            }
+        }
         let tx = conn.unchecked_transaction()?;
         let id = if let Some(cid) = req.id {
             let affected = tx.execute(
-                "UPDATE customers SET name=?1, phone=?2, email=?3, gstin=?4, state_code=?5, address=?6 WHERE id=?7",
+                "UPDATE customers SET name=?1, phone=?2, email=?3, gstin=?4, state_code=?5, address=?6,
+                        opening_balance_paise=?8, opening_balance_date=?9 WHERE id=?7",
                 params![
                     name,
                     req.phone.trim(),
@@ -2576,7 +2782,9 @@ impl PosService {
                     gstin,
                     state_code,
                     req.address.trim(),
-                    cid
+                    cid,
+                    opening,
+                    opening_date
                 ],
             )?;
             if affected == 0 {
@@ -2585,8 +2793,9 @@ impl PosService {
             cid
         } else {
             tx.execute(
-                "INSERT INTO customers (name, phone, email, gstin, state_code, address, loyalty_points, total_spent_paise, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?7)",
+                "INSERT INTO customers (name, phone, email, gstin, state_code, address, loyalty_points, total_spent_paise, created_at,
+                                        opening_balance_paise, opening_balance_date)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?7, ?8, ?9)",
                 params![
                     name,
                     req.phone.trim(),
@@ -2594,7 +2803,9 @@ impl PosService {
                     gstin,
                     state_code,
                     req.address.trim(),
-                    now
+                    now,
+                    opening,
+                    opening_date
                 ],
             )?;
             tx.last_insert_rowid()
@@ -2607,21 +2818,20 @@ impl PosService {
             if is_edit { "CUSTOMER_UPDATE" } else { "CUSTOMER_CREATE" },
             "customer",
             &id.to_string(),
-            &format!("{} customer '{}'", if is_edit { "Updated" } else { "Created" }, name),
+            &format!(
+                "{} customer '{}'{}",
+                if is_edit { "Updated" } else { "Created" },
+                name,
+                if opening != stored.0 {
+                    format!(" (opening balance Rs.{:.2} -> Rs.{:.2})", stored.0 as f64 / 100.0, opening as f64 / 100.0)
+                } else {
+                    String::new()
+                }
+            ),
         );
         tx.commit()?;
         self.persist_or_reload(&mut conn)?;
-        conn.query_row(
-            "SELECT c.id, c.name, c.phone, c.email, c.gstin, c.state_code, c.address,
-                    0, c.total_spent_paise,
-                    COALESCE((SELECT SUM(s.balance_due_paise) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
-                    COALESCE((SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed' AND s.balance_due_paise > 0), 0),
-                    c.created_at
-             FROM customers c WHERE c.id = ?1",
-            params![id],
-            Self::row_to_customer,
-        )
-        .map_err(Into::into)
+        Self::customer_by_id(&conn, id)
     }
 
     pub fn delete_customer(&self, token: &str, customer_id: i64) -> PosResult<()> {
@@ -2649,9 +2859,24 @@ impl PosService {
                 held_count
             )));
         }
-        let name: String = conn
-            .query_row("SELECT name FROM customers WHERE id = ?1", params![customer_id], |r| r.get(0))
-            .unwrap_or_default();
+        let customer = Self::customer_by_id(&conn, customer_id)?;
+        let name = customer.name;
+        let opening_payments: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM customer_payments WHERE customer_id = ?1",
+            params![customer_id],
+            |r| r.get(0),
+        )?;
+        if opening_payments > 0 {
+            return Err(PosError::Conflict(
+                "Cannot delete a customer with payments on record. The history must be kept.".into(),
+            ));
+        }
+        if customer.opening_due_paise > 0 {
+            return Err(PosError::Conflict(format!(
+                "This customer still owes an opening balance of Rs.{:.2}. Set it to 0 first if it is not due.",
+                customer.opening_due_paise as f64 / 100.0
+            )));
+        }
         let tx = conn.unchecked_transaction()?;
         let affected = tx.execute("DELETE FROM customers WHERE id = ?1", params![customer_id])?;
         if affected == 0 {
@@ -3174,14 +3399,15 @@ impl PosService {
             }
         }
 
+        let cost_by_product: HashMap<i64, i64> = products.iter().map(|p| (p.id, p.cost_paise)).collect();
         for line in &quote.lines {
             tx.execute(
                 "INSERT INTO sale_items (
                     sale_id, product_id, sku, name, hsn_code, unit, qty, returned_qty,
                     unit_price_paise, line_discount_paise, raw_line_discount_paise,
                     bill_discount_share_paise, gst_rate_bps,
-                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise
-                ) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise, cost_paise
+                ) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
                 params![
                     sale_id,
                     line.product_id,
@@ -3199,7 +3425,8 @@ impl PosService {
                     line.cgst_paise,
                     line.sgst_paise,
                     line.igst_paise,
-                    line.total_paise
+                    line.total_paise,
+                    cost_by_product.get(&line.product_id)
                 ],
             )?;
             tx.execute(
@@ -3664,6 +3891,19 @@ impl PosService {
             ],
         )?;
 
+        // An item that stays on the bill keeps the cost it was sold at, even if that is "not known".
+        let mut cost_by_product: HashMap<i64, Option<i64>> =
+            products.iter().map(|p| (p.id, Some(p.cost_paise))).collect();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT product_id, cost_paise FROM sale_items WHERE sale_id = ?1 AND product_id IS NOT NULL",
+            )?;
+            let rows = stmt.query_map(params![req.id], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))?;
+            for row in rows {
+                let (pid, cost) = row?;
+                cost_by_product.insert(pid, cost);
+            }
+        }
         tx.execute("DELETE FROM sale_items WHERE sale_id = ?1", params![req.id])?;
 
         for line in &quote.lines {
@@ -3672,8 +3912,8 @@ impl PosService {
                     sale_id, product_id, sku, name, hsn_code, unit, qty, returned_qty,
                     unit_price_paise, line_discount_paise, raw_line_discount_paise,
                     bill_discount_share_paise, gst_rate_bps,
-                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise
-                ) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise, cost_paise
+                ) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
                 params![
                     req.id,
                     line.product_id,
@@ -3691,7 +3931,8 @@ impl PosService {
                     line.cgst_paise,
                     line.sgst_paise,
                     line.igst_paise,
-                    line.total_paise
+                    line.total_paise,
+                    cost_by_product.get(&line.product_id)
                 ],
             )?;
             tx.execute(
@@ -4348,14 +4589,15 @@ impl PosService {
             }
         }
 
+        let cost_by_product: HashMap<i64, i64> = products.iter().map(|p| (p.id, p.cost_paise)).collect();
         for line in &quote.lines {
             tx.execute(
                 "INSERT INTO sale_items (
                     sale_id, product_id, sku, name, hsn_code, unit, qty, returned_qty,
                     unit_price_paise, line_discount_paise, raw_line_discount_paise,
                     bill_discount_share_paise, gst_rate_bps,
-                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise
-                ) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                    taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise, cost_paise
+                ) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
                 params![
                     new_sale_id,
                     line.product_id,
@@ -4373,7 +4615,8 @@ impl PosService {
                     line.cgst_paise,
                     line.sgst_paise,
                     line.igst_paise,
-                    line.total_paise
+                    line.total_paise,
+                    cost_by_product.get(&line.product_id)
                 ],
             )?;
             tx.execute(
@@ -5230,7 +5473,7 @@ impl PosService {
         let today = Self::today_str();
         let (today_sales_paise, today_bills, today_tax_paise): (i64, i64, i64) = conn.query_row(
             "SELECT COALESCE(SUM(grand_total_paise),0), COUNT(*), COALESCE(SUM(total_tax_paise),0)
-             FROM sales WHERE status = 'completed' AND SUBSTR(created_at, 1, 10) = ?1",
+             FROM sales WHERE status = 'completed' AND created_at BETWEEN ?1 AND ?1 || '~'",
             params![today],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
@@ -5336,8 +5579,10 @@ impl PosService {
                 COALESCE(SUM(CASE WHEN payment_method = 'upi'  THEN (CASE WHEN COALESCE(kind,'payment') = 'refund' THEN -amount_paise ELSE amount_paise END) ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN payment_method = 'card' THEN (CASE WHEN COALESCE(kind,'payment') = 'refund' THEN -amount_paise ELSE amount_paise END) ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN payment_method = 'bank' THEN (CASE WHEN COALESCE(kind,'payment') = 'refund' THEN -amount_paise ELSE amount_paise END) ELSE 0 END), 0)
-             FROM sale_payments
-             WHERE SUBSTR(paid_at, 1, 10) BETWEEN ?1 AND ?2
+             FROM (SELECT payment_method, kind, amount_paise, paid_at, voided_at, created_at FROM sale_payments
+                   UNION ALL
+                   SELECT payment_method, 'payment', amount_paise, paid_at, voided_at, created_at FROM customer_payments)
+             WHERE paid_at BETWEEN ?1 AND ?2 || '~'
                AND COALESCE(voided_at, '') = ''",
             params![from, to],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -5497,7 +5742,7 @@ impl PosService {
         let paid_from_installments: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount_paise), 0)
              FROM expense_payments
-             WHERE SUBSTR(paid_at, 1, 10) BETWEEN ?1 AND ?2
+             WHERE paid_at BETWEEN ?1 AND ?2 || '~'
                AND COALESCE(voided_at, '') = ''",
             params![from, to],
             |r| r.get(0),
@@ -5514,7 +5759,7 @@ impl PosService {
         let paid_stock_purchases: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount_paise), 0)
              FROM stock_purchase_payments
-             WHERE SUBSTR(paid_at, 1, 10) BETWEEN ?1 AND ?2
+             WHERE paid_at BETWEEN ?1 AND ?2 || '~'
                AND COALESCE(voided_at, '') = ''",
             params![from, to],
             |r| r.get(0),
@@ -5522,7 +5767,7 @@ impl PosService {
         let paid_supplier_direct: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount_paise), 0)
              FROM supplier_payments
-             WHERE SUBSTR(paid_at, 1, 10) BETWEEN ?1 AND ?2
+             WHERE paid_at BETWEEN ?1 AND ?2 || '~'
                AND COALESCE(voided_at, '') = ''
                AND COALESCE(is_historical, 0) = 0",
             params![from, to],
@@ -5565,6 +5810,13 @@ impl PosService {
             [],
             |r| r.get(0),
         )?;
+        let opening_receivable_paise: i64 = conn.query_row(
+            "SELECT (SELECT COALESCE(SUM(opening_balance_paise), 0) FROM customers)
+                  - (SELECT COALESCE(SUM(amount_paise), 0) FROM customer_payments WHERE voided_at = '')",
+            [],
+            |r| r.get(0),
+        )?;
+        let customer_receivable_paise = customer_receivable_paise.saturating_add(opening_receivable_paise);
         // Cash-basis net cash flow: actual money collected (already net of sale_payments refunds) minus expenses paid.
         let total_collected_net = cash_paise
             .saturating_add(upi_paise)
@@ -6213,7 +6465,7 @@ impl PosService {
         let pre_path = self.write_encrypted_backup_file(&conn, &dir, &pre_name)?;
 
         // Ensure schema migrations & build-time su-admin remain present after restore
-        if let Err(e) = init_schema_and_seed_with_mode(&restored_conn, self.demo_mode) {
+        if let Err(e) = Self::upgrade_schema(&restored_conn, self.demo_mode) {
             let _ = std::fs::remove_file(&pre_path);
             return Err(e);
         }
@@ -7680,7 +7932,9 @@ impl PosService {
             "SELECT
                 COALESCE(SUM(CASE WHEN COALESCE(kind,'payment')='payment' THEN amount_paise ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN COALESCE(kind,'payment')='refund'  THEN amount_paise ELSE 0 END), 0)
-             FROM sale_payments
+             FROM (SELECT payment_method, kind, amount_paise, paid_at, voided_at, created_at FROM sale_payments
+                   UNION ALL
+                   SELECT payment_method, 'payment', amount_paise, paid_at, voided_at, created_at FROM customer_payments)
              WHERE payment_method = 'cash'
                AND COALESCE(voided_at, '') = ''
                AND created_at >= ?1 AND created_at <= ?2",
@@ -8067,26 +8321,28 @@ impl PosService {
                     COALESCE(SUM(CASE WHEN payment_method='card' AND COALESCE(kind,'payment')='payment' THEN amount_paise ELSE 0 END),0),
                     COALESCE(SUM(CASE WHEN payment_method='bank' AND COALESCE(kind,'payment')='payment' THEN amount_paise ELSE 0 END),0),
                     COALESCE(SUM(CASE WHEN COALESCE(kind,'payment')='refund' THEN amount_paise ELSE 0 END),0)
-                 FROM sale_payments
-                 WHERE SUBSTR(paid_at, 1, 10) = ?1 AND COALESCE(voided_at, '') = ''",
+                 FROM (SELECT payment_method, kind, amount_paise, paid_at, voided_at, created_at FROM sale_payments
+                   UNION ALL
+                   SELECT payment_method, 'payment', amount_paise, paid_at, voided_at, created_at FROM customer_payments)
+                 WHERE paid_at BETWEEN ?1 AND ?1 || '~' AND COALESCE(voided_at, '') = ''",
                 params![business_date],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
         let expenses_paid_only: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount_paise),0) FROM expense_payments
-             WHERE SUBSTR(paid_at, 1, 10) = ?1 AND COALESCE(voided_at, '') = ''",
+             WHERE paid_at BETWEEN ?1 AND ?1 || '~' AND COALESCE(voided_at, '') = ''",
             params![business_date],
             |r| r.get(0),
         )?;
         let stock_purchases_paid: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount_paise),0) FROM stock_purchase_payments
-             WHERE SUBSTR(paid_at, 1, 10) = ?1 AND COALESCE(voided_at, '') = ''",
+             WHERE paid_at BETWEEN ?1 AND ?1 || '~' AND COALESCE(voided_at, '') = ''",
             params![business_date],
             |r| r.get(0),
         )?;
         let supplier_direct_paid: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount_paise),0) FROM supplier_payments
-             WHERE SUBSTR(paid_at, 1, 10) = ?1 AND COALESCE(voided_at, '') = '' AND COALESCE(is_historical, 0) = 0",
+             WHERE paid_at BETWEEN ?1 AND ?1 || '~' AND COALESCE(voided_at, '') = '' AND COALESCE(is_historical, 0) = 0",
             params![business_date],
             |r| r.get(0),
         )?;
@@ -9932,6 +10188,101 @@ impl PosService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cash_bill(svc: &PosService, t: &str, items: serde_json::Value) -> SaleRecord {
+        let req = serde_json::json!({"items": items, "payment_method": "cash", "tendered_paise": 90_000_000});
+        svc.checkout(t, serde_json::from_value(req).unwrap()).unwrap()
+    }
+
+    fn costs(svc: &PosService, sale_id: i64) -> Vec<Option<i64>> {
+        let conn = svc.lock();
+        let mut stmt = conn.prepare("SELECT cost_paise FROM sale_items WHERE sale_id = ?1 ORDER BY id").unwrap();
+        let rows = stmt.query_map([sale_id], |r| r.get(0)).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    }
+
+    #[test]
+    fn cost_at_sale_time_is_kept() {
+        let svc = PosService::open_in_memory_demo().unwrap();
+        let t = svc.login("admin", "admin123").unwrap().token;
+        let ps = svc.list_products(&t, None, None, false, false).unwrap();
+        let (a, b) = (&ps[0], &ps[1]);
+        let sale = cash_bill(&svc, &t, serde_json::json!([{"product_id": a.id, "qty": 1.0}]));
+        assert_eq!(costs(&svc, sale.id), [Some(a.cost_paise)]);
+
+        svc.lock().execute("UPDATE products SET cost_paise = cost_paise + 500", []).unwrap();
+        let edit = |id: i64| {
+            let req = serde_json::json!({"id": id, "payment_method": "cash", "tendered_paise": 90_000_000,
+                "items": [{"product_id": a.id, "qty": 2.0}, {"product_id": b.id, "qty": 1.0}]});
+            svc.update_sale(&t, serde_json::from_value(req).unwrap()).unwrap();
+            costs(&svc, id)
+        };
+        assert_eq!(edit(sale.id), [Some(a.cost_paise), Some(b.cost_paise + 500)]);
+        svc.lock().execute("UPDATE sale_items SET cost_paise = NULL", []).unwrap();
+        assert_eq!(edit(sale.id), [None, None], "an unknown cost is not guessed");
+    }
+
+    #[test]
+    fn old_data_file_is_upgraded_without_loss() {
+        let dir = std::env::temp_dir().join(format!("tilvo_upgrade_{}", crate::security::try_random_hex(6).unwrap()));
+        let path = dir.join("pos.db.enc");
+        let (sale_id, pid);
+        {
+            let svc = PosService::open_with_mode(&path, true).unwrap();
+            assert!(svc.upgraded_from_copy().is_none(), "a new shop has nothing to upgrade");
+            let t = svc.login("admin", "admin123").unwrap().token;
+            pid = svc.list_products(&t, None, None, false, false).unwrap()[0].id;
+            sale_id = cash_bill(&svc, &t, serde_json::json!([{"product_id": pid, "qty": 1.0}])).id;
+            let conn = svc.lock();
+            conn.execute_batch(
+                "ALTER TABLE sale_items DROP COLUMN cost_paise;
+                 DROP INDEX idx_sales_voided;
+                 CREATE INDEX idx_sales_status ON sales(status);
+                 UPDATE products SET category_id = (SELECT MAX(id) FROM categories);",
+            )
+            .unwrap();
+            svc.persist(&conn).unwrap();
+        }
+        let old_bytes = std::fs::read(&path).unwrap();
+        {
+            let svc = PosService::open_with_mode(&path, true).unwrap();
+            let copy = svc.upgraded_from_copy().unwrap();
+            assert_eq!(std::fs::read(&copy).unwrap(), old_bytes, "the old file is kept as it was");
+            let t = svc.login("admin", "admin123").unwrap().token;
+            assert_eq!(svc.list_sales(&t, None, None, None, 10).unwrap().len(), 1);
+            assert_eq!(costs(&svc, sale_id), [None]);
+            let bad_links: i64 = svc
+                .lock()
+                .query_row(
+                    "SELECT COUNT(*) FROM products p LEFT JOIN categories c ON c.id = p.category_id
+                     WHERE c.name IS NULL OR c.name != p.category",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(bad_links, 0);
+            cash_bill(&svc, &t, serde_json::json!([{"product_id": pid, "qty": 1.0}]));
+        }
+        let svc = PosService::open_with_mode(&path, true).unwrap();
+        assert!(svc.upgraded_from_copy().is_none(), "upgraded once only");
+        assert_eq!(std::fs::read(crypto::before_upgrade_path(&path)).unwrap(), old_bytes);
+        drop(svc);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn database_refuses_impossible_amounts() {
+        let svc = PosService::open_in_memory_demo().unwrap();
+        let conn = svc.lock();
+        for sql in [
+            "UPDATE products SET cost_paise = -1",
+            "INSERT INTO sale_payments (sale_id, amount_paise, payment_method, paid_at, created_at) VALUES (1, 0, 'cash', '', '')",
+            "INSERT INTO sale_items (sale_id, sku, name, qty, unit_price_paise, taxable_paise, total_paise) VALUES (1, '', '', 0, 1, 1, 1)",
+        ] {
+            let err = conn.execute(sql, []).unwrap_err().to_string();
+            assert!(err.contains("above zero") || err.contains("negative"), "{}", err);
+        }
+    }
 
     #[test]
     fn end_to_end_auth_checkout_hold_refund_csv_report() {

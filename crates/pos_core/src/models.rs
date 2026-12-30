@@ -349,6 +349,14 @@ pub struct Customer {
     #[serde(default)]
     pub unpaid_bill_count: i64,
     pub created_at: String,
+    /// Amount owed from before this app was used.
+    #[serde(default)]
+    pub opening_balance_paise: i64,
+    #[serde(default)]
+    pub opening_balance_date: String,
+    /// Part of the opening balance not collected yet. Included in `unpaid_balance_paise`.
+    #[serde(default)]
+    pub opening_due_paise: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -366,6 +374,11 @@ pub struct UpsertCustomerRequest {
     pub state_code: String,
     #[serde(default)]
     pub address: String,
+    /// Admin only. Leave out to keep what is stored.
+    #[serde(default)]
+    pub opening_balance_paise: Option<i64>,
+    #[serde(default)]
+    pub opening_balance_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1073,6 +1086,37 @@ pub struct CustomerDetail {
     pub unpaid_bill_count: i64,
     pub sales: Vec<SaleSummary>,
     pub payments: Vec<SalePayment>,
+    /// Payments against the opening balance.
+    #[serde(default)]
+    pub opening_payments: Vec<CustomerPaymentRecord>,
+}
+
+/// A payment a customer made against the opening balance. Bill payments are `SalePayment`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomerPaymentRecord {
+    pub id: i64,
+    pub customer_id: i64,
+    pub amount_paise: i64,
+    pub payment_method: String,
+    pub paid_at: String,
+    pub notes: String,
+    pub created_by: String,
+    pub created_at: String,
+    pub voided_at: String,
+    pub void_reason: String,
+    pub voided_by: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordCustomerPaymentRequest {
+    pub customer_id: i64,
+    pub amount_paise: i64,
+    #[serde(default)]
+    pub payment_method: String,
+    #[serde(default)]
+    pub paid_at: String,
+    #[serde(default)]
+    pub notes: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
