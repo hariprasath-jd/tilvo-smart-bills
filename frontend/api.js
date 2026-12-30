@@ -136,10 +136,6 @@
     },
 
     // Settings
-    getSettings: function () {
-      if (isTauri()) return tauriInvoke('api_get_settings', { token: getToken() });
-      return httpJson('GET', '/api/settings');
-    },
     updateSettings: function (payload, confirmPassword) {
       if (isTauri()) {
         return tauriInvoke('api_update_settings', {
@@ -288,10 +284,6 @@
       if (isTauri()) return tauriInvoke('api_partial_return_sale', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/sales/return', payload);
     },
-    listSaleReturns: function (saleId) {
-      if (isTauri()) return tauriInvoke('api_list_sale_returns', { token: getToken(), saleId: saleId || null });
-      return httpJson('GET', '/api/sales/returns' + qs({ sale_id: saleId || '' }));
-    },
     createRefundRequest: function (payload) {
       if (isTauri()) return tauriInvoke('api_create_refund_request', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/refund-requests/create', payload);
@@ -311,10 +303,6 @@
     recordSalePayment: function (payload) {
       if (isTauri()) return tauriInvoke('api_record_sale_payment', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/sales/payment', payload);
-    },
-    listSalePayments: function (saleId) {
-      if (isTauri()) return tauriInvoke('api_list_sale_payments', { token: getToken(), saleId: saleId });
-      return httpJson('GET', '/api/sales/payments' + qs({ sale_id: saleId }));
     },
     exportSalesCsv: function (from, to) {
       if (isTauri()) return tauriInvoke('api_export_sales_csv', { token: getToken(), from: from || null, to: to || null });
@@ -441,10 +429,6 @@
     recordStockPurchasePayment: function (payload) {
       if (isTauri()) return tauriInvoke('api_record_stock_purchase_payment', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/stock-purchases/payment', payload);
-    },
-    listStockPurchasePayments: function (purchaseId) {
-      if (isTauri()) return tauriInvoke('api_list_stock_purchase_payments', { token: getToken(), purchaseId: purchaseId });
-      return httpJson('GET', '/api/stock-purchases/payments' + qs({ purchase_id: purchaseId }));
     },
 
     // Shop Expenses (Admin Only)
@@ -623,10 +607,6 @@
     installUpdate: function () {
       if (isTauri()) return Promise.reject(new Error('Auto-update install is available in the standalone desktop launcher'));
       return httpJson('POST', '/api/updates/install', {});
-    },
-    openReleaseUrl: function (url) {
-      if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
-      return httpJson('POST', '/api/updates/open-release', { url: url || '' });
     }
   };
 

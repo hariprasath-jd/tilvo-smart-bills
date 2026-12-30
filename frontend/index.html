@@ -282,7 +282,6 @@
             <h2>Held / Parked Bills</h2>
             <p>Resume a paused customer cart right back into the checkout terminal.</p>
           </div>
-          <button type="button" class="btn" id="btn-refresh-held">Refresh</button>
         </div>
         <div id="held-bills-list" class="held-grid"></div>
       </section>
@@ -335,7 +334,6 @@
                 <option value="approved">Approved</option>
                 <option value="rejected">Rejected</option>
               </select>
-              <button id="btn-ref-reqs-refresh" type="button" class="btn btn-sm">Refresh</button>
             </div>
           </div>
           <table class="data-table">
@@ -408,7 +406,6 @@
             <input id="po-from" class="input" type="date" style="width:135px;" />
             <input id="po-to" class="input" type="date" style="width:135px;" />
             <button id="btn-po-filter" type="button" class="btn">Filter</button>
-            <button id="btn-po-suppliers" type="button" class="btn">Suppliers</button>
           </div>
           <div class="table-wrap">
             <table class="data-table">
@@ -491,7 +488,6 @@
           </div>
           <div class="toolbar">
             <button id="btn-cd-edit" type="button" class="btn">Edit Customer</button>
-            <button id="btn-cd-refresh" type="button" class="btn btn-primary">Refresh</button>
           </div>
         </div>
 
@@ -766,7 +762,6 @@
         <div id="rep-shifts-wrap" class="table-wrap hidden">
           <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface-alt);">
             <strong>Cash Drawer Shift History</strong>
-            <button id="btn-rep-shifts-refresh" type="button" class="btn btn-sm">Refresh</button>
           </div>
           <table class="data-table">
             <thead>
@@ -917,12 +912,6 @@
                 <div class="appearance-title">Text Size</div>
                 <div class="small muted">Saved to your user profile across sessions.</div>
               </div>
-              <select id="set-font-size" class="select appearance-select" aria-label="Text size">
-                <option value="small">Small</option>
-                <option value="normal" selected>Normal</option>
-                <option value="large">Large</option>
-                <option value="xlarge">X-Large</option>
-              </select>
             </div>
             <div class="option-card-grid" role="group" aria-label="Text size options">
               <button type="button" class="option-card" data-font-opt="small">
@@ -956,12 +945,6 @@
                 <div class="appearance-title">App Size</div>
                 <div class="small muted">Scale spacing, sidebar, cart, cards, and buttons to fit your monitor.</div>
               </div>
-              <select id="set-app-size" class="select appearance-select" aria-label="App size">
-                <option value="compact">Compact (90%)</option>
-                <option value="normal" selected>Normal (100%)</option>
-                <option value="large">Large (110%)</option>
-                <option value="xlarge">X-Large (120%)</option>
-              </select>
             </div>
             <div class="option-card-grid" role="group" aria-label="App size options">
               <button type="button" class="option-card" data-size-opt="compact">
@@ -1095,7 +1078,6 @@
               <div class="span-2" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                 <button id="btn-backup-save-cfg" type="submit" class="btn">Save Schedule</button>
                 <button id="btn-backup-now" type="button" class="btn btn-primary">Create Backup Now</button>
-                <button id="btn-backup-refresh" type="button" class="btn btn-ghost">Refresh List</button>
               </div>
             </form>
             <div id="backup-result" class="small muted" style="margin-top:10px;"></div>

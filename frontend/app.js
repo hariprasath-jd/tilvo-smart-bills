@@ -8,7 +8,6 @@
   var api = window.PosApi;
   var printer = window.PosPrint;
 
-  var BANNER_KEY = 'tilvosmartbills_banner_dismissed_boot';
   var SIDEBAR_KEY = 'tilvosmartbills_sidebar_collapsed';
   var UPDATE_DIALOG_KEY = 'tilvosmartbills_update_dialog_boot';
   var APP_SIZE_KEY = 'tilvosmartbills_app_size';
@@ -184,7 +183,6 @@
     var allowed = { small: 1, normal: 1, large: 1, xlarge: 1 };
     var val = allowed[fs] ? fs : 'normal';
     document.documentElement.setAttribute('data-font-size', val);
-    if ($('set-font-size')) $('set-font-size').value = val;
     document.querySelectorAll('[data-font-opt]').forEach(function (btn) {
       var active = btn.getAttribute('data-font-opt') === val;
       btn.classList.toggle('active', active);
@@ -198,7 +196,6 @@
     var val = allowed[sz] ? sz : 'normal';
     state.appSize = val;
     document.documentElement.setAttribute('data-app-size', val);
-    if ($('set-app-size')) $('set-app-size').value = val;
     document.querySelectorAll('[data-size-opt]').forEach(function (btn) {
       var active = btn.getAttribute('data-size-opt') === val;
       btn.classList.toggle('active', active);
@@ -400,12 +397,6 @@
     if (meta.app_arch) state.appArch = String(meta.app_arch);
     if (meta.boot_id) state.bootId = String(meta.boot_id);
     if ($('sidebar-version')) $('sidebar-version').textContent = 'v' + state.appVersion;
-    if ($('ob-version')) $('ob-version').textContent = 'v' + state.appVersion;
-    if ($('ob-edition')) {
-      var isDemoEd = state.appEdition === 'demo' || state.demoMode;
-      $('ob-edition').textContent = isDemoEd ? 'Demo' : 'Retail';
-      $('ob-edition').className = 'badge ' + (isDemoEd ? 'badge-amber' : 'badge-green');
-    }
     if ($('upd-current-ver')) $('upd-current-ver').textContent = 'v' + state.appVersion;
     if ($('upd-edition-arch')) {
       $('upd-edition-arch').textContent = (state.appEdition === 'demo' ? 'Demo' : 'Retail') + ' | ' + state.appArch;
@@ -423,14 +414,6 @@
     }
     hideProfilePopover();
     storageSet(SIDEBAR_KEY, collapsed ? '1' : '0');
-  }
-
-  function showOpeningBannerIfFirstOpen() {
-    // Removed per user request (Task 12)
-  }
-
-  function dismissOpeningBanner() {
-    // Removed per user request (Task 12)
   }
 
   function formatBytes(n) {
@@ -465,20 +448,6 @@
 
     if ($('badge-update')) $('badge-update').classList.toggle('hidden', !(isAdmin() && showBadge));
     if ($('tab-badge-update')) $('tab-badge-update').classList.toggle('hidden', !showBadge);
-    if ($('ob-update-pill')) {
-      $('ob-update-pill').classList.toggle('hidden', !hasUpdate);
-      if (hasUpdate) $('ob-update-pill').textContent = 'Update v' + st.release.version + ' available';
-    }
-    if ($('ob-btn-update')) {
-      $('ob-btn-update').classList.toggle('hidden', !(isAdmin() && hasUpdate));
-      if (hasUpdate) $('ob-btn-update').textContent = 'Update to v' + st.release.version;
-    }
-    if ($('ob-sub') && hasUpdate && !isAdmin()) {
-      $('ob-sub').textContent = 'Version v' + st.release.version + ' is available. Ask an administrator to update.';
-    } else if ($('ob-sub')) {
-      $('ob-sub').textContent = 'Offline-first register ready | Encrypted database (AES-256-GCM)';
-    }
-
     if ($('sidebar-version')) $('sidebar-version').textContent = 'v' + state.appVersion;
     if ($('upd-current-ver')) $('upd-current-ver').textContent = 'v' + state.appVersion;
     if ($('upd-edition-arch')) {
@@ -834,7 +803,6 @@
     if ($('exp-from')) $('exp-from').value = '';
     if ($('exp-to')) $('exp-to').value = '';
 
-    showOpeningBannerIfFirstOpen();
     updateToggleButtons();
     state.activeView = 'pos';
     if ($('app-page-title')) $('app-page-title').textContent = VIEW_TITLES.pos;
@@ -5999,21 +5967,6 @@
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') hideProfilePopover();
     });
-    if ($('ob-btn-dismiss')) {
-      $('ob-btn-dismiss').addEventListener('click', dismissOpeningBanner);
-    }
-    if ($('ob-btn-update')) {
-      $('ob-btn-update').addEventListener('click', function () {
-        if (state.updateStatus && state.updateStatus.update_available) {
-          openUpdateDialog(state.updateStatus);
-        } else {
-          switchView('settings');
-          var t = document.querySelector('[data-set-tab="updates"]');
-          if (t) t.click();
-        }
-      });
-    }
-
     // Sidebar nav
     document.querySelectorAll('.nav-btn').forEach(function (btn) {
       btn.addEventListener('click', function () { switchView(btn.getAttribute('data-view')); });
@@ -6212,7 +6165,6 @@
         if (q) openCheckoutModal();
       });
     });
-    $('btn-refresh-held').addEventListener('click', loadHeldBills);
 
     // Invoices & Staff Refund Requests
     if ($('btn-topbar-shift')) {
@@ -6228,9 +6180,6 @@
     });
     if ($('ref-req-status-filter')) {
       $('ref-req-status-filter').addEventListener('change', loadRefundRequestsView);
-    }
-    if ($('btn-ref-reqs-refresh')) {
-      $('btn-ref-reqs-refresh').addEventListener('click', loadRefundRequestsView);
     }
     $('btn-inv-filter').addEventListener('click', loadInvoices);
     $('inv-search').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadInvoices(); });
@@ -6264,7 +6213,6 @@
     });
     if ($('btn-po-filter')) $('btn-po-filter').addEventListener('click', loadStockPurchasesView);
     if ($('po-search')) $('po-search').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadStockPurchasesView(); });
-    if ($('btn-po-suppliers')) $('btn-po-suppliers').addEventListener('click', function () { switchView('suppliers'); });
 
     // Customers
     $('cust-search').addEventListener('input', loadCustomersView);
@@ -6282,9 +6230,6 @@
     });
     if ($('btn-dayend-preview')) {
       $('btn-dayend-preview').addEventListener('click', loadDayEndView);
-    }
-    if ($('btn-rep-shifts-refresh')) {
-      $('btn-rep-shifts-refresh').addEventListener('click', loadShiftHistoryView);
     }
     $('btn-rep-run').addEventListener('click', loadReport);
     $('btn-rep-today').addEventListener('click', function () {
@@ -6336,21 +6281,11 @@
       applyAppSize(val, true);
       toast('App size set to ' + appSizeLabel(val), 'ok');
     }
-    if ($('set-font-size')) {
-      $('set-font-size').addEventListener('change', function () {
-        saveFontSizePref($('set-font-size').value);
-      });
-    }
     document.querySelectorAll('[data-font-opt]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         saveFontSizePref(btn.getAttribute('data-font-opt'));
       });
     });
-    if ($('set-app-size')) {
-      $('set-app-size').addEventListener('change', function () {
-        saveAppSizePref($('set-app-size').value);
-      });
-    }
     document.querySelectorAll('[data-size-opt]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         saveAppSizePref(btn.getAttribute('data-size-opt'));
@@ -6417,11 +6352,6 @@
     if ($('btn-cust-detail-back')) {
       $('btn-cust-detail-back').addEventListener('click', function () {
         switchView('customers');
-      });
-    }
-    if ($('btn-cd-refresh')) {
-      $('btn-cd-refresh').addEventListener('click', function () {
-        loadCustomerDetailView(state.selectedCustomerId);
       });
     }
     if ($('btn-cd-edit')) {
@@ -6636,9 +6566,6 @@
           btn.disabled = false;
         });
       });
-    }
-    if ($('btn-backup-refresh')) {
-      $('btn-backup-refresh').addEventListener('click', loadBackupsView);
     }
     $('btn-backup-now').addEventListener('click', function () {
       var btn = $('btn-backup-now');
