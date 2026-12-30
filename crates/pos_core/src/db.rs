@@ -1036,6 +1036,8 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         // Cost at the time of sale. NULL = not known (sold before this column existed).
         ("sale_items", "cost_paise", "INTEGER"),
         ("stock_purchase_items", "discount_paise", "INTEGER NOT NULL DEFAULT 0"),
+        ("customers", "opening_balance_paise", "INTEGER NOT NULL DEFAULT 0 CHECK (opening_balance_paise >= 0)"),
+        ("customers", "opening_balance_date", "TEXT NOT NULL DEFAULT ''"),
         ("stock_purchases", "extra_expense_paise", "INTEGER NOT NULL DEFAULT 0"),
         ("stock_purchases", "extra_expense_note", "TEXT NOT NULL DEFAULT ''"),
     ] {
@@ -1066,7 +1068,24 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
             FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE RESTRICT
         );
         CREATE INDEX IF NOT EXISTS idx_supplier_payments_sup ON supplier_payments(supplier_id);
-        CREATE INDEX IF NOT EXISTS idx_supplier_payments_date ON supplier_payments(paid_at);",
+        CREATE INDEX IF NOT EXISTS idx_supplier_payments_date ON supplier_payments(paid_at);
+
+        CREATE TABLE IF NOT EXISTS customer_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_id INTEGER NOT NULL,
+            amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+            payment_method TEXT NOT NULL,
+            paid_at TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            voided_at TEXT NOT NULL DEFAULT '',
+            void_reason TEXT NOT NULL DEFAULT '',
+            voided_by TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT
+        );
+        CREATE INDEX IF NOT EXISTS idx_customer_payments_cust ON customer_payments(customer_id);
+        CREATE INDEX IF NOT EXISTS idx_customer_payments_date ON customer_payments(paid_at);",
     )?;
 
     tidy_indexes_and_rules(conn)?;
@@ -1151,7 +1170,7 @@ pub(crate) fn record_counts(conn: &Connection) -> PosResult<Vec<(&'static str, i
         "products", "categories", "customers", "suppliers", "users", "held_bills",
         "sales", "sale_items", "sale_payments", "sale_returns", "sale_return_items", "credit_notes",
         "stock_movements", "stock_purchases", "stock_purchase_items", "stock_purchase_payments",
-        "supplier_payments", "supplier_products", "expenses", "expense_payments",
+        "supplier_payments", "customer_payments", "supplier_products", "expenses", "expense_payments",
         "shifts", "shift_cash_movements", "day_closes", "refund_requests", "activity_logs",
     ] {
         let exists: bool = conn.query_row(
@@ -1176,6 +1195,8 @@ pub(crate) fn money_totals(conn: &Connection) -> PosResult<Vec<(&'static str, i6
         ("expenses", "amount_paise"),
         ("stock_purchases", "total_paise"),
         ("supplier_payments", "amount_paise"),
+        ("customer_payments", "amount_paise"),
+        ("customers", "opening_balance_paise"),
     ] {
         // A table that an older version did not have yet counts as empty.
         let total = match conn.prepare(&format!("SELECT COALESCE(SUM({}), 0) FROM {}", col, tbl)) {

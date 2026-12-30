@@ -287,6 +287,14 @@
       if (isTauri()) return tauriInvoke('api_upsert_customer', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/customers/upsert', payload);
     },
+    recordCustomerPayment: function (payload) {
+      if (isTauri()) return tauriInvoke('api_record_customer_payment', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/customers/payment', payload);
+    },
+    voidCustomerPayment: function (payload) {
+      if (isTauri()) return tauriInvoke('api_void_customer_payment', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/customers/payments/void', payload);
+    },
     deleteCustomer: function (id) {
       if (isTauri()) return tauriInvoke('api_delete_customer', { token: getToken(), id: id });
       return httpJson('POST', '/api/customers/delete', { id: id });
