@@ -9934,6 +9934,16 @@ mod tests {
         assert!(svc.get_sales_report(&cashier.token, None, None).is_err());
 
         assert!(svc.delete_expense(&cashier.token, exp.id).is_err());
+        assert!(svc.delete_expense(&admin.token, exp.id).is_err());
+        let ep_id = svc.list_expense_payments(&admin.token, exp.id).unwrap()[0].id;
+        svc.void_expense_payment(
+            &admin.token,
+            VoidPaymentRequest {
+                payment_id: ep_id,
+                reason: "Test cleanup".into(),
+            },
+        )
+        .unwrap();
         svc.delete_expense(&admin.token, exp.id).unwrap();
         assert!(svc.list_expenses(&admin.token, None, None, None, None, 50).unwrap().is_empty());
     }
