@@ -1388,6 +1388,9 @@ pub struct StockPurchaseItemInput {
     pub product_id: i64,
     pub qty: f64,
     pub unit_cost_paise: i64,
+    /// Supplier discount on the whole line (not per unit).
+    #[serde(default)]
+    pub discount_paise: i64,
     #[serde(default)]
     pub update_product_cost: bool,
 }
@@ -1413,6 +1416,11 @@ pub struct CreateStockPurchaseRequest {
     #[serde(default)]
     pub save_supplier: bool,
     pub items: Vec<StockPurchaseItemInput>,
+    /// Transport, loading, customs or similar, charged on the supplier's bill.
+    #[serde(default)]
+    pub extra_expense_paise: i64,
+    #[serde(default)]
+    pub extra_expense_note: String,
     #[serde(default)]
     pub initial_paid_paise: Option<i64>,
     #[serde(default)]
@@ -1431,6 +1439,9 @@ pub struct StockPurchaseItemRecord {
     pub unit: String,
     pub qty: f64,
     pub unit_cost_paise: i64,
+    #[serde(default)]
+    pub discount_paise: i64,
+    /// Amount payable for the line, after its discount.
     pub line_total_paise: i64,
     pub updated_cost: bool,
 }
@@ -1491,7 +1502,12 @@ pub struct StockPurchaseRecord {
     pub supplier_phone: String,
     pub supplier_gstin: String,
     pub supplier_address: String,
+    /// Item totals after discount, plus the extra expense.
     pub total_paise: i64,
+    #[serde(default)]
+    pub extra_expense_paise: i64,
+    #[serde(default)]
+    pub extra_expense_note: String,
     pub paid_amount_paise: i64,
     pub balance_due_paise: i64,
     pub status: String,

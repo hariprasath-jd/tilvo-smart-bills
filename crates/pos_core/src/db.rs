@@ -1052,6 +1052,15 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
             [],
         )?;
     }
+    for (tbl, col, ddl) in [
+        ("stock_purchase_items", "discount_paise", "INTEGER NOT NULL DEFAULT 0"),
+        ("stock_purchases", "extra_expense_paise", "INTEGER NOT NULL DEFAULT 0"),
+        ("stock_purchases", "extra_expense_note", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        if !table_has_col(tbl, col)? {
+            conn.execute(&format!("ALTER TABLE {} ADD COLUMN {} {}", tbl, col, ddl), [])?;
+        }
+    }
     if !table_has_col("held_bills", "no_gst")? {
         conn.execute(
             "ALTER TABLE held_bills ADD COLUMN no_gst INTEGER NOT NULL DEFAULT 0",

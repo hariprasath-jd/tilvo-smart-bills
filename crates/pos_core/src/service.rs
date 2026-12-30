@@ -8532,7 +8532,8 @@ impl PosService {
                         supplier_phone, supplier_gstin, supplier_address, total_paise,
                         paid_amount_paise, balance_due_paise, status, payment_method,
                         notes, created_by, created_at,
-                        COALESCE(voided_at, ''), COALESCE(void_reason, ''), COALESCE(voided_by, '')
+                        COALESCE(voided_at, ''), COALESCE(void_reason, ''), COALESCE(voided_by, ''),
+                        extra_expense_paise, extra_expense_note
                  FROM stock_purchases WHERE id = ?1",
                 params![id],
                 |r| {
@@ -8558,6 +8559,8 @@ impl PosService {
                         voided_at: r.get(17)?,
                         void_reason: r.get(18)?,
                         voided_by: r.get(19)?,
+                        extra_expense_paise: r.get(20)?,
+                        extra_expense_note: r.get(21)?,
                         items: Vec::new(),
                         payments: Vec::new(),
                     })
@@ -8567,7 +8570,7 @@ impl PosService {
             .ok_or_else(|| PosError::NotFound("Stock-in purchase bill not found".into()))?;
 
         let mut istmt = conn.prepare(
-            "SELECT id, purchase_id, product_id, sku, name, unit, qty, unit_cost_paise, line_total_paise, updated_cost
+            "SELECT id, purchase_id, product_id, sku, name, unit, qty, unit_cost_paise, line_total_paise, updated_cost, discount_paise
              FROM stock_purchase_items WHERE purchase_id = ?1 ORDER BY id ASC",
         )?;
         rec.items = istmt
@@ -8583,6 +8586,7 @@ impl PosService {
                     unit_cost_paise: r.get(7)?,
                     line_total_paise: r.get(8)?,
                     updated_cost: r.get::<_, i64>(9)? != 0,
+                    discount_paise: r.get(10)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -8631,7 +8635,8 @@ impl PosService {
                     p.paid_amount_paise, p.balance_due_paise, p.status, p.payment_method,
                     p.notes, p.created_by, p.created_at,
                     (SELECT COUNT(*) FROM stock_purchase_items i WHERE i.purchase_id = p.id),
-                    COALESCE(p.voided_at, ''), COALESCE(p.void_reason, ''), COALESCE(p.voided_by, '')
+                    COALESCE(p.voided_at, ''), COALESCE(p.void_reason, ''), COALESCE(p.voided_by, ''),
+                    p.extra_expense_paise, p.extra_expense_note
              FROM stock_purchases p WHERE 1=1",
         );
         let mut args: Vec<String> = Vec::new();
@@ -8679,6 +8684,8 @@ impl PosService {
                 voided_at: r.get(18)?,
                 void_reason: r.get(19)?,
                 voided_by: r.get(20)?,
+                extra_expense_paise: r.get(21)?,
+                extra_expense_note: r.get(22)?,
                 items: Vec::new(),
                 payments: Vec::new(),
             })
@@ -8779,6 +8786,9 @@ impl PosService {
             unit: String,
             qty: f64,
             unit_cost_paise: i64,
+            /// What one unit really cost after the line's discount.
+            net_unit_cost_paise: i64,
+            discount_paise: i64,
             line_total_paise: i64,
             update_product_cost: bool,
         }
@@ -8807,8 +8817,22 @@ impl PosService {
                 .ok_or_else(|| PosError::NotFound(format!("Product #{} not found", it.product_id)))?;
             let qty_milli = (it.qty * 1000.0).round() as i128;
             let line_total_128 = (qty_milli * it.unit_cost_paise as i128 + 500) / 1000;
-            let line_total = i64::try_from(line_total_128)
+            let gross = i64::try_from(line_total_128)
                 .map_err(|_| PosError::Validation("Line total exceeds supported range".into()))?;
+            if it.discount_paise < 0 || it.discount_paise > gross {
+                return Err(PosError::Validation(format!(
+                    "Discount on '{}' must be between 0 and Rs.{:.2}",
+                    name,
+                    gross as f64 / 100.0
+                )));
+            }
+            let line_total = gross - it.discount_paise;
+            let net_unit_cost_paise = if it.discount_paise == 0 {
+                it.unit_cost_paise
+            } else {
+                // A discount above zero means gross, and so qty_milli, is above zero.
+                ((line_total as i128 * 1000 + qty_milli / 2) / qty_milli) as i64
+            };
             total_paise = total_paise
                 .checked_add(line_total)
                 .ok_or_else(|| PosError::Validation("Bill total exceeds supported range".into()))?;
@@ -8820,10 +8844,24 @@ impl PosService {
                 unit,
                 qty: (it.qty * 1000.0).round() / 1000.0,
                 unit_cost_paise: it.unit_cost_paise,
+                net_unit_cost_paise,
+                discount_paise: it.discount_paise,
                 line_total_paise: line_total,
                 update_product_cost: it.update_product_cost,
             });
         }
+        if req.extra_expense_paise < 0 {
+            return Err(PosError::Validation("Extra expense cannot be negative".into()));
+        }
+        Self::check_amount(req.extra_expense_paise, "Extra expense")?;
+        total_paise += req.extra_expense_paise;
+        Self::check_amount(total_paise, "Bill total")?;
+        let extra_note: String = if req.extra_expense_paise == 0 {
+            String::new()
+        } else {
+            let typed: String = req.extra_expense_note.trim().chars().take(80).collect();
+            if typed.is_empty() { "Extra expense".to_string() } else { typed }
+        };
         if total_paise <= 0 {
             return Err(PosError::Validation(
                 "Total stock-in bill amount must be greater than zero".into(),
@@ -8897,8 +8935,8 @@ impl PosService {
                 bill_no, purchase_date, due_date, supplier_id, supplier_name,
                 supplier_phone, supplier_gstin, supplier_address, total_paise,
                 paid_amount_paise, balance_due_paise, status, payment_method,
-                notes, created_by, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                notes, created_by, created_at, extra_expense_paise, extra_expense_note
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 bill_no,
                 purchase_date,
@@ -8915,7 +8953,9 @@ impl PosService {
                 method,
                 req.notes.trim(),
                 admin.display_name,
-                now
+                now,
+                req.extra_expense_paise,
+                extra_note
             ],
         )?;
         let purchase_id = tx.last_insert_rowid();
@@ -8923,8 +8963,8 @@ impl PosService {
         for ln in &lines {
             tx.execute(
                 "INSERT INTO stock_purchase_items (
-                    purchase_id, product_id, sku, name, unit, qty, unit_cost_paise, line_total_paise, updated_cost
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    purchase_id, product_id, sku, name, unit, qty, unit_cost_paise, line_total_paise, updated_cost, discount_paise
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     purchase_id,
                     ln.product_id,
@@ -8934,7 +8974,8 @@ impl PosService {
                     ln.qty,
                     ln.unit_cost_paise,
                     ln.line_total_paise,
-                    if ln.update_product_cost { 1 } else { 0 }
+                    if ln.update_product_cost { 1 } else { 0 },
+                    ln.discount_paise
                 ],
             )?;
             if let Some(sid) = supplier_id {
@@ -8944,13 +8985,13 @@ impl PosService {
                      ON CONFLICT(supplier_id, product_id) DO UPDATE SET
                        last_cost_paise = excluded.last_cost_paise,
                        updated_at = excluded.updated_at",
-                    params![sid, ln.product_id, ln.unit_cost_paise, now],
+                    params![sid, ln.product_id, ln.net_unit_cost_paise, now],
                 )?;
             }
             if ln.update_product_cost {
                 tx.execute(
                     "UPDATE products SET stock_qty = ROUND(stock_qty + ?1, 3), cost_paise = ?2, updated_at = ?3 WHERE id = ?4",
-                    params![ln.qty, ln.unit_cost_paise, now, ln.product_id],
+                    params![ln.qty, ln.net_unit_cost_paise, now, ln.product_id],
                 )?;
             } else {
                 tx.execute(
@@ -9661,7 +9702,8 @@ impl PosService {
                     p.paid_amount_paise, p.balance_due_paise, p.status, p.payment_method,
                     p.notes, p.created_by, p.created_at,
                     (SELECT COUNT(*) FROM stock_purchase_items i WHERE i.purchase_id = p.id),
-                    COALESCE(p.voided_at, ''), COALESCE(p.void_reason, ''), COALESCE(p.voided_by, '')
+                    COALESCE(p.voided_at, ''), COALESCE(p.void_reason, ''), COALESCE(p.voided_by, ''),
+                    p.extra_expense_paise, p.extra_expense_note
              FROM stock_purchases p
              WHERE p.supplier_id = ?1
              ORDER BY p.purchase_date DESC, p.id DESC LIMIT 200",
@@ -9690,6 +9732,8 @@ impl PosService {
                     voided_at: r.get(18)?,
                     void_reason: r.get(19)?,
                     voided_by: r.get(20)?,
+                    extra_expense_paise: r.get(21)?,
+                    extra_expense_note: r.get(22)?,
                     items: Vec::new(),
                     payments: Vec::new(),
                 })

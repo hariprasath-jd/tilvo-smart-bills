@@ -3449,199 +3449,291 @@
         return;
       }
       var d = draft || {};
-      var supOpts = '<option value="">-- New / Enter manually --</option>' +
+      var supOpts = '<option value="">New supplier</option>' +
         suppliers.map(function (s) {
           return '<option value="' + s.id + '"' + (Number(d.supplier_id || 0) === s.id ? ' selected' : '') + '>' + esc(s.name) + (s.phone ? (' (' + esc(s.phone) + ')') : '') + '</option>';
         }).join('');
-      var prodOpts = products.map(function (p) {
-        return '<option value="' + p.id + '" data-cost="' + (p.cost_paise || 0) + '" data-unit="' + esc(p.unit || 'pcs') + '">' +
-          esc(p.sku) + ' - ' + esc(p.name) + ' (stock: ' + printer.fmtQty(p.stock_qty) + ')</option>';
-      }).join('');
       var payMethod = d.payment_method || 'cash';
+      function productLabel(p) { return p.sku + ' - ' + p.name; }
 
       openModal(
-        '<div class="modal-head"><h3>New Stock-In Bill (Bulk Add)</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
-        '<div class="modal-body" style="max-height:72vh;overflow-y:auto;">' +
-          '<div class="card" style="padding:10px 12px;margin-bottom:12px;background:var(--surface-alt);">' +
-            '<div class="small" style="font-weight:600;margin-bottom:6px;">Supplier / Receiver Details</div>' +
-            '<div class="form-grid">' +
-              '<div class="field span-2"><label for="po-sup-pick">Pick Saved Supplier (auto-fills below)</label><select id="po-sup-pick" class="select">' + supOpts + '</select></div>' +
-              '<div class="field"><label for="po-sup-name">Supplier / Receiver Name *</label><input id="po-sup-name" class="input" value="' + esc(d.supplier_name || '') + '" placeholder="e.g. Shree Wholesale Traders" /></div>' +
-              '<div class="field"><label for="po-sup-phone">Phone</label><input id="po-sup-phone" class="input" value="' + esc(d.supplier_phone || '') + '" placeholder="Optional phone" /></div>' +
-              '<div class="field"><label for="po-sup-gstin">GSTIN</label><input id="po-sup-gstin" class="input mono" value="' + esc(d.supplier_gstin || '') + '" placeholder="Optional GSTIN" /></div>' +
-              '<div class="field"><label for="po-sup-addr">Address</label><input id="po-sup-addr" class="input" value="' + esc(d.supplier_address || '') + '" placeholder="Optional address" /></div>' +
+        '<div class="modal-head"><h3>New Stock-In Bill</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal aria-label="Close">' + ICONS.close + '</button></div>' +
+        '<div class="modal-body po-layout">' +
+          '<div class="po-main">' +
+            '<div class="po-grid">' +
+              '<div class="field"><label for="po-sup-pick">Saved Supplier</label><select id="po-sup-pick" class="select">' + supOpts + '</select></div>' +
+              '<div class="field"><label for="po-sup-name">Supplier Name *</label><input id="po-sup-name" class="input" value="' + esc(d.supplier_name || '') + '" placeholder="e.g. Shree Wholesale Traders" /></div>' +
+              '<div class="field"><label for="po-date">Bill Date *</label><input id="po-date" class="input" type="date" max="' + todayIso() + '" value="' + esc(d.purchase_date || todayIso()) + '" /></div>' +
+              '<div class="field"><label for="po-bill-no">Supplier Bill #</label><input id="po-bill-no" class="input mono" value="' + esc(d.bill_no || '') + '" placeholder="Auto if blank" /></div>' +
             '</div>' +
-            '<div class="small muted" style="margin-top:8px;" id="po-save-sup-wrap">Suppliers are saved automatically and linked to every product on this bill.</div>' +
-          '</div>' +
-          '<div class="form-grid" style="margin-bottom:12px;">' +
-            '<div class="field"><label for="po-date">Bill Date *</label><input id="po-date" class="input" type="date" value="' + esc(d.purchase_date || todayIso()) + '" /></div>' +
-            '<div class="field"><label for="po-bill-no">Supplier Bill / Invoice #</label><input id="po-bill-no" class="input mono" value="' + esc(d.bill_no || '') + '" placeholder="Auto if blank" /></div>' +
-          '</div>' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">' +
-            '<strong class="small">Products to Stock In (Bulk)</strong>' +
-            '<div style="display:flex;gap:6px;">' +
-              '<button type="button" class="btn btn-sm" id="btn-po-new-sku">' + ICONS.plus + 'New SKU</button>' +
-              '<button type="button" class="btn btn-sm" id="btn-po-add-row">' + ICONS.plus + 'Add Product Row</button>' +
+            '<details class="po-more"><summary>Phone, GSTIN and address <span class="muted" id="po-sup-brief"></span></summary>' +
+              '<div class="po-grid po-grid-3">' +
+                '<div class="field"><label for="po-sup-phone">Phone</label><input id="po-sup-phone" class="input" value="' + esc(d.supplier_phone || '') + '" /></div>' +
+                '<div class="field"><label for="po-sup-gstin">GSTIN</label><input id="po-sup-gstin" class="input mono" value="' + esc(d.supplier_gstin || '') + '" /></div>' +
+                '<div class="field"><label for="po-sup-addr">Address</label><input id="po-sup-addr" class="input" value="' + esc(d.supplier_address || '') + '" /></div>' +
+              '</div>' +
+            '</details>' +
+            '<div class="po-add">' +
+              '<div class="field"><label for="po-find">Add Product</label>' +
+                '<input id="po-find" class="input" list="po-find-list" autocomplete="off" placeholder="Scan barcode, or type SKU or name" />' +
+                '<datalist id="po-find-list">' + products.map(function (p) {
+                  return '<option value="' + esc(productLabel(p)) + '">' + esc((p.barcode ? p.barcode + ' | ' : '') + 'Stock ' + printer.fmtQty(p.stock_qty) + ' ' + p.unit) + '</option>';
+                }).join('') + '</datalist>' +
+              '</div>' +
+              '<button type="button" class="btn" id="btn-po-add-row">Add</button>' +
+              '<button type="button" class="btn" id="btn-po-new-sku">' + ICONS.plus + 'New Product</button>' +
             '</div>' +
-          '</div>' +
-          '<div class="table-wrap" style="margin-bottom:12px;">' +
-            '<table class="data-table"><thead><tr><th style="min-width:280px;">Product</th><th class="text-right" style="width:116px;">Qty</th><th class="text-right" style="width:148px;">Unit Cost (Rs.)</th><th class="text-center" style="width:95px;">Update Cost</th><th class="text-right" style="width:115px;">Line Total</th><th style="width:42px;"></th></tr></thead>' +
-            '<tbody id="po-lines-tbody"></tbody></table>' +
-          '</div>' +
-          '<div class="form-grid">' +
-            '<div class="field"><label for="po-method">Payment Method</label><select id="po-method" class="select">' +
-              ['cash', 'upi', 'card', 'bank'].map(function (m) {
-                return '<option value="' + m + '"' + (payMethod === m ? ' selected' : '') + '>' + m.toUpperCase() + '</option>';
-              }).join('') +
-            '</select></div>' +
-            '<div class="field"><label for="po-init-paid">Paid Now (Rs., blank = full)</label><input id="po-init-paid" class="input tabular" type="number" min="0" step="any" value="' + esc(d.initial_paid || '') + '" placeholder="Leave blank if paid in full" /></div>' +
-            '<div class="field"><label for="po-due">Due Date (optional)</label><input id="po-due" class="input" type="date" value="' + esc(d.due_date || '') + '" /></div>' +
+            '<div class="table-wrap po-lines">' +
+              '<table class="data-table"><thead><tr><th>Product</th><th class="text-right">Qty</th><th class="text-right">Unit Cost (Rs.)</th><th class="text-right">Item Discount</th><th class="text-right">Total</th><th></th></tr></thead>' +
+              '<tbody id="po-lines-tbody"></tbody></table>' +
+              '<div id="po-empty" class="muted small text-center">No products added yet.</div>' +
+            '</div>' +
             '<div class="field"><label for="po-notes">Notes</label><input id="po-notes" class="input" value="' + esc(d.notes || '') + '" placeholder="Batch, vehicle #, terms..." /></div>' +
           '</div>' +
-        '</div>' +
-        '<div class="modal-foot" style="justify-content:space-between;">' +
-          '<div style="display:flex;gap:16px;align-items:baseline;flex-wrap:wrap;">' +
-            '<div><span class="small muted">Bill Total:</span> <strong id="po-grand-total" style="font-size:16px;">Rs. 0.00</strong></div>' +
-            '<div><span class="small muted">Balance Due:</span> <strong id="po-grand-due" style="font-size:14px;color:var(--accent-ink);">Rs. 0.00</strong></div>' +
+          '<div class="po-side">' +
+            '<div class="po-side-title">Extra Expense</div>' +
+            '<div class="po-grid"><div class="field"><label for="po-extra-note">For</label><input id="po-extra-note" class="input" list="po-extra-list" maxlength="80" autocomplete="off" value="' + esc(d.extra_note || '') + '" placeholder="Transport" />' +
+              '<datalist id="po-extra-list"><option value="Transport"></option><option value="Loading / Unloading"></option><option value="Customs duty"></option><option value="Packing"></option><option value="Insurance"></option></datalist></div>' +
+            '<div class="field"><label for="po-extra-amt">Amount (Rs.)</label><input id="po-extra-amt" class="input tabular" type="number" min="0" step="any" value="' + esc(d.extra_amount || '') + '" placeholder="0.00" /></div></div>' +
+            '<div class="po-sum">' +
+              '<div><span>Items</span><span id="po-sum-items" class="tabular"></span></div>' +
+              '<div><span>Item discounts</span><span id="po-sum-disc" class="tabular"></span></div>' +
+              '<div><span>Extra expense</span><span id="po-sum-extra" class="tabular"></span></div>' +
+              '<div class="po-sum-total"><span>Bill Total</span><strong id="po-grand-total" class="tabular"></strong></div>' +
+            '</div>' +
+            '<div class="po-side-title">Payment</div>' +
+            '<div class="po-grid">' +
+              '<div class="field"><label for="po-init-paid">Paid Now (Rs.)</label><input id="po-init-paid" class="input tabular" type="number" min="0" step="any" value="' + esc(d.initial_paid || '') + '" placeholder="Full amount" /></div>' +
+              '<div class="field"><label for="po-method">Method</label><select id="po-method" class="select">' +
+                ['cash', 'upi', 'card', 'bank'].map(function (m) {
+                  return '<option value="' + m + '"' + (payMethod === m ? ' selected' : '') + '>' + m.toUpperCase() + '</option>';
+                }).join('') +
+              '</select></div>' +
+            '</div>' +
+            '<div class="small muted">Leave blank if paid in full. Enter 0 to pay later.</div>' +
+            '<div class="po-sum"><div><span>Balance Due</span><strong id="po-grand-due" class="tabular"></strong></div></div>' +
+            '<div class="field hidden" id="po-due-wrap"><label for="po-due">Balance Due Date (optional)</label><input id="po-due" class="input" type="date" value="' + esc(d.due_date || '') + '" /></div>' +
           '</div>' +
-          '<div style="display:flex;gap:8px;"><button type="button" class="btn" data-close-modal>Cancel</button><button type="button" class="btn btn-primary" id="btn-po-save">Save &amp; Add Stock</button></div>' +
+        '</div>' +
+        '<div class="modal-foot">' +
+          '<button type="button" class="btn" data-close-modal>Cancel</button><button type="button" class="btn btn-primary" id="btn-po-save">Save &amp; Add Stock</button>' +
         '</div>',
         'xl'
       );
 
       var tbody = $('po-lines-tbody');
-      function recalcPoTotal() {
-        var sum = 0;
-        tbody.querySelectorAll('tr').forEach(function (tr) {
-          var q = Number(tr.querySelector('.po-row-qty').value || 0);
-          var c = parsePaiseExact(tr.querySelector('.po-row-cost').value || '0');
-          var lt = Math.round(q * c);
-          if (!isFinite(lt) || lt < 0) lt = 0;
-          tr.querySelector('.po-row-total').textContent = money(lt);
-          sum += lt;
-        });
-        $('po-grand-total').textContent = money(sum);
-        var rawInit = $('po-init-paid') ? String($('po-init-paid').value || '').trim() : '';
-        var paidNow = rawInit === '' ? sum : parsePaiseExact(rawInit);
-        if (!isFinite(paidNow) || paidNow < 0) paidNow = 0;
-        var due = Math.max(0, sum - paidNow);
-        if ($('po-grand-due')) {
-          $('po-grand-due').textContent = money(due);
-          $('po-grand-due').style.color = due > 0 ? 'var(--danger)' : 'var(--accent-ink)';
+      function rowsOf() { return Array.prototype.slice.call(tbody.querySelectorAll('tr')); }
+
+      // All amounts of one row in paise, rounded the same way as the server. NaN marks a bad field.
+      function readRow(tr) {
+        var qty = Number(tr.querySelector('.po-row-qty').value || 0);
+        var cost = parsePaiseExact(tr.querySelector('.po-row-cost').value || '0');
+        var gross = Math.round(Math.round(qty * 1000) * cost / 1000);
+        var rawDisc = tr.querySelector('.po-row-disc').value.trim();
+        var disc = 0;
+        if (rawDisc !== '') {
+          disc = tr.querySelector('.po-row-disc-type').value === 'percent'
+            ? Math.round(gross * Number(rawDisc) / 100)
+            : parsePaiseExact(rawDisc);
         }
+        return {
+          product_id: Number(tr.getAttribute('data-pid')),
+          qty: qty,
+          cost: cost,
+          gross: gross,
+          disc: disc,
+          goodQty: isFinite(qty) && Math.round(qty * 1000) > 0,
+          goodCost: isFinite(cost) && cost >= 0,
+          goodDisc: isFinite(disc) && disc >= 0 && !(disc > gross)
+        };
       }
 
-      function addPoRow(defaultIdx, preset) {
+      function recalcPoTotal() {
+        var items = 0;
+        var discounts = 0;
+        rowsOf().forEach(function (tr) {
+          var r = readRow(tr);
+          var ok = r.goodQty && r.goodCost;
+          tr.querySelector('.po-row-disc').classList.toggle('input-bad', ok && !r.goodDisc);
+          var gross = ok ? r.gross : 0;
+          var disc = ok && r.goodDisc ? r.disc : 0;
+          tr.querySelector('.po-row-total').textContent = money(gross - disc);
+          items += gross;
+          discounts += disc;
+        });
+        var extra = parsePaiseExact($('po-extra-amt').value || '0');
+        if (!isFinite(extra) || extra < 0) extra = 0;
+        var total = items - discounts + extra;
+        $('po-sum-items').textContent = money(items);
+        $('po-sum-disc').textContent = (discounts > 0 ? '- ' : '') + money(discounts);
+        $('po-sum-extra').textContent = money(extra);
+        $('po-grand-total').textContent = money(total);
+        var rawInit = String($('po-init-paid').value || '').trim();
+        var paidNow = rawInit === '' ? total : parsePaiseExact(rawInit);
+        if (!isFinite(paidNow) || paidNow < 0) paidNow = 0;
+        var due = Math.max(0, total - paidNow);
+        $('po-grand-due').textContent = money(due);
+        $('po-grand-due').style.color = due > 0 ? 'var(--danger)' : 'var(--accent-ink)';
+        $('po-due-wrap').classList.toggle('hidden', due <= 0);
+        $('po-empty').classList.toggle('hidden', rowsOf().length > 0);
+      }
+
+      function addPoRow(p, preset) {
+        var it = preset || {};
+        var name = esc(p.name);
         var tr = document.createElement('tr');
+        tr.setAttribute('data-pid', String(p.id));
         tr.innerHTML =
-          '<td><select class="select po-row-prod" style="width:100%;min-width:280px;">' + prodOpts + '</select></td>' +
-          '<td><input type="number" class="input tabular text-right po-row-qty" min="0.001" step="any" value="1" /></td>' +
-          '<td><input type="number" class="input tabular text-right po-row-cost" min="0" step="any" value="0.00" /></td>' +
-          '<td class="text-center"><input type="checkbox" class="po-row-updcost" checked title="Update product cost price in inventory" /></td>' +
-          '<td class="text-right tabular po-row-total"><strong>Rs. 0.00</strong></td>' +
-          '<td class="text-center"><button type="button" class="btn btn-sm btn-ghost po-row-del" title="Remove row">' + ICONS.trash + '</button></td>';
+          '<td><strong>' + name + '</strong><div class="small muted"><span class="mono">' + esc(p.sku) + '</span> | Stock ' + printer.fmtQty(p.stock_qty) + ' ' + esc(p.unit) + '</div>' +
+            '<label class="small po-upd" title="Sets the product cost to the price after discount"><input type="checkbox" class="po-row-updcost"' + (it.update_product_cost !== false ? ' checked' : '') + ' /> Update cost price</label></td>' +
+          '<td><input type="number" class="input tabular text-right po-row-qty" min="0.001" step="any" value="' + esc(it.qty !== undefined ? it.qty : '1') + '" aria-label="Quantity of ' + name + '" /></td>' +
+          '<td><input type="number" class="input tabular text-right po-row-cost" min="0" step="any" value="' + esc(it.unit_cost || ((p.cost_paise || 0) / 100).toFixed(2)) + '" aria-label="Unit cost of ' + name + '" /></td>' +
+          '<td><div class="po-disc"><input type="number" class="input tabular text-right po-row-disc" min="0" step="any" placeholder="0" value="' + esc(it.discount || '') + '" aria-label="Discount on ' + name + '" />' +
+            '<select class="select po-row-disc-type" aria-label="Discount type for ' + name + '"><option value="flat">Rs.</option><option value="percent"' + (it.discount_type === 'percent' ? ' selected' : '') + '>%</option></select></div></td>' +
+          '<td class="text-right tabular"><strong class="po-row-total"></strong></td>' +
+          '<td class="text-center"><button type="button" class="btn btn-sm btn-ghost po-row-del" title="Remove" aria-label="Remove ' + name + '">' + ICONS.trash + '</button></td>';
         tbody.appendChild(tr);
-        var sel = tr.querySelector('.po-row-prod');
-        function syncCost() {
-          var opt = sel.options[sel.selectedIndex];
-          var cp = opt ? Number(opt.getAttribute('data-cost') || 0) : 0;
-          tr.querySelector('.po-row-cost').value = (cp / 100).toFixed(2);
-          recalcPoTotal();
-        }
-        if (preset) {
-          if (preset.product_id) sel.value = String(preset.product_id);
-          tr.querySelector('.po-row-qty').value = preset.qty !== undefined ? String(preset.qty) : '1';
-          if (preset.unit_cost !== undefined && preset.unit_cost !== '') {
-            tr.querySelector('.po-row-cost').value = String(preset.unit_cost);
-          } else {
-            syncCost();
-          }
-          tr.querySelector('.po-row-updcost').checked = preset.update_product_cost !== false;
-          recalcPoTotal();
-        } else {
-          if (defaultIdx && sel.options[defaultIdx]) sel.selectedIndex = defaultIdx;
-          syncCost();
-        }
-        sel.addEventListener('change', syncCost);
-        tr.querySelector('.po-row-qty').addEventListener('input', recalcPoTotal);
-        tr.querySelector('.po-row-cost').addEventListener('input', recalcPoTotal);
+        tr.querySelectorAll('input[type="number"]').forEach(function (inp) {
+          inp.addEventListener('input', recalcPoTotal);
+        });
+        tr.querySelector('.po-row-disc-type').addEventListener('change', recalcPoTotal);
         tr.querySelector('.po-row-del').addEventListener('click', function () {
-          if (tbody.querySelectorAll('tr').length <= 1) return toast('Keep at least one product row', 'warn');
           tbody.removeChild(tr);
           recalcPoTotal();
+          $('po-find').focus();
         });
+        return tr;
       }
 
-      if (d.items && d.items.length) {
-        d.items.forEach(function (it) { addPoRow(0, it); });
-      } else {
-        addPoRow(0, null);
+      function productById(id) {
+        return products.filter(function (p) { return p.id === Number(id); })[0];
       }
+
+      // A product already on the bill gets one more instead of a second row, so repeat scans count up.
+      function addProduct(p) {
+        var tr = rowsOf().filter(function (x) { return Number(x.getAttribute('data-pid')) === p.id; })[0];
+        if (tr) {
+          var q = tr.querySelector('.po-row-qty');
+          q.value = String(Math.round((Number(q.value || 0) + 1) * 1000) / 1000);
+        } else {
+          tr = addPoRow(p, null);
+        }
+        $('po-find').value = '';
+        recalcPoTotal();
+        tr.scrollIntoView({ block: 'nearest' });
+        return tr;
+      }
+
+      function exactProduct(text) {
+        var t = text.trim().toLowerCase();
+        if (!t) return null;
+        return products.filter(function (p) {
+          return productLabel(p).toLowerCase() === t || p.sku.toLowerCase() === t || (p.barcode && p.barcode.toLowerCase() === t);
+        })[0] || null;
+      }
+
+      function addFromSearch() {
+        var text = $('po-find').value.trim();
+        if (!text) return $('po-find').focus();
+        var hit = exactProduct(text);
+        if (!hit) {
+          var t = text.toLowerCase();
+          var near = products.filter(function (p) { return productLabel(p).toLowerCase().indexOf(t) >= 0; });
+          if (!near.length) return toast('No product matches "' + text + '". Use New Product to create it.', 'warn');
+          if (near.length > 1) return toast(near.length + ' products match "' + text + '". Type more or pick one from the list.', 'warn');
+          hit = near[0];
+        }
+        addProduct(hit);
+        $('po-find').focus();
+      }
+
+      (d.items || []).forEach(function (it) {
+        var p = productById(it.product_id);
+        if (p) addPoRow(p, it);
+      });
+
+      function showSupplierBrief() {
+        var bits = [$('po-sup-phone').value, $('po-sup-gstin').value, $('po-sup-addr').value].filter(function (x) { return x.trim(); });
+        $('po-sup-brief').textContent = bits.length ? '(' + bits.join(' | ') + ')' : '(optional)';
+      }
+      ['po-sup-phone', 'po-sup-gstin', 'po-sup-addr'].forEach(function (id) {
+        $(id).addEventListener('input', showSupplierBrief);
+      });
+      showSupplierBrief();
+      recalcPoTotal();
+      setTimeout(function () {
+        var first = $('po-sup-name');
+        if (first) (first.value ? $('po-find') : first).focus();
+      }, 40);
 
       function snapshotPoDraft() {
-        var rows = [];
-        tbody.querySelectorAll('tr').forEach(function (tr) {
-          rows.push({
-            product_id: Number(tr.querySelector('.po-row-prod').value || 0),
-            qty: tr.querySelector('.po-row-qty').value || '1',
-            unit_cost: tr.querySelector('.po-row-cost').value || '0.00',
-            update_product_cost: tr.querySelector('.po-row-updcost').checked
-          });
-        });
         return {
           supplier_id: Number($('po-sup-pick').value || 0) || null,
           supplier_name: $('po-sup-name').value || '',
           supplier_phone: $('po-sup-phone').value || '',
           supplier_gstin: $('po-sup-gstin').value || '',
           supplier_address: $('po-sup-addr').value || '',
-          save_supplier: true,
           purchase_date: $('po-date').value || todayIso(),
           bill_no: $('po-bill-no').value || '',
           due_date: $('po-due').value || '',
           payment_method: $('po-method').value || 'cash',
           initial_paid: $('po-init-paid').value || '',
+          extra_note: $('po-extra-note').value || '',
+          extra_amount: $('po-extra-amt').value || '',
           notes: $('po-notes').value || '',
-          items: rows
+          items: rowsOf().map(function (tr) {
+            return {
+              product_id: Number(tr.getAttribute('data-pid')),
+              qty: tr.querySelector('.po-row-qty').value || '1',
+              unit_cost: tr.querySelector('.po-row-cost').value || '0.00',
+              discount: tr.querySelector('.po-row-disc').value || '',
+              discount_type: tr.querySelector('.po-row-disc-type').value,
+              update_product_cost: tr.querySelector('.po-row-updcost').checked
+            };
+          })
         };
       }
 
-      if ($('po-init-paid')) {
-        $('po-init-paid').addEventListener('input', recalcPoTotal);
-      }
+      $('po-init-paid').addEventListener('input', recalcPoTotal);
+      $('po-extra-amt').addEventListener('input', recalcPoTotal);
 
-      if ($('btn-po-new-sku')) {
-        $('btn-po-new-sku').addEventListener('click', function () {
-          var poDraft = snapshotPoDraft();
-          openProductModal(null, function (savedProd) {
-            if (savedProd && savedProd.id) {
-              poDraft.items.push({
-                product_id: savedProd.id,
-                qty: '1',
-                unit_cost: ((savedProd.cost_paise || 0) / 100).toFixed(2),
-                update_product_cost: true
-              });
-            }
-            openNewStockPurchaseModal(poDraft);
-          });
+      $('btn-po-new-sku').addEventListener('click', function () {
+        var poDraft = snapshotPoDraft();
+        openProductModal(null, function (savedProd) {
+          if (savedProd && savedProd.id) {
+            poDraft.items.push({
+              product_id: savedProd.id,
+              qty: '1',
+              unit_cost: ((savedProd.cost_paise || 0) / 100).toFixed(2),
+              update_product_cost: true
+            });
+          }
+          openNewStockPurchaseModal(poDraft);
         });
-      }
-      $('btn-po-add-row').addEventListener('click', function () {
-        var idx = tbody.querySelectorAll('tr').length % products.length;
-        addPoRow(idx, null);
+      });
+      $('btn-po-add-row').addEventListener('click', addFromSearch);
+      $('po-find').addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        addFromSearch();
+      });
+      // Picking from the suggestion list fills the whole label at once; go straight to its quantity.
+      $('po-find').addEventListener('input', function (e) {
+        if (e.inputType && e.inputType !== 'insertReplacementText') return;
+        var text = $('po-find').value.trim().toLowerCase();
+        var hit = products.filter(function (p) { return productLabel(p).toLowerCase() === text; })[0];
+        if (hit) addProduct(hit).querySelector('.po-row-qty').focus();
       });
 
       $('po-sup-pick').addEventListener('change', function () {
         var sid = Number($('po-sup-pick').value || 0);
-        if (!sid) {
-          return;
-        }
         var sup = suppliers.filter(function (s) { return s.id === sid; })[0];
-        if (sup) {
-          $('po-sup-name').value = sup.name || '';
-          $('po-sup-phone').value = sup.phone || '';
-          $('po-sup-gstin').value = sup.gstin || '';
-          $('po-sup-addr').value = sup.address || '';
-        }
+        if (!sup) return;
+        $('po-sup-name').value = sup.name || '';
+        $('po-sup-phone').value = sup.phone || '';
+        $('po-sup-gstin').value = sup.gstin || '';
+        $('po-sup-addr').value = sup.address || '';
+        showSupplierBrief();
       });
 
       $('po-sup-name').addEventListener('input', function () {
@@ -3653,46 +3745,54 @@
         }
       });
 
+      function reject(el, message) {
+        el.focus();
+        toast(message, 'warn');
+      }
+
       $('btn-po-save').addEventListener('click', function () {
         var supName = ($('po-sup-name').value || '').trim();
-        if (!supName) {
-          $('po-sup-name').focus();
-          return toast('Enter supplier / receiver name', 'warn');
-        }
+        if (!supName) return reject($('po-sup-name'), 'Enter the supplier name');
+        var trs = rowsOf();
+        if (!trs.length) return reject($('po-find'), 'Add at least one product');
         var items = [];
-        var bad = false;
-        tbody.querySelectorAll('tr').forEach(function (tr) {
-          var pid = Number(tr.querySelector('.po-row-prod').value || 0);
-          var q = Number(tr.querySelector('.po-row-qty').value || 0);
-          var c = parsePaiseExact(tr.querySelector('.po-row-cost').value || '0');
-          if (!pid || !isFinite(q) || q <= 0 || !isFinite(c) || c < 0) bad = true;
+        for (var i = 0; i < trs.length; i += 1) {
+          var r = readRow(trs[i]);
+          var pname = (productById(r.product_id) || {}).name || 'this product';
+          if (!r.goodQty) return reject(trs[i].querySelector('.po-row-qty'), 'Enter a quantity for ' + pname);
+          if (!r.goodCost) return reject(trs[i].querySelector('.po-row-cost'), 'Check the unit cost of ' + pname);
+          if (!r.goodDisc) return reject(trs[i].querySelector('.po-row-disc'), 'The discount on ' + pname + ' cannot be more than ' + money(r.gross));
           items.push({
-            product_id: pid,
-            qty: q,
-            unit_cost_paise: c,
-            update_product_cost: tr.querySelector('.po-row-updcost').checked
+            product_id: r.product_id,
+            qty: r.qty,
+            unit_cost_paise: r.cost,
+            discount_paise: r.disc,
+            update_product_cost: trs[i].querySelector('.po-row-updcost').checked
           });
-        });
-        if (bad || !items.length) return toast('Check product quantities and unit costs', 'warn');
+        }
+        var extra = parsePaiseExact($('po-extra-amt').value || '0');
+        if (!isFinite(extra) || extra < 0) return reject($('po-extra-amt'), 'Check the extra expense amount');
+        if (!extra && $('po-extra-note').value.trim()) return reject($('po-extra-amt'), 'Enter the extra expense amount, or clear what it is for');
         var rawInit = String($('po-init-paid').value || '').trim();
         var initPaid = rawInit === '' ? null : parsePaiseExact(rawInit);
         if (initPaid !== null && (!isFinite(initPaid) || initPaid < 0)) {
-          return toast('Invalid Paid Now amount', 'warn');
+          return reject($('po-init-paid'), 'Invalid Paid Now amount');
         }
-        var sid = Number($('po-sup-pick').value || 0);
         var btn = $('btn-po-save');
         btn.disabled = true;
         api.createStockPurchase({
           bill_no: $('po-bill-no').value || '',
           purchase_date: $('po-date').value || todayIso(),
-          due_date: $('po-due').value || '',
-          supplier_id: sid || null,
+          due_date: $('po-due-wrap').classList.contains('hidden') ? '' : ($('po-due').value || ''),
+          supplier_id: Number($('po-sup-pick').value || 0) || null,
           supplier_name: supName,
           supplier_phone: $('po-sup-phone').value || '',
           supplier_gstin: $('po-sup-gstin').value || '',
           supplier_address: $('po-sup-addr').value || '',
           save_supplier: true,
           items: items,
+          extra_expense_paise: extra,
+          extra_expense_note: $('po-extra-note').value || '',
           initial_paid_paise: initPaid,
           payment_method: $('po-method').value,
           notes: $('po-notes').value || ''
@@ -3745,8 +3845,11 @@
         return '<tr><td><strong>' + esc(it.name) + '</strong><div class="small muted mono">' + esc(it.sku) + '</div></td>' +
           '<td class="text-right tabular">' + printer.fmtQty(it.qty) + ' ' + esc(it.unit) + '</td>' +
           '<td class="text-right tabular">' + money(it.unit_cost_paise) + (it.updated_cost ? ' <span class="badge badge-blue">updated</span>' : '') + '</td>' +
+          '<td class="text-right tabular">' + (it.discount_paise ? '- ' + money(it.discount_paise) : '-') + '</td>' +
           '<td class="text-right tabular"><strong>' + money(it.line_total_paise) + '</strong></td></tr>';
-      }).join('');
+      }).join('') + (p.extra_expense_paise
+        ? '<tr><td colspan="4">' + esc(p.extra_expense_note || 'Extra expense') + ' <span class="small muted">(extra expense)</span></td><td class="text-right tabular"><strong>' + money(p.extra_expense_paise) + '</strong></td></tr>'
+        : '');
       var payRows = (p.payments || []).length
         ? p.payments.map(function (pay) {
             var pv = Boolean(pay.voided_at);
@@ -3771,7 +3874,7 @@
             '<div class="small" style="margin-top:4px;">Date: ' + esc(p.purchase_date) + (p.due_date ? ' | Due: ' + esc(p.due_date) : '') + ' | Total: <strong>' + money(p.total_paise) + '</strong> | Paid: <strong>' + money(p.paid_amount_paise) + '</strong> | Balance Due: <strong>' + money(p.balance_due_paise) + '</strong></div>' +
           '</div>' +
           '<div class="small" style="font-weight:600;margin-bottom:4px;">Items Stocked In</div>' +
-          '<div class="table-wrap" style="margin-bottom:12px;"><table class="data-table"><thead><tr><th>Product</th><th class="text-right">Qty</th><th class="text-right">Unit Cost</th><th class="text-right">Line Total</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>' +
+          '<div class="table-wrap" style="margin-bottom:12px;"><table class="data-table"><thead><tr><th>Product</th><th class="text-right">Qty</th><th class="text-right">Unit Cost</th><th class="text-right">Discount</th><th class="text-right">Line Total</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>' +
           '<div class="small" style="font-weight:600;margin-bottom:4px;">Payment History</div>' +
           '<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Method</th><th class="text-right">Amount</th><th>Notes</th><th class="text-right">Action</th></tr></thead><tbody>' + payRows + '</tbody></table></div>' +
         '</div>' +

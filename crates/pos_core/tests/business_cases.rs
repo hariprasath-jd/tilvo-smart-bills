@@ -2355,8 +2355,11 @@ fn v5_suppliers_and_bulk_stock_in_purchase_bills() {
                     product_id: p1.id,
                     qty: 5.0,
                     unit_cost_paise: 8000,
+                    discount_paise: 0,
                     update_product_cost: true,
                 }],
+                extra_expense_paise: 0,
+                extra_expense_note: String::new(),
                 initial_paid_paise: None,
                 payment_method: "cash".into(),
                 notes: String::new(),
@@ -2383,15 +2386,19 @@ fn v5_suppliers_and_bulk_stock_in_purchase_bills() {
                         product_id: p1.id,
                         qty: 10.0,
                         unit_cost_paise: 8000, // Rs 800
+                        discount_paise: 0,
                         update_product_cost: true,
                     },
                     StockPurchaseItemInput {
                         product_id: p2.id,
                         qty: 4.0,
                         unit_cost_paise: 15000, // Rs 600
+                        discount_paise: 0,
                         update_product_cost: false,
                     },
                 ],
+                extra_expense_paise: 0,
+                extra_expense_note: String::new(),
                 initial_paid_paise: Some(50000), // Rs 500
                 payment_method: "bank".into(),
                 notes: "Bulk restock".into(),
@@ -2529,8 +2536,11 @@ fn v6_many_to_many_supplier_products_and_detail() {
                     product_id: p1.id,
                     qty: 5.0,
                     unit_cost_paise: 4800,
+                    discount_paise: 0,
                     update_product_cost: false,
                 }],
+                extra_expense_paise: 0,
+                extra_expense_note: String::new(),
                 initial_paid_paise: Some(10000),
                 payment_method: "cash".into(),
                 notes: "Auto-linked supplier test".into(),
@@ -2674,8 +2684,11 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                     product_id: prod.id,
                     qty: 2.0,
                     unit_cost_paise: 1000,
+                    discount_paise: 0,
                     update_product_cost: false,
                 }],
+                extra_expense_paise: 0,
+                extra_expense_note: String::new(),
                 initial_paid_paise: None,
                 payment_method: "cash".into(),
                 notes: String::new(),
@@ -2699,8 +2712,11 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                     product_id: prod.id,
                     qty: 2.0,
                     unit_cost_paise: 1000,
+                    discount_paise: 0,
                     update_product_cost: false,
                 }],
+                extra_expense_paise: 0,
+                extra_expense_note: String::new(),
                 initial_paid_paise: None,
                 payment_method: "cash".into(),
                 notes: String::new(),
@@ -2725,8 +2741,11 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                     product_id: prod.id,
                     qty: 10.0,
                     unit_cost_paise: 1000,
+                    discount_paise: 0,
                     update_product_cost: false,
                 }],
+                extra_expense_paise: 0,
+                extra_expense_note: String::new(),
                 initial_paid_paise: Some(4000),
                 payment_method: "cash".into(),
                 notes: String::new(),
@@ -2751,8 +2770,11 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                     product_id: prod.id,
                     qty: 1.0,
                     unit_cost_paise: 1000,
+                    discount_paise: 0,
                     update_product_cost: false,
                 }],
+                extra_expense_paise: 0,
+                extra_expense_note: String::new(),
                 initial_paid_paise: None,
                 payment_method: "cash".into(),
                 notes: String::new(),
@@ -3101,8 +3123,11 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
                     product_id: prod.id,
                     qty: 1.0,
                     unit_cost_paise: 1000,
+                    discount_paise: 0,
                     update_product_cost: false,
                 }],
+                extra_expense_paise: 0,
+                extra_expense_note: String::new(),
                 initial_paid_paise: Some(1000),
                 payment_method: "cash".into(),
                 notes: String::new(),
@@ -3135,8 +3160,11 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
                 product_id: prod.id,
                 qty: 2.0,
                 unit_cost_paise: 1000,
+                discount_paise: 0,
                 update_product_cost: false,
             }],
+            extra_expense_paise: 0,
+            extra_expense_note: String::new(),
             initial_paid_paise: None,
             payment_method: "cash".into(),
             notes: String::new(),
@@ -3372,3 +3400,60 @@ fn test_main_bill_no_gst_mode() {
 }
 
 
+
+#[test]
+fn stock_in_item_discount_and_extra_expense() {
+    use pos_core::{CreateStockPurchaseRequest, RecordStockPurchasePaymentRequest, VoidStockPurchaseRequest};
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let t = svc.login("admin", "admin123").unwrap().token;
+    let ps = svc.list_products(&t, None, None, false, false).unwrap();
+    let bill = |no: &str, items: serde_json::Value, extra: i64, paid: Option<i64>| -> CreateStockPurchaseRequest {
+        serde_json::from_value(serde_json::json!({
+            "bill_no": no, "supplier_name": "Importer", "items": items,
+            "extra_expense_paise": extra, "extra_expense_note": " Customs duty ", "initial_paid_paise": paid
+        }))
+        .unwrap()
+    };
+    // 10 x 100.00 - 50.00 = 950.00; 3 x 33.33 - 0.99 = 99.00; + 120.50 customs = 1169.50
+    let items = serde_json::json!([
+        {"product_id": ps[0].id, "qty": 10.0, "unit_cost_paise": 10000, "discount_paise": 5000, "update_product_cost": true},
+        {"product_id": ps[1].id, "qty": 3.0, "unit_cost_paise": 3333, "discount_paise": 99, "update_product_cost": false}
+    ]);
+    let rec = svc.create_stock_purchase(&t, bill("IMP-1", items, 12050, Some(100000))).unwrap();
+    assert_eq!((rec.total_paise, rec.balance_due_paise), (116950, 16950));
+    assert_eq!((rec.extra_expense_paise, rec.extra_expense_note.as_str()), (12050, "Customs duty"));
+    assert_eq!((rec.items[0].discount_paise, rec.items[0].line_total_paise), (5000, 95000));
+    assert_eq!((rec.items[1].discount_paise, rec.items[1].line_total_paise), (99, 9900));
+
+    let after = svc.list_products(&t, None, None, false, false).unwrap();
+    let find = |id: i64| after.iter().find(|p| p.id == id).unwrap();
+    assert_eq!(find(ps[0].id).cost_paise, 9500, "cost price follows the discounted price");
+    assert_eq!(find(ps[1].id).cost_paise, ps[1].cost_paise, "unticked rows keep their cost");
+    assert_eq!(find(ps[0].id).stock_qty, ps[0].stock_qty + 10.0);
+
+    let listed = svc.list_stock_purchases(&t, None, None, None, 50).unwrap();
+    assert_eq!((listed[0].total_paise, listed[0].extra_expense_paise), (116950, 12050));
+    let sup = svc.get_supplier_detail(&t, rec.supplier_id.unwrap()).unwrap();
+    assert_eq!(sup.purchases[0].extra_expense_paise, 12050);
+
+    // The balance includes the extra expense and can be paid off in full.
+    let paid = svc
+        .record_stock_purchase_payment(&t, RecordStockPurchasePaymentRequest {
+            purchase_id: rec.id, amount_paise: 16950, payment_method: "upi".into(), paid_at: String::new(), notes: String::new(),
+        })
+        .unwrap();
+    assert_eq!(paid.status, "paid");
+    svc.void_stock_purchase(&t, VoidStockPurchaseRequest { purchase_id: rec.id, reason: "test".into() }).unwrap();
+
+    let line = |disc: i64| serde_json::json!([{"product_id": ps[0].id, "qty": 1.0, "unit_cost_paise": 1000, "discount_paise": disc}]);
+    assert!(svc.create_stock_purchase(&t, bill("B", line(1001), 0, None)).is_err(), "discount above the line");
+    assert!(svc.create_stock_purchase(&t, bill("C", line(-1), 0, None)).is_err());
+    assert!(svc.create_stock_purchase(&t, bill("D", line(0), -1, None)).is_err());
+    assert!(svc.create_stock_purchase(&t, bill("E", line(1000), 0, None)).is_err(), "bill of zero");
+    let free = svc.create_stock_purchase(&t, bill("F", line(1000), 500, None)).unwrap();
+    assert_eq!((free.total_paise, free.status.as_str()), (500, "paid"));
+    // Requests from before these fields existed still work.
+    let old = serde_json::from_value(serde_json::json!({"supplier_name": "Old", "items": [{"product_id": ps[0].id, "qty": 1.5, "unit_cost_paise": 1000}]})).unwrap();
+    let old = svc.create_stock_purchase(&t, old).unwrap();
+    assert_eq!((old.total_paise, old.extra_expense_paise, old.extra_expense_note.as_str()), (1500, 0, ""));
+}
