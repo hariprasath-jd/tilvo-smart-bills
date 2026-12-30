@@ -56,3 +56,16 @@ test('Pay button stays reachable at minimum window size with largest text', asyn
   await page.click('.nav-btn[data-view=pos]');
   await expect(page.locator('#btn-cart-pay')).toBeInViewport({ ratio: 1 });
 });
+
+test('Clear empties the bill only after confirming', async ({ page, login }) => {
+  await login();
+  await page.click(firstProduct);
+  await page.click('#btn-cart-clear');
+  await expect(page.locator('#tcf-cancel')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#tilvo-confirm-overlay')).toHaveCount(0);
+  await expect(page.locator('#cart-items')).toContainText('460.00');
+  await page.click('#btn-cart-clear');
+  await page.click('#tcf-ok');
+  await expect(page.locator('#cart-items .cart-empty')).toBeVisible();
+});

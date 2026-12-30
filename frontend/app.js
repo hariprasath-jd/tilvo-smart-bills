@@ -341,7 +341,9 @@
     ov.addEventListener('click', function (e) {
       if (e.target === ov) close();
     });
-    setTimeout(function () { if ($('tcf-ok')) $('tcf-ok').focus(); }, 20);
+    // focusCancel: for actions a barcode scanner's trailing Enter must not confirm.
+    var focusId = opts.focusCancel ? 'tcf-cancel' : 'tcf-ok';
+    setTimeout(function () { if ($(focusId)) $(focusId).focus(); }, 20);
   }
 
   var ICONS = {
@@ -6215,8 +6217,20 @@
     });
 
     $('btn-cart-clear').addEventListener('click', function () {
-      if (state.editingSaleId && !confirmDiscardEditIfNeeded()) return;
-      clearCart(false);
+      if (!state.cart.length && !state.editingSaleId) {
+        clearCart(false);
+        return;
+      }
+      confirmDialog(
+        state.editingSaleId
+          ? 'Discard unsaved edits to invoice ' + state.editingInvoiceNo + '?'
+          : 'Remove all ' + state.cart.length + ' item(s) from this bill?',
+        function () {
+          clearCart(false);
+          $('pos-search').focus();
+        },
+        { title: 'Clear Bill', okLabel: 'Clear Bill', focusCancel: true }
+      );
     });
     $('btn-cart-hold').addEventListener('click', openHoldModal);
     $('btn-cart-add-cust').addEventListener('click', function () {

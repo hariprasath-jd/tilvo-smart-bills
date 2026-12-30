@@ -39,7 +39,6 @@ test('unknown barcode tells the cashier', async ({ page, login }) => {
 });
 
 test('Clear asks before emptying the bill', async ({ page, login }) => {
-  test.fail();
   await login();
   await page.click(firstProduct);
   await page.click('#btn-cart-clear');
