@@ -11,6 +11,7 @@
   var SIDEBAR_KEY = 'tilvosmartbills_sidebar_collapsed';
   var UPDATE_DIALOG_KEY = 'tilvosmartbills_update_dialog_boot';
   var APP_SIZE_KEY = 'tilvosmartbills_app_size';
+  var CART_DRAFT_KEY = 'tilvosmartbills_cart_draft';
 
   var state = {
     user: null,
@@ -46,6 +47,7 @@
     editingSplitAmounts: null,
     editingOriginalQtyByProduct: {},
     lastQuote: null,
+    cartDraftReady: false,
     invoiceDate: null,
     selectedCustomerId: null,
     cdTab: 'purchases',
@@ -303,6 +305,7 @@
 
   function confirmDialog(message, onOk, opts) {
     opts = opts || {};
+    var returnFocus = document.activeElement;
     var prev = $('tilvo-confirm-overlay');
     if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
     var ov = document.createElement('div');
@@ -321,9 +324,12 @@
         '</div>' +
       '</div>';
     document.body.appendChild(ov);
+    syncInert();
     function close() {
       document.removeEventListener('keydown', onKey, true);
       if (ov.parentNode) ov.parentNode.removeChild(ov);
+      syncInert();
+      restoreFocus(returnFocus);
     }
     function onKey(e) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
@@ -338,7 +344,9 @@
     ov.addEventListener('click', function (e) {
       if (e.target === ov) close();
     });
-    setTimeout(function () { if ($('tcf-ok')) $('tcf-ok').focus(); }, 20);
+    // focusCancel: for actions a barcode scanner's trailing Enter must not confirm.
+    var focusId = opts.focusCancel ? 'tcf-cancel' : 'tcf-ok';
+    setTimeout(function () { if ($(focusId)) $(focusId).focus(); }, 20);
   }
 
   var ICONS = {
@@ -348,17 +356,60 @@
     trash: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="2.5 4.5 13.5 4.5"/><path d="M5.5 4.5V3a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5"/><path d="M4 4.5l.8 9a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.8-9"/></svg>'
   };
 
+  function isModalOpen() {
+    return !$('modal-root').classList.contains('hidden');
+  }
+
+  // Small windows that sit on top of any dialog.
+  function isOverlayOpen() {
+    return Boolean($('tilvo-confirm-overlay') || $('error-report-overlay'));
+  }
+
+  // Only the topmost dialog may take clicks, keys or focus.
+  function syncInert() {
+    var confirmOpen = isOverlayOpen();
+    var blocked = confirmOpen || isModalOpen();
+    $('app-shell').inert = blocked;
+    $('login-screen').inert = blocked;
+    $('modal-root').inert = confirmOpen;
+  }
+
+  // Put focus back after a dialog closes. On Billing, fall back to the search box
+  // rather than a product card, where a stray Enter would add another unit.
+  function restoreFocus(el) {
+    var root = $('modal-root');
+    if (isModalOpen()) {
+      if (!el || !root.contains(el)) el = root.querySelector('.modal');
+    } else if (state.activeView === 'pos' && (!el || !el.offsetParent || $('pos-product-grid').contains(el))) {
+      el = $('pos-search');
+    }
+    if (el && el.offsetParent) el.focus();
+  }
+
+  var modalReturnFocus = null;
+  var modalDirty = false; // the open dialog has unsaved input
+
   function openModal(html, size) {
     var root = $('modal-root');
+    if (!isModalOpen()) modalReturnFocus = document.activeElement;
+    modalDirty = false;
     var cls = size === 'xl' ? ' modal-xl' : (size ? ' modal-lg' : '');
-    root.innerHTML = '<div class="modal' + cls + '">' + html + '</div>';
+    root.innerHTML = '<div class="modal' + cls + '" tabindex="-1">' + html + '</div>';
     root.classList.remove('hidden');
+    syncInert();
+    // Focus the dialog itself, not a button, so a scanner's Enter does nothing.
+    root.firstElementChild.focus();
   }
 
   function closeModal() {
     var root = $('modal-root');
+    var wasOpen = isModalOpen();
+    modalDirty = false;
     root.classList.add('hidden');
     root.innerHTML = '';
+    syncInert();
+    if (wasOpen) restoreFocus(modalReturnFocus);
+    modalReturnFocus = null;
   }
 
   function downloadCsv(filename, csvText) {
@@ -391,6 +442,10 @@
 
   function storageSet(k, v) {
     try { localStorage.setItem(k, v); } catch (_) {}
+  }
+
+  function storageRemove(k) {
+    try { localStorage.removeItem(k); } catch (_) {}
   }
 
   function applyAppMeta(meta) {
@@ -755,6 +810,7 @@
   function enterApp(user, settings, dbPath, demoMode, meta) {
     var resumeBill = state.expiredUserId === user.id && state.cart.length > 0;
     state.user = user;
+    state.cartDraftReady = false;
     state.settings = settings;
     state.dbPath = (user && user.role === 'superadmin' && dbPath) ? dbPath : '';
     state.taxInclusive = resumeBill ? state.expiredTaxInclusive : Boolean(settings.tax_inclusive);
@@ -860,6 +916,7 @@
       renderProductGrid();
       renderCustomerDropdown();
       renderCartTabs();
+      restoreCartDraft();
     }).catch(function (err) {
       showError(err, 'Failed to load store data');
     });
@@ -1054,6 +1111,18 @@
         '</button>'
       );
     }).join('');
+    markBilledProducts();
+  }
+
+  // Show on each product card how much of it is already in the bill.
+  function markBilledProducts() {
+    var qtyById = {};
+    state.cart.forEach(function (c) { qtyById[c.product.id] = c.qty; });
+    document.querySelectorAll('#pos-product-grid [data-add-id]').forEach(function (card) {
+      var qty = qtyById[card.getAttribute('data-add-id')];
+      card.classList.toggle('in-bill', Boolean(qty));
+      card.querySelector('.prod-top').setAttribute('data-qty', qty ? printer.fmtQty(qty) : '');
+    });
   }
 
   function renderCustomerDropdown() {
@@ -1149,6 +1218,90 @@
     renderCartTabs();
     renderCartItems();
     renderQuoteSummary(null);
+  }
+
+  // ---- Unfinished bill, kept per user in localStorage so a reload does not lose it ----
+
+  var CART_DRAFT_FIELDS = [
+    'cartCustomerId', 'supplyType', 'taxInclusive', 'noGst', 'discountType', 'discountValue',
+    'resumedHoldId', 'invoiceDate', 'editingSaleId', 'editingInvoiceNo', 'editingNotes',
+    'editingPaymentMethod', 'editingSplitAmounts', 'editingOriginalQtyByProduct'
+  ];
+
+  function cartDraftKey() {
+    return CART_DRAFT_KEY + '_' + String(state.user.username).toLowerCase();
+  }
+
+  // `submitting` marks a bill sent to the server but not yet answered. For a new bill it is the
+  // request id, so that saving it again after a restart returns the same invoice.
+  function saveCartDraft(submitting) {
+    if (!state.user || !state.cartDraftReady) return;
+    if (!state.cart.length) {
+      storageRemove(cartDraftKey());
+      return;
+    }
+    var draft = { submitting: state.unconfirmedCheckoutId || submitting || false };
+    CART_DRAFT_FIELDS.forEach(function (f) { draft[f] = state[f]; });
+    draft.items = state.cart.map(function (c) {
+      return {
+        product_id: c.product.id,
+        qty: c.qty,
+        line_discount_paise: c.line_discount_paise || 0,
+        price_paise: c.product.price_paise
+      };
+    });
+    storageSet(cartDraftKey(), JSON.stringify(draft));
+  }
+
+  function restoreCartDraft() {
+    if (!state.user || state.cartDraftReady) return;
+    state.cartDraftReady = true;
+    if (state.cart.length) return;
+    var draft = null;
+    try { draft = JSON.parse(storageGet(cartDraftKey())); } catch (_) {}
+    if (!draft || !Array.isArray(draft.items) || !draft.items.length) return;
+
+    var missingCount = 0;
+    var cart = draft.items.map(function (it) {
+      var prod = state.allProducts.filter(function (p) { return p.id === it.product_id; })[0];
+      if (!prod) {
+        missingCount += 1;
+        return null;
+      }
+      // An invoice being edited keeps its own prices; a new bill takes current ones.
+      if (draft.editingSaleId) prod = Object.assign({}, prod, { price_paise: it.price_paise });
+      return { product: prod, qty: it.qty, line_discount_paise: it.line_discount_paise || 0 };
+    }).filter(Boolean);
+    if (!cart.length) {
+      storageRemove(cartDraftKey());
+      return;
+    }
+
+    CART_DRAFT_FIELDS.forEach(function (f) {
+      if (draft[f] !== undefined) state[f] = draft[f];
+    });
+    state.cart = cart;
+    if (!state.customers.some(function (c) { return c.id === state.cartCustomerId; })) state.cartCustomerId = null;
+    if (!state.heldBills.some(function (h) { return h.id === state.resumedHoldId; })) state.resumedHoldId = null;
+    $('cart-customer').value = state.cartCustomerId ? String(state.cartCustomerId) : '';
+    $('cart-disc-type').value = state.discountType;
+    $('cart-disc-value').value = String(state.discountValue);
+    $('cart-disc-value').disabled = state.discountType === 'none';
+    updateToggleButtons();
+    renderCartTabs();
+    refreshCartQuote();
+    if (typeof draft.submitting === 'string') state.unconfirmedCheckoutId = draft.submitting;
+    if (draft.submitting) {
+      confirmDialog(
+        'The app closed while this bill was being saved, so it may already be saved. Check Invoices before billing it again.',
+        null,
+        { title: 'Check This Bill', okLabel: 'OK', danger: false }
+      );
+    } else if (missingCount > 0) {
+      toast(missingCount + ' unavailable/archived item(s) removed from the restored bill - please verify cart', 'warn');
+    } else {
+      toast('Restored your unfinished bill', 'ok');
+    }
   }
 
   function loadHeldIntoCart(held) {
@@ -1353,6 +1506,8 @@
   }
 
   function renderCartItems() {
+    saveCartDraft();
+    markBilledProducts();
     var box = $('cart-items');
     $('cart-item-count').textContent = String(state.cart.length);
     var payBtn = $('btn-cart-pay');
@@ -1614,6 +1769,19 @@
     var savedPartialAmt = '0';
     var savedPartialMethod = 'cash';
     var savedNotes = prefill.notes != null ? prefill.notes : (isEdit ? (state.editingNotes || '') : '');
+    // Bill exactly what was quoted, whatever happens to the cart while this is open.
+    var editingSaleId = state.editingSaleId;
+    var bill = {
+      items: cartToInputs(),
+      customer_id: state.cartCustomerId,
+      supply_type: state.supplyType,
+      discount_type: state.discountType,
+      discount_value: Number(state.discountValue || 0),
+      tax_inclusive: state.taxInclusive,
+      no_gst: Boolean(state.noGst)
+    };
+    var heldBillId = state.resumedHoldId;
+    var invoiceDate = state.invoiceDate || null;
     var clientRequestId = (!isEdit && state.unconfirmedCheckoutId) || 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
 
     // STEP 1: Printable Bill / Estimation Preview FIRST (before payment)
@@ -1711,7 +1879,7 @@
         '</div>' +
         '<div class="modal-body">' +
           '<div class="checkout-total-banner">' +
-            '<div><div class="small muted">Amount Payable (' + state.cart.length + ' items)</div><div class="small">' + (state.noGst ? 'No GST Bill' : ('GST: ' + money(quote.total_tax_paise))) + '</div></div>' +
+            '<div><div class="small muted">Amount Payable (' + bill.items.length + ' items)</div><div class="small">' + (bill.no_gst ? 'No GST Bill' : ('GST: ' + money(quote.total_tax_paise))) + '</div></div>' +
             '<div class="amt">' + money(total) + '</div>' +
           '</div>' +
           '<div class="pay-method-tabs" style="grid-template-columns:repeat(6,1fr);">' +
@@ -1765,7 +1933,7 @@
               ? '<span style="color:#92400e;"><strong>Customer required:</strong> Select or add a customer in the cart before creating an unpaid / Pay Later bill.</span>'
               : '<span style="color:#92400e;">Full amount <strong>' + money(total) + '</strong> will be recorded as <strong>Unpaid Balance</strong> under <strong>' + esc(customer.name) + '</strong>. Collect installments anytime from Customers.</span>') +
           '</div>' +
-          (state.invoiceDate && !isEdit ? '<div class="backdate-banner" style="margin-top:10px;margin-bottom:0;"><span><strong>Invoice Date:</strong> ' + esc(state.invoiceDate) + ' (Backdated)</span></div>' : '') +
+          (invoiceDate && !isEdit ? '<div class="backdate-banner" style="margin-top:10px;margin-bottom:0;"><span><strong>Invoice Date:</strong> ' + esc(invoiceDate) + ' (Backdated)</span></div>' : '') +
           '<div class="form-grid" style="margin-top:12px;">' +
             '<div class="field"><label for="chk-paper">Receipt Format</label>' +
               '<select id="chk-paper" class="select">' +
@@ -1902,7 +2070,7 @@
             return toast('Split payment amounts must equal ' + money(total), 'warn');
           }
         } else if (method === 'partial') {
-          if (!state.cartCustomerId) {
+          if (!bill.customer_id) {
             return toast('Please select or add a customer for partial payment bills', 'warn');
           }
           var ptAmt = parsePaiseStrict($('pt-paid').value || '0');
@@ -1915,44 +2083,38 @@
           else cPaise = ptAmt;
           tendPaise = ptAmt;
         } else if (method === 'credit') {
-          if (!state.cartCustomerId) {
+          if (!bill.customer_id) {
             return toast('Please select or add a customer for Pay Later / Unpaid bills', 'warn');
           }
           tendPaise = 0;
         }
-        var basePayload = {
-          items: cartToInputs(),
-          customer_id: state.cartCustomerId,
-          supply_type: state.supplyType,
-          discount_type: state.discountType,
-          discount_value: Number(state.discountValue || 0),
-          tax_inclusive: state.taxInclusive,
-          no_gst: Boolean(state.noGst),
+        var basePayload = Object.assign({}, bill, {
           payment_method: method,
           cash_paise: cPaise,
           upi_paise: uPaise,
           card_paise: kPaise,
           tendered_paise: tendPaise,
           notes: $('chk-notes').value || ''
-        };
+        });
         $('confirm-pay-btn').disabled = true;
+        saveCartDraft(isEdit ? true : clientRequestId);
         var reqPromise = isEdit
-          ? api.updateSale(Object.assign({ id: state.editingSaleId }, basePayload))
+          ? api.updateSale(Object.assign({ id: editingSaleId }, basePayload))
           : api.checkout(Object.assign({
-              held_bill_id: state.resumedHoldId,
-              invoice_date: state.invoiceDate || null,
+              held_bill_id: heldBillId,
+              invoice_date: invoiceDate,
               client_request_id: clientRequestId
             }, basePayload));
 
-        var expectedTotal = state.lastQuote ? state.lastQuote.grand_total_paise : null;
         reqPromise.then(function (sale) {
           // A retry returns the bill saved the first time. Keep a cart that was changed since then.
           var retried = !isEdit && Boolean(state.unconfirmedCheckoutId);
-          var changed = retried && expectedTotal !== null && sale.grand_total_paise !== expectedTotal;
+          var changed = retried && sale.grand_total_paise !== total;
           state.unconfirmedCheckoutId = null;
           if (!changed) clearCart(false);
           loadCoreData();
           if (changed) {
+            saveCartDraft();
             toast('Invoice ' + sale.invoice_no + ' was already saved for ' + money(sale.grand_total_paise) + ' before you changed this bill. Remove the items already billed.', 'warn', { label: 'OK', onClick: function () {} });
           } else if (retried && sale.payment_method !== method) {
             toast('Invoice ' + sale.invoice_no + ' was already saved as ' + sale.payment_method.toUpperCase(), 'warn');
@@ -1969,14 +2131,16 @@
           }
         }, function (err) {
           if ($('confirm-pay-btn')) $('confirm-pay-btn').disabled = false;
+          // No answer means it may have been saved. Reusing this id means trying again cannot bill twice.
+          var unanswered = Boolean(err && (err.network || (api.mode() === 'server' && !err.status)));
+          if (unanswered && !isEdit) state.unconfirmedCheckoutId = clientRequestId;
+          if (err && err.status >= 400 && err.status < 500) state.unconfirmedCheckoutId = null;
+          saveCartDraft(unanswered);
           if (err && err.network && !isEdit) {
-            // It may have been saved. Reusing this id means trying again cannot bill twice.
-            state.unconfirmedCheckoutId = clientRequestId;
             showConnectionProblem();
             toast('No reply from the billing server. Wait until it reconnects, then save again - this bill will not be charged twice.', 'err', { label: 'OK', onClick: function () {} });
             return;
           }
-          if (err && err.status >= 400 && err.status < 500) state.unconfirmedCheckoutId = null;
           showError(err);
         }).catch(showError);
       });
@@ -3521,6 +3685,7 @@
         'xl'
       );
 
+      modalDirty = Boolean(d.items); // back from New Product with work in progress
       var tbody = $('po-lines-tbody');
       function rowsOf() { return Array.prototype.slice.call(tbody.querySelectorAll('tr')); }
 
@@ -4444,6 +4609,7 @@
       if (val < minD) return toast('Backdated date cannot be older than 3 months (min: ' + minD + ')', 'warn');
       if (state.editingSaleId) clearCart(false);
       state.invoiceDate = val === maxD ? null : val;
+      saveCartDraft();
       closeModal();
       switchView('pos');
       toast(state.invoiceDate ? ('Backdated billing active for ' + state.invoiceDate) : 'Billing set to today', 'ok');
@@ -6068,10 +6234,14 @@
           '<button type="button" class="btn btn-primary" id="btn-ue-send">Send Issue Report</button>' +
         '</div>' +
       '</div>';
+    var returnFocus = document.activeElement;
     document.body.appendChild(ov);
+    syncInert();
     function close() {
       document.removeEventListener('keydown', onKey, true);
       if (ov.parentNode) ov.parentNode.removeChild(ov);
+      syncInert();
+      restoreFocus(returnFocus);
     }
     function onKey(e) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); }
@@ -6309,11 +6479,25 @@
 
     // Modal backdrop close (blocked during active update install)
     $('modal-root').addEventListener('click', function (e) {
-      if (e.target === $('modal-root') || (e.target && e.target.closest && e.target.closest('[data-close-modal]'))) {
+      var onBackdrop = e.target === $('modal-root');
+      if (onBackdrop || (e.target && e.target.closest && e.target.closest('[data-close-modal]'))) {
         if (state.updateInstalling) return;
+        if (onBackdrop && modalDirty) {
+          toast('You have unsaved changes. Use Cancel or X to close.', 'warn');
+          return;
+        }
         closeModal();
       }
     });
+
+    // Track unsaved input. Capture phase, so a button that opens another dialog resets it after this.
+    function markModalDirty() { modalDirty = true; }
+    $('modal-root').addEventListener('input', markModalDirty, true);
+    $('modal-root').addEventListener('change', markModalDirty, true);
+    $('modal-root').addEventListener('click', function (e) {
+      // Buttons can edit a form too (presets, added rows), but not in a view-only dialog.
+      if (e.target.closest('button') && $('modal-root').querySelector('input, select, textarea')) markModalDirty();
+    }, true);
 
     // POS search & barcode scanner Enter key
     $('pos-search').addEventListener('input', renderProductGrid);
@@ -6327,6 +6511,15 @@
         if (!exact) {
           var list = filteredPosProducts();
           if (list.length === 1) exact = list[0];
+          if (!list.length) {
+            e.preventDefault();
+            toast(
+              'No product for this code: ' + $('pos-search').value.trim() +
+                (state.selectedCategory !== 'All' ? ' (searched in ' + state.selectedCategory + ')' : ''),
+              'warn'
+            );
+            $('pos-search').select();
+          }
         }
         if (exact) {
           e.preventDefault();
@@ -6473,8 +6666,20 @@
     });
 
     $('btn-cart-clear').addEventListener('click', function () {
-      if (state.editingSaleId && !confirmDiscardEditIfNeeded()) return;
-      clearCart(false);
+      if (!state.cart.length && !state.editingSaleId) {
+        clearCart(false);
+        return;
+      }
+      confirmDialog(
+        state.editingSaleId
+          ? 'Discard unsaved edits to invoice ' + state.editingInvoiceNo + '?'
+          : 'Remove all ' + state.cart.length + ' item(s) from this bill?',
+        function () {
+          clearCart(false);
+          $('pos-search').focus();
+        },
+        { title: 'Clear Bill', okLabel: 'Clear Bill', focusCancel: true }
+      );
     });
     $('btn-cart-hold').addEventListener('click', openHoldModal);
     $('btn-cart-add-cust').addEventListener('click', function () {
@@ -6678,6 +6883,7 @@
     if ($('btn-pos-backdate-cancel')) {
       $('btn-pos-backdate-cancel').addEventListener('click', function () {
         state.invoiceDate = null;
+        saveCartDraft();
         updateBackdateBanner();
         toast('Switched back to today\'s date');
       });
@@ -7075,6 +7281,11 @@
       });
     }
 
+    // Keep focus inside an open dialog on engines without `inert` (before Chrome 102).
+    document.addEventListener('focusin', function (e) {
+      if (isModalOpen() && $('app-shell').contains(e.target)) restoreFocus(null);
+    });
+
     // Auto-select value on focus for numeric/amount inputs so typing replaces immediately
     document.addEventListener('focusin', function (e) {
       var el = e.target;
@@ -7132,17 +7343,16 @@
       var mod = e.ctrlKey || e.metaKey;
 
       // These sit on top of any open window and handle Escape themselves.
-      var overlayOpen = Boolean($('error-report-overlay') || $('tilvo-confirm-overlay'));
-      var modalOpen = !$('modal-root').classList.contains('hidden') || overlayOpen;
-      if (e.key === 'Escape' && overlayOpen) return;
-      if (e.key === 'Escape' && modalOpen) {
+      var confirmOpen = isOverlayOpen();
+      var modalOpen = isModalOpen();
+      if (e.key === 'Escape' && modalOpen && !confirmOpen) {
         e.preventDefault();
         if (!state.updateInstalling) closeModal();
         return;
       }
 
       // POS shortcuts (without Ctrl/Meta/Alt; ignore while a modal is open)
-      if (!mod && !e.altKey && !modalOpen) {
+      if (!mod && !e.altKey && !modalOpen && !confirmOpen) {
         if (k === 'f2') {
           e.preventDefault();
           if (state.user) {
