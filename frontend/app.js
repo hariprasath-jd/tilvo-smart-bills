@@ -12,6 +12,7 @@
   var SIDEBAR_KEY = 'tilvosmartbills_sidebar_collapsed';
   var UPDATE_DIALOG_KEY = 'tilvosmartbills_update_dialog_boot';
   var APP_SIZE_KEY = 'tilvosmartbills_app_size';
+  var CART_DRAFT_KEY = 'tilvosmartbills_cart_draft';
 
   var state = {
     user: null,
@@ -47,6 +48,7 @@
     editingSplitAmounts: null,
     editingOriginalQtyByProduct: {},
     lastQuote: null,
+    cartDraftReady: false,
     invoiceDate: null,
     selectedCustomerId: null,
     cdTab: 'purchases',
@@ -432,6 +434,10 @@
 
   function storageSet(k, v) {
     try { localStorage.setItem(k, v); } catch (_) {}
+  }
+
+  function storageRemove(k) {
+    try { localStorage.removeItem(k); } catch (_) {}
   }
 
   function applyAppMeta(meta) {
@@ -823,6 +829,7 @@
 
   function enterApp(user, settings, dbPath, demoMode, meta) {
     state.user = user;
+    state.cartDraftReady = false;
     state.settings = settings;
     state.dbPath = (user && user.role === 'superadmin' && dbPath) ? dbPath : '';
     state.taxInclusive = Boolean(settings.tax_inclusive);
@@ -926,6 +933,7 @@
       renderProductGrid();
       renderCustomerDropdown();
       renderCartTabs();
+      restoreCartDraft();
     }).catch(function (err) {
       toast(err.message || 'Failed to load store data', 'err');
     });
@@ -1216,6 +1224,88 @@
     renderQuoteSummary(null);
   }
 
+  // ---- Unfinished bill, kept per user in localStorage so a reload does not lose it ----
+
+  var CART_DRAFT_FIELDS = [
+    'cartCustomerId', 'supplyType', 'taxInclusive', 'noGst', 'discountType', 'discountValue',
+    'resumedHoldId', 'invoiceDate', 'editingSaleId', 'editingInvoiceNo', 'editingNotes',
+    'editingPaymentMethod', 'editingSplitAmounts', 'editingOriginalQtyByProduct'
+  ];
+
+  function cartDraftKey() {
+    return CART_DRAFT_KEY + '_' + String(state.user.username).toLowerCase();
+  }
+
+  // `submitting` marks a bill already sent to the server but not yet answered.
+  function saveCartDraft(submitting) {
+    if (!state.user || !state.cartDraftReady) return;
+    if (!state.cart.length) {
+      storageRemove(cartDraftKey());
+      return;
+    }
+    var draft = { submitting: Boolean(submitting) };
+    CART_DRAFT_FIELDS.forEach(function (f) { draft[f] = state[f]; });
+    draft.items = state.cart.map(function (c) {
+      return {
+        product_id: c.product.id,
+        qty: c.qty,
+        line_discount_paise: c.line_discount_paise || 0,
+        price_paise: c.product.price_paise
+      };
+    });
+    storageSet(cartDraftKey(), JSON.stringify(draft));
+  }
+
+  function restoreCartDraft() {
+    if (!state.user || state.cartDraftReady) return;
+    state.cartDraftReady = true;
+    if (state.cart.length) return;
+    var draft = null;
+    try { draft = JSON.parse(storageGet(cartDraftKey())); } catch (_) {}
+    if (!draft || !Array.isArray(draft.items) || !draft.items.length) return;
+
+    var missingCount = 0;
+    var cart = draft.items.map(function (it) {
+      var prod = state.allProducts.filter(function (p) { return p.id === it.product_id; })[0];
+      if (!prod) {
+        missingCount += 1;
+        return null;
+      }
+      // An invoice being edited keeps its own prices; a new bill takes current ones.
+      if (draft.editingSaleId) prod = Object.assign({}, prod, { price_paise: it.price_paise });
+      return { product: prod, qty: it.qty, line_discount_paise: it.line_discount_paise || 0 };
+    }).filter(Boolean);
+    if (!cart.length) {
+      storageRemove(cartDraftKey());
+      return;
+    }
+
+    CART_DRAFT_FIELDS.forEach(function (f) {
+      if (draft[f] !== undefined) state[f] = draft[f];
+    });
+    state.cart = cart;
+    if (!state.customers.some(function (c) { return c.id === state.cartCustomerId; })) state.cartCustomerId = null;
+    if (!state.heldBills.some(function (h) { return h.id === state.resumedHoldId; })) state.resumedHoldId = null;
+    $('cart-customer').value = state.cartCustomerId ? String(state.cartCustomerId) : '';
+    $('cart-disc-type').value = state.discountType;
+    $('cart-disc-value').value = String(state.discountValue);
+    $('cart-disc-value').disabled = state.discountType === 'none';
+    updateToggleButtons();
+    renderCartTabs();
+    refreshCartQuote();
+    if (draft.submitting) {
+      confirmDialog(
+        'The app closed while this bill was being saved, so it may already be saved. Check Invoices before billing it again.',
+        null,
+        { title: 'Check This Bill', okLabel: 'OK', danger: false }
+      );
+    } else if (missingCount > 0) {
+      toast(missingCount + ' unavailable/archived item(s) removed from the restored bill - please verify cart', 'warn');
+    } else {
+      toast('Restored your unfinished bill', 'ok');
+    }
+  }
+
   function loadHeldIntoCart(held) {
     state.editingSaleId = null;
     state.editingInvoiceNo = '';
@@ -1417,6 +1507,7 @@
   }
 
   function renderCartItems() {
+    saveCartDraft();
     var box = $('cart-items');
     $('cart-item-count').textContent = String(state.cart.length);
     var payBtn = $('btn-cart-pay');
@@ -1991,6 +2082,7 @@
           notes: $('chk-notes').value || ''
         });
         $('confirm-pay-btn').disabled = true;
+        saveCartDraft(true);
         var reqPromise = isEdit
           ? api.updateSale(Object.assign({ id: editingSaleId }, basePayload))
           : api.checkout(Object.assign({
@@ -2005,7 +2097,9 @@
           openReceiptModal(sale, selectedPaper);
           toast((isEdit ? 'Updated invoice ' : 'Saved invoice ') + sale.invoice_no, 'ok');
         }).catch(function (err) {
-          $('confirm-pay-btn').disabled = false;
+          // In browser mode an error without a status means no answer: it may have been saved.
+          saveCartDraft(api.mode() === 'server' && !err.status);
+          if ($('confirm-pay-btn')) $('confirm-pay-btn').disabled = false;
           toast(err.message, 'err');
         });
       });
@@ -4261,6 +4355,7 @@
       if (val < minD) return toast('Backdated date cannot be older than 3 months (min: ' + minD + ')', 'warn');
       if (state.editingSaleId) clearCart(false);
       state.invoiceDate = val === maxD ? null : val;
+      saveCartDraft();
       closeModal();
       switchView('pos');
       toast(state.invoiceDate ? ('Backdated billing active for ' + state.invoiceDate) : 'Billing set to today', 'ok');
@@ -6452,6 +6547,7 @@
     if ($('btn-pos-backdate-cancel')) {
       $('btn-pos-backdate-cancel').addEventListener('click', function () {
         state.invoiceDate = null;
+        saveCartDraft();
         updateBackdateBanner();
         toast('Switched back to today\'s date');
       });

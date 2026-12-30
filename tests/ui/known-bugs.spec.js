@@ -56,7 +56,6 @@ test('clicking outside keeps a half-filled form open', async ({ page, login }) =
 });
 
 test('unfinished bill survives a reload', async ({ page, login }) => {
-  test.fail();
   await login();
   await page.click(firstProduct);
   await expect(page.locator('#cart-items')).toContainText('460.00');

@@ -69,3 +69,59 @@ test('Clear empties the bill only after confirming', async ({ page, login }) => 
   await page.click('#tcf-ok');
   await expect(page.locator('#cart-items .cart-empty')).toBeVisible();
 });
+
+async function payCash(page) {
+  await page.click('#btn-cart-pay');
+  await page.click('#btn-proceed-pay');
+  await page.click('#confirm-pay-btn');
+}
+
+test('a restored bill keeps its discount and is gone once billed', async ({ page, login }) => {
+  await login();
+  await page.click(firstProduct);
+  await page.selectOption('#cart-disc-type', 'percent');
+  await page.fill('#cart-disc-value', '10');
+  await expect(page.locator('#sum-grand')).toContainText('414.00');
+  await page.reload();
+  await expect(page.locator('#sum-grand')).toContainText('414.00');
+  await payCash(page);
+  await expect(page.locator('.toast')).toContainText(['Saved invoice']);
+  await page.reload();
+  await expect(page.locator(firstProduct)).toBeVisible();
+  await expect(page.locator('#cart-items .cart-empty')).toBeVisible();
+});
+
+test('reloading while editing an invoice still updates that invoice', async ({ page, login }) => {
+  await login();
+  await page.click(firstProduct);
+  await payCash(page);
+  await expect(page.locator('.toast')).toContainText(['Saved invoice']);
+  await page.keyboard.press('Escape');
+  await page.click('.nav-btn[data-view=invoices]');
+  await page.locator('[data-edit-sale]').first().click();
+  await expect(page.locator('#cart-resumed-badge')).toContainText('Editing');
+  await page.reload();
+  await expect(page.locator('#cart-resumed-badge')).toContainText('Editing');
+  await payCash(page);
+  await expect(page.locator('.toast')).toContainText(['Updated invoice']);
+});
+
+test('a bill interrupted while saving comes back with a warning', async ({ page, login }) => {
+  await login();
+  await page.click(firstProduct);
+  await page.route('**/api/checkout', () => {}); // never answers
+  await payCash(page);
+  await expect(page.locator('#confirm-pay-btn')).toBeDisabled();
+  await page.reload();
+  await expect(page.locator('#tilvo-confirm-overlay')).toContainText('may already be saved');
+  await expect(page.locator('#cart-items')).toContainText('460.00');
+});
+
+test("one user's unfinished bill is not shown to another", async ({ page, login }) => {
+  await login('admin');
+  await page.click(firstProduct);
+  await expect(page.locator('#cart-items')).toContainText('460.00');
+  await page.evaluate(() => localStorage.removeItem('tilvosmartbills_session_token'));
+  await login('cashier');
+  await expect(page.locator('#cart-items .cart-empty')).toBeVisible();
+});
