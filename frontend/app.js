@@ -2958,6 +2958,93 @@
     }
   }
 
+  function openSupplierOpeningBalanceModal(s, onSaved) {
+    if (!s) return;
+    var curOb = s.opening_balance_paise || 0;
+    var curPaid = s.opening_paid_paise || 0;
+    var curDue = s.opening_due_paise || 0;
+    var defaultDate = s.opening_balance_date || todayStr();
+    var today = todayStr();
+    openModal(
+      '<div class="modal-head"><h3>Opening Balance &amp; Charges &mdash; ' + esc(s.name) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
+      '<div class="modal-body">' +
+        '<div style="background:var(--bg-muted,#f4f5f7);padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;">' +
+          'Current Opening Balance: <strong>' + money(curOb) + '</strong>' +
+          ' &nbsp;|&nbsp; Paid: <strong>' + money(curPaid) + '</strong>' +
+          ' &nbsp;|&nbsp; Net Due: <strong style="color:' + (curDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(curDue) + '</strong>' +
+        '</div>' +
+        '<div class="form-grid">' +
+          '<div class="field span-2">' +
+            '<label for="sob-mode">Action</label>' +
+            '<select id="sob-mode" class="input">' +
+              '<option value="add" selected>Add Charge / Increase Opening Balance (adds to current ' + esc(money(curOb)) + ')</option>' +
+              '<option value="set">Set Exact Opening Balance (replaces current amount)</option>' +
+            '</select>' +
+          '</div>' +
+          '<div class="field"><label for="sob-amt">Amount (Rs.) *</label><input id="sob-amt" class="input mono" type="number" min="0" step="0.01" placeholder="0.00" /></div>' +
+          '<div class="field"><label for="sob-date">As-of Date</label><input id="sob-date" class="input" type="date" value="' + esc(defaultDate) + '" max="' + esc(today) + '" /></div>' +
+          '<div class="field span-2"><label for="sob-note">Charge / Reason (optional)</label><input id="sob-note" class="input" placeholder="e.g. Old pending bill, freight charge, adjustment..." /></div>' +
+        '</div>' +
+        '<div id="sob-preview" class="small muted" style="margin-top:8px;">New Opening Balance: <strong>' + money(curOb) + '</strong></div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-primary" id="sob-save">Save Opening Balance</button>' +
+      '</div>'
+    );
+    function updatePreview() {
+      var mode = $('sob-mode').value;
+      var raw = ($('sob-amt').value || '').trim();
+      var num = raw === '' ? 0 : Number(raw);
+      if (isNaN(num) || num < 0) num = 0;
+      var paise = Math.round(num * 100);
+      var next = mode === 'add' ? (curOb + paise) : paise;
+      if ($('sob-preview')) {
+        $('sob-preview').innerHTML = 'New Opening Balance: <strong>' + money(next) + '</strong>' +
+          ' (Net Opening Due after paid ' + money(curPaid) + ': <strong>' + money(next - curPaid) + '</strong>)';
+      }
+    }
+    $('sob-mode').addEventListener('change', updatePreview);
+    $('sob-amt').addEventListener('input', updatePreview);
+    setTimeout(function () { if ($('sob-amt')) $('sob-amt').focus(); }, 40);
+    $('sob-save').addEventListener('click', function () {
+      var mode = $('sob-mode').value;
+      var raw = ($('sob-amt').value || '').trim();
+      if (raw === '') return toast('Enter an amount', 'warn');
+      var num = Number(raw);
+      if (isNaN(num) || num < 0 || (mode === 'add' && num === 0)) {
+        return toast(mode === 'add' ? 'Enter a charge amount greater than zero' : 'Amount must be 0 or greater', 'warn');
+      }
+      var paise = Math.round(num * 100);
+      var nextOb = mode === 'add' ? (curOb + paise) : paise;
+      var noteTxt = ($('sob-note').value || '').trim();
+      var nextNotes = s.notes || '';
+      if (noteTxt) {
+        var entry = '[' + today + ' ' + (mode === 'add' ? '+Rs.' + num.toFixed(2) : 'OB=Rs.' + num.toFixed(2)) + ': ' + noteTxt + ']';
+        nextNotes = nextNotes ? (nextNotes + ' ' + entry) : entry;
+      }
+      var btn = $('sob-save');
+      btn.disabled = true;
+      api.upsertSupplier({
+        id: s.id,
+        name: s.name,
+        phone: s.phone || '',
+        gstin: s.gstin || '',
+        address: s.address || '',
+        notes: nextNotes,
+        opening_balance_paise: nextOb,
+        opening_balance_date: ($('sob-date').value || '').trim()
+      }).then(function () {
+        closeModal();
+        toast(mode === 'add' ? 'Opening balance charge added' : 'Opening balance updated', 'ok');
+        if (typeof onSaved === 'function') onSaved();
+      }).catch(function (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      });
+    });
+  }
+
   function openSupplierDirectPaymentModal(s, defaultHistorical, onSaved) {
     if (!s) return;
     var today = todayStr();
@@ -3167,7 +3254,7 @@
         var obDue = s.opening_due_paise || 0;
         var obSub = obPaise > 0
           ? ('Paid ' + money(obPaid) + (s.opening_balance_date ? ' | as of ' + s.opening_balance_date : ''))
-          : (obPaid > 0 ? ('Advance paid ' + money(obPaid)) : 'Click Edit to set');
+          : (obPaid > 0 ? ('Advance paid ' + money(obPaid)) : 'Click Opening Balance to set');
         var totalDue = s.total_due_paise || 0;
         var dueLabel = totalDue < 0 ? 'Advance Credit' : 'Balance Due';
         var dueSub = totalDue < 0 ? 'Overpaid / advance to supplier' : ('Bills + Opening Due (' + money(obDue) + ')');
@@ -6294,6 +6381,12 @@
     if ($('btn-sd-link-prod')) {
       $('btn-sd-link-prod').addEventListener('click', function () {
         if (state.selectedSupplierId) openLinkSupplierProductModal(state.selectedSupplierId);
+      });
+    }
+    if ($('btn-sd-opening-bal')) {
+      $('btn-sd-opening-bal').addEventListener('click', function () {
+        var s = state.currentSupplierDetail && state.currentSupplierDetail.supplier;
+        if (s) openSupplierOpeningBalanceModal(s, function () { loadSupplierDetailView(s.id); });
       });
     }
     if ($('btn-sd-prev-pay')) {
