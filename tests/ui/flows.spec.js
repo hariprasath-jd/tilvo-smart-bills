@@ -22,7 +22,7 @@ test('every screen opens without script errors', async ({ page, login }) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await login();
-  for (const view of ['held', 'invoices', 'inventory', 'customers', 'suppliers', 'reports', 'expenses', 'settings', 'pos']) {
+  for (const view of ['invoices', 'inventory', 'customers', 'suppliers', 'reports', 'expenses', 'settings', 'pos']) {
     await page.click(`.nav-btn[data-view=${view}]`);
     await expect(page.locator(`#view-${view}`)).toBeVisible();
   }

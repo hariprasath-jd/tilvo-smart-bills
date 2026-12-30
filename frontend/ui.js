@@ -95,7 +95,7 @@
 
   // ---- Sliding highlight behind the selected tab --------------------------------
 
-  var GROUPS = '.nav-list, .sub-tabs, .cat-chips, .pay-method-tabs';
+  var GROUPS = '.nav-list, .sub-tabs, .cat-chips, .pay-method-tabs, .tt-nums';
 
   function placeCursor(group, slide) {
     var active = group.querySelector(':scope > .active:not(.hidden)');
@@ -421,6 +421,7 @@
     ghost: ghost,
     animateList: animateList,
     enter: enter,
-    closeList: closeList
+    closeList: closeList,
+    watchGroups: watchGroups
   };
 })();

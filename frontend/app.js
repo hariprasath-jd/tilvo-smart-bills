@@ -125,7 +125,6 @@
 
   var VIEW_TITLES = {
     pos: 'Billing',
-    held: 'Held Bills',
     invoices: 'Invoices',
     inventory: 'Inventory',
     customers: 'Customers',
@@ -354,8 +353,345 @@
     plus: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>',
     minus: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="3" y1="8" x2="13" y2="8"/></svg>',
     close: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>',
+    filter: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M2.5 4.5h11M4.5 8h7M6.5 11.5h3"/></svg>',
+    columns: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2.5"/><path d="M6 2.5v11M10 2.5v11"/></svg>',
+    refresh: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.7-4L13.5 5.5M13.5 2.3v3.2h-3.2"/></svg>',
+    prev: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 3.8L5.6 8l4.2 4.2"/></svg>',
+    next: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 3.8L10.4 8l-4.2 4.2"/></svg>',
     trash: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="2.5 4.5 13.5 4.5"/><path d="M5.5 4.5V3a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5"/><path d="M4 4.5l.8 9a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.8-9"/></svg>'
   };
+
+  // ---- List controls: refresh, filter, columns and pages, the same on every main list ----
+  // The rows stay as the loaders draw them; this only hides the ones that are not wanted.
+
+  var tables = {};
+  var TABLE_PAGE_SIZES = [25, 50, 100];
+
+  // How many records a loader should ask for. "Load older" raises it.
+  function tableLimit(id) { return tables[id].limit; }
+
+  function setupTables() {
+    function add(id, load, filters, limits) {
+      var body = $(id);
+      var wrap = body.closest('.table-wrap');
+      var t = tables[id] = {
+        id: id, body: body, table: body.closest('table'), load: load, filterNames: filters,
+        limit: limits ? limits[0] : 0, maxLimit: limits ? limits[1] : 0,
+        page: 1, filters: {}, hidden: []
+      };
+      t.bar = document.createElement('div');
+      t.bar.className = 'tt-bar';
+      t.bar.innerHTML =
+        '<span class="small muted tt-updated"></span>' +
+        (filters.length ? '<button type="button" class="btn btn-sm" data-tt="filter" aria-expanded="false">' + ICONS.filter + '<span>Filter</span></button>' : '') +
+        '<button type="button" class="btn btn-sm" data-tt="columns" aria-expanded="false">' + ICONS.columns + '<span>Columns</span></button>' +
+        '<button type="button" class="btn btn-sm" data-tt="refresh">' + ICONS.refresh + 'Refresh</button>' +
+        '<div class="tt-menu hidden"></div>';
+      t.foot = document.createElement('div');
+      t.foot.className = 'tt-foot';
+      t.foot.innerHTML =
+        '<span class="small tt-info"></span><span class="tt-acts"></span>' +
+        '<div class="tt-pages hidden">' +
+          '<label class="small">Rows <select class="select">' + TABLE_PAGE_SIZES.map(function (n) { return '<option>' + n + '</option>'; }).join('') + '</select></label>' +
+          '<div class="tt-pager" role="group" aria-label="Pages">' +
+            '<button type="button" class="tt-num" data-tt="prev" aria-label="Previous page">' + ICONS.prev + '</button>' +
+            '<div class="tt-nums"></div>' +
+            '<button type="button" class="tt-num" data-tt="next" aria-label="Next page">' + ICONS.next + '</button>' +
+          '</div>' +
+        '</div>';
+      wrap.parentNode.insertBefore(t.bar, wrap);
+      wrap.parentNode.insertBefore(t.foot, wrap.nextSibling);
+      t.menu = t.bar.querySelector('.tt-menu');
+      t.bar.addEventListener('click', function (e) { onTableBarClick(t, e); });
+      t.menu.addEventListener('change', function (e) { onTableMenuChange(t, e.target); });
+      t.foot.addEventListener('click', function (e) { onTableFootClick(t, e); });
+      t.foot.addEventListener('change', function (e) {
+        storageSet('tilvo_rows_per_page', e.target.value);
+        t.page = 1;
+        renderTable(t);
+      });
+      new MutationObserver(function () {
+        t.bar.querySelector('[data-tt=refresh]').disabled = false;
+        t.bar.querySelector('.tt-updated').textContent = body.rows.length
+          ? 'Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+        renderTable(t);
+      }).observe(body, { childList: true });
+    }
+    function customer() { loadCustomerDetailView(state.selectedCustomerId); }
+    function supplier() { loadSupplierDetailView(state.selectedSupplierId); }
+
+    add('invoices-tbody', loadInvoices, ['Cashier', 'Payment', 'Status'], [300, 50000]);
+    add('refund-requests-tbody', loadRefundRequestsView, ['Type', 'Requested By']);
+    add('inventory-tbody', loadInventory, ['GST', 'Status']);
+    add('purchases-tbody', loadStockPurchasesView, ['Supplier / Receiver', 'Status'], [300, 5000]);
+    add('movements-tbody', loadInventory, ['Reason', 'By'], [300, 50000]);
+    add('customers-tbody', loadCustomersView, ['State', 'Balance Due']);
+    add('cd-sales-tbody', customer, ['Method', 'Status']);
+    add('cd-payments-tbody', customer, ['Method', 'Recorded By']);
+    add('suppliers-page-tbody', loadSuppliersPage, ['Balance Due']);
+    add('sd-products-tbody', supplier, ['Category']);
+    add('sd-bills-tbody', supplier, ['Status']);
+    add('sd-payments-tbody', supplier, ['Method', 'Recorded By']);
+    add('dayend-history-tbody', loadDayEndView, ['Closed By'], [90, 5000]);
+    add('rep-shifts-tbody', loadShiftHistoryView, ['User', 'Status'], [100, 5000]);
+    add('expenses-tbody', loadExpensesView, ['Status'], [300, 50000]);
+    add('feedback-tbody', loadFeedbackView, ['Type', 'Status']);
+    add('categories-tbody', loadCategoriesManage, []);
+    add('users-tbody', loadUsers, ['Role', 'Status']);
+    add('backups-tbody', loadBackupsView, ['Type']);
+    add('activity-tbody', loadActivityLogsView, ['Role'], [300, 5000]);
+    add('errors-tbody', loadErrorReportsView, ['Source', 'Status']);
+
+    // A new search, date or tab starts again at the first page.
+    function firstPage(e) {
+      var el = e.target;
+      if (!el.closest || el.closest('.tt-bar, .tt-foot') || (e.type === 'click' && !el.closest('.sub-tab'))) return;
+      var panel = el.closest('.view-panel');
+      if (!panel) return;
+      eachTable(function (t) {
+        if (t.page > 1 && panel.contains(t.body)) { t.page = 1; renderTable(t); }
+      });
+    }
+    ['input', 'change', 'click'].forEach(function (type) { document.addEventListener(type, firstPage); });
+    document.addEventListener('click', function (e) {
+      // Opening or using a select list inside the menu is not a click outside it
+      if (document.querySelector('.pop-list') || (e.target.closest && e.target.closest('.pop-list, .pop-catch'))) return;
+      eachTable(function (t) { if (!t.bar.contains(e.target)) closeTableMenu(t); });
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      eachTable(function (t) {
+        var opener = t.menu.contains(document.activeElement) && t.bar.querySelector('[aria-expanded=true]');
+        closeTableMenu(t);
+        if (opener) opener.focus();
+      });
+    });
+    ui.watchGroups(document);
+  }
+
+  function eachTable(fn) {
+    Object.keys(tables).forEach(function (id) { fn(tables[id]); });
+  }
+
+  // Back to the start, for the lists whose id begins with `prefix`: another customer, or another user signing in.
+  function resetTables(prefix) {
+    eachTable(function (t) {
+      if (t.id.indexOf(prefix) !== 0) return;
+      t.page = 1;
+      t.filters = {};
+      try { t.hidden = JSON.parse(storageGet(tableColumnsKey(t))) || []; } catch (_) { t.hidden = []; }
+      if (!Array.isArray(t.hidden)) t.hidden = [];
+      closeTableMenu(t);
+      renderTable(t);
+    });
+  }
+
+  function tableColumnsKey(t) {
+    return 'tilvo_cols_' + (state.user ? state.user.username : '') + '_' + t.id;
+  }
+
+  // Columns this user has. `cell` is the place in a row, which has no cell for a column hidden by role.
+  function tableColumns(t) {
+    var cell = 0;
+    return Array.prototype.map.call(t.table.tHead.rows[0].cells, function (th, i) {
+      if (th.classList.contains('hidden')) return null;
+      return { name: th.textContent.trim(), th: i, cell: cell++ };
+    }).filter(Boolean);
+  }
+
+  // What a cell counts as in a filter: "Partial (Due Rs. 40.00)" is "Partial".
+  function tableCellValue(col, row) {
+    var td = row.cells[col.cell];
+    if (!td) return '';
+    var text = ((td.querySelector('.badge') || td.firstChild || td).textContent || '').trim();
+    if (col.name === 'Balance Due') {
+      return /^Adv/.test(text) ? 'Advance' : (/[1-9]/.test(text) ? 'Balance due' : 'Nothing due');
+    }
+    if (col.name === 'Reason') text = text.split(' - ')[0]; // without the note
+    return text.replace(/\s*\(.*$/, '') || '-';
+  }
+
+  function tableRows(t) {
+    return Array.prototype.filter.call(t.body.rows, function (r) {
+      return !(r.cells.length === 1 && r.cells[0].hasAttribute('colspan')); // "Nothing found" message
+    });
+  }
+
+  function renderTable(t) {
+    var cols = tableColumns(t);
+    for (var n = 0; n < t.table.tHead.rows[0].cells.length; n++) {
+      t.table.classList.remove('tt-th-' + (n + 1), 'tt-td-' + (n + 1));
+    }
+    cols.forEach(function (c) {
+      if (t.hidden.indexOf(c.name) < 0) return;
+      t.table.classList.add('tt-th-' + (c.th + 1), 'tt-td-' + (c.cell + 1));
+    });
+
+    var rows = tableRows(t);
+    var active = cols.filter(function (c) { return t.filters[c.name]; });
+    var shown = !active.length ? rows : rows.filter(function (r) {
+      return active.every(function (c) { return tableCellValue(c, r) === t.filters[c.name]; });
+    });
+    var size = Number(storageGet('tilvo_rows_per_page'));
+    if (TABLE_PAGE_SIZES.indexOf(size) < 0) size = TABLE_PAGE_SIZES[0];
+    var pages = Math.max(1, Math.ceil(shown.length / size));
+    t.page = Math.min(t.page, pages);
+    var from = (t.page - 1) * size;
+    if (shown !== rows || rows.length > size) {
+      rows.forEach(function (r) { r.classList.add('tt-off'); });
+      shown.slice(from, from + size).forEach(function (r) { r.classList.remove('tt-off'); });
+    } else {
+      rows.forEach(function (r) { r.classList.remove('tt-off'); });
+    }
+    var lastRow = shown[Math.min(from + size, shown.length) - 1];
+    rows.forEach(function (r) { r.classList.toggle('tt-last', r === lastRow); });
+
+    var filterBtn = t.bar.querySelector('[data-tt=filter]');
+    if (filterBtn) {
+      filterBtn.lastChild.textContent = 'Filter' + (active.length ? ' (' + active.length + ')' : '');
+      filterBtn.classList.toggle('is-on', active.length > 0);
+    }
+    var hiddenCount = cols.filter(function (c) { return t.hidden.indexOf(c.name) >= 0; }).length;
+    t.bar.querySelector('[data-tt=columns]').lastChild.textContent = 'Columns' + (hiddenCount ? ' (' + (cols.length - hiddenCount) + '/' + cols.length + ')' : '');
+
+    var more = t.limit && rows.length >= t.limit;
+    var canLoad = more && t.limit < t.maxLimit;
+    var button = function (act, label) {
+      return '<button type="button" class="btn btn-sm" data-tt="' + act + '">' + label + '</button>';
+    };
+    t.foot.querySelector('.tt-info').innerHTML = !rows.length ? '' :
+      (shown.length
+        ? (from + 1) + '-' + Math.min(from + size, shown.length) + ' of ' + shown.length + (active.length ? ' matching' : '')
+        : 'Nothing matches the filter') +
+      (more ? ' <span class="muted">(latest ' + rows.length + ' records loaded)</span>' : '');
+    t.foot.querySelector('.tt-acts').innerHTML = !rows.length ? '' :
+      (active.length ? button('clear', 'Clear filter') : '') + (canLoad ? button('older', 'Load older') : '');
+    t.foot.querySelector('.tt-pages').classList.toggle('hidden', rows.length <= TABLE_PAGE_SIZES[0]);
+    t.foot.querySelector('select').value = String(size);
+    t.foot.querySelector('[data-tt=prev]').disabled = t.page <= 1;
+    t.foot.querySelector('[data-tt=next]').disabled = t.page >= pages;
+    // Drawn only when they change, so the highlight can slide from one to the next
+    var nums = t.page + '/' + pages;
+    if (t.nums !== nums) {
+      t.nums = nums;
+      t.foot.querySelector('.tt-nums').innerHTML = pageSlots(t.page, pages).map(function (n) {
+        if (!n) return '<span class="tt-gap" aria-hidden="true">...</span>';
+        var on = n === t.page;
+        return '<button type="button" class="tt-num' + (on ? ' active' : '') + '" data-tt="page" data-page="' + n + '" aria-label="Page ' + n + '"' + (on ? ' aria-current="page"' : '') + '>' + n + '</button>';
+      }).join('');
+    }
+  }
+
+  // Page numbers to show, 0 for a gap. Always 7 places on long lists, so the arrows stay put.
+  function pageSlots(page, pages) {
+    var all = [];
+    for (var n = 1; n <= pages; n++) all.push(n);
+    if (pages <= 7) return all;
+    if (page <= 4) return [1, 2, 3, 4, 5, 0, pages];
+    if (page >= pages - 3) return [1, 0].concat(all.slice(-5));
+    return [1, 0, page - 1, page, page + 1, 0, pages];
+  }
+
+  function closeTableMenu(t) {
+    if (t.menu.classList.contains('hidden')) return;
+    t.menu.classList.add('hidden');
+    t.menu.innerHTML = '';
+    t.bar.querySelectorAll('[aria-expanded]').forEach(function (b) { b.setAttribute('aria-expanded', 'false'); });
+  }
+
+  function onTableBarClick(t, e) {
+    var btn = e.target.closest('[data-tt]');
+    if (!btn) return;
+    var act = btn.getAttribute('data-tt');
+    if (act === 'refresh') {
+      closeTableMenu(t);
+      ui.replay(btn.querySelector('.ico'), 'spin-once');
+      btn.disabled = true; // until the new rows arrive, or for a while if they do not
+      setTimeout(function () { btn.disabled = false; }, 5000);
+      return t.load();
+    }
+    if (act === 'all-columns') {
+      t.hidden = [];
+      storageRemove(tableColumnsKey(t));
+      closeTableMenu(t);
+      return renderTable(t);
+    }
+    if (act === 'clear') {
+      t.filters = {};
+      t.page = 1;
+      closeTableMenu(t);
+      return renderTable(t);
+    }
+    var wasOpen = btn.getAttribute('aria-expanded') === 'true';
+    closeTableMenu(t);
+    if (wasOpen) return;
+    btn.setAttribute('aria-expanded', 'true');
+    t.menu.innerHTML = act === 'filter' ? tableFilterHtml(t) : tableColumnsHtml(t);
+    t.menu.style.right = Math.max(0, t.bar.clientWidth - btn.offsetLeft - btn.offsetWidth) + 'px';
+    t.menu.classList.remove('hidden');
+    var first = t.menu.querySelector('select, input');
+    if (first) first.focus();
+  }
+
+  function tableFilterHtml(t) {
+    var rows = tableRows(t);
+    return tableColumns(t).filter(function (c) { return t.filterNames.indexOf(c.name) >= 0; }).map(function (c) {
+      var values = t.filters[c.name] ? [t.filters[c.name]] : [];
+      var seen = {};
+      values.forEach(function (v) { seen['v' + v] = true; });
+      rows.forEach(function (r) {
+        var v = tableCellValue(c, r);
+        if (!seen['v' + v]) { seen['v' + v] = true; values.push(v); }
+      });
+      values.sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true }); });
+      return '<label class="field"><span>' + esc(c.name) + '</span><select class="select" data-tt-filter="' + esc(c.name) + '"><option value="">All</option>' +
+        values.map(function (v) {
+          return '<option value="' + esc(v) + '"' + (t.filters[c.name] === v ? ' selected' : '') + '>' + esc(v) + '</option>';
+        }).join('') + '</select></label>';
+    }).join('') + '<button type="button" class="btn btn-sm" data-tt="clear">Clear filter</button>';
+  }
+
+  function tableColumnsHtml(t) {
+    return '<div class="tt-checks">' + tableColumns(t).filter(function (c) { return c.name !== 'Actions'; }).map(function (c) {
+      return '<label class="tt-check">' + esc(c.name) + '<input type="checkbox" class="switch" role="switch" data-tt-col="' + esc(c.name) + '"' + (t.hidden.indexOf(c.name) < 0 ? ' checked' : '') + ' /></label>';
+    }).join('') + '</div><button type="button" class="btn btn-sm" data-tt="all-columns">Show all</button>';
+  }
+
+  function onTableMenuChange(t, el) {
+    if (el.hasAttribute('data-tt-filter')) {
+      t.filters[el.getAttribute('data-tt-filter')] = el.value;
+      t.page = 1;
+      return renderTable(t);
+    }
+    if (!t.menu.querySelector('[data-tt-col]:checked')) {
+      el.checked = true;
+      return toast('Keep at least one column', 'warn');
+    }
+    var name = el.getAttribute('data-tt-col');
+    t.hidden = t.hidden.filter(function (n) { return n !== name; });
+    if (!el.checked) t.hidden.push(name);
+    storageSet(tableColumnsKey(t), JSON.stringify(t.hidden));
+    renderTable(t);
+  }
+
+  function onTableFootClick(t, e) {
+    var btn = e.target.closest('[data-tt]');
+    if (!btn) return;
+    var act = btn.getAttribute('data-tt');
+    if (act === 'older') {
+      btn.disabled = true;
+      t.limit = Math.min(t.limit * 4, t.maxLimit);
+      return t.load();
+    }
+    var was = t.page;
+    if (act === 'clear') { t.filters = {}; t.page = 1; }
+    else t.page = act === 'page' ? Number(btn.getAttribute('data-page')) : was + (act === 'next' ? 1 : -1);
+    renderTable(t);
+    if (act !== 'clear' && t.page !== was) ui.replay(t.body, t.page > was ? 'turn-next' : 'turn-prev');
+    // The numbers were drawn again, and the arrows stop at each end: keep the keyboard here.
+    var current = t.foot.querySelector('[aria-current=page]');
+    if (current && (act === 'page' || btn.disabled)) current.focus();
+  }
 
   function isModalOpen() {
     return !$('modal-root').classList.contains('hidden');
@@ -870,6 +1206,8 @@
       else el.classList.add('hidden');
     });
 
+    resetTables('');
+
     if (!isAdmin()) {
       state.setTab = 'appearance';
     } else if (!isSuperAdmin() && (state.setTab === 'users' || state.setTab === 'backup' || state.setTab === 'logs')) {
@@ -973,6 +1311,7 @@
     var held = $('badge-held');
     if (d.held_bill_count > 0) {
       held.textContent = String(d.held_bill_count);
+      held.title = d.held_bill_count + ' held bill(s)';
       held.classList.remove('hidden');
     } else {
       held.classList.add('hidden');
@@ -1001,6 +1340,8 @@
       view = 'pos';
     }
     state.activeView = view;
+    if (view === 'customer-detail') resetTables('cd-');
+    if (view === 'supplier-detail') resetTables('sd-');
     if ($('app-page-title')) $('app-page-title').textContent = VIEW_TITLES[view] || 'Tilvo Smart Bills';
     document.querySelectorAll('.nav-btn').forEach(function (btn) {
       var navView = btn.getAttribute('data-view');
@@ -1019,8 +1360,6 @@
       renderProductGrid();
       updateBackdateBanner();
       $('pos-search').focus();
-    } else if (view === 'held') {
-      loadHeldBills();
     } else if (view === 'invoices') {
       renderSalesSubTabs();
       if (state.salesTab === 'refund-requests') loadRefundRequestsView();
@@ -1411,10 +1750,16 @@
     if (!strip) return;
     var activeNew = !state.resumedHoldId && !state.editingSaleId;
     var html = '<button type="button" class="bill-tab' + (activeNew ? ' active' : '') + '" data-tab-new="1">' + ICONS.plus + 'New Bill</button>';
+    // More tabs than fit are hard to look through.
+    if (state.heldBills.length > 2) {
+      html += '<button type="button" class="bill-tab held" id="btn-all-held">All held (' + state.heldBills.length + ')</button>';
+    }
     (state.heldBills || []).forEach(function (hb) {
       var isAct = state.resumedHoldId === hb.id;
-      html += '<button type="button" class="bill-tab held' + (isAct ? ' active' : '') + '" data-tab-hold="' + hb.id + '" title="' + esc(hb.label) + '">' +
-        '<span>' + esc(hb.hold_code) + ' | ' + money(hb.estimated_total_paise) + '</span>' +
+      html += '<button type="button" class="bill-tab held' + (isAct ? ' active' : '') + '" data-tab-hold="' + hb.id + '" title="' +
+          esc([hb.hold_code, hb.label, hb.item_count + ' item(s)', 'Held ' + hb.created_at].filter(Boolean).join(' | ') +
+            (hb.has_unavailable_items ? ' | Contains unavailable item(s)' : '')) + '">' +
+        '<span class="bill-tab-name">' + esc(hb.customer_id ? hb.customer_name : hb.hold_code) + '</span><span>| ' + money(hb.estimated_total_paise) + '</span>' +
         '<span class="bill-tab-x" data-tab-discard="' + hb.id + '" title="Discard held bill">' + ICONS.close + '</span>' +
       '</button>';
     });
@@ -1430,36 +1775,91 @@
         toast('Switched to new bill');
       });
     }
+    if ($('btn-all-held')) $('btn-all-held').addEventListener('click', openHeldBillsModal);
     strip.querySelectorAll('[data-tab-hold]').forEach(function (btn) {
       btn.addEventListener('click', function (e) {
         if (e.target && e.target.closest && e.target.closest('[data-tab-discard]')) return;
-        var id = Number(btn.getAttribute('data-tab-hold'));
-        if (state.resumedHoldId === id) return;
-        if (!confirmDiscardEditIfNeeded()) return;
-        var found = (state.heldBills || []).filter(function (x) { return x.id === id; })[0];
-        if (!found) return;
-        autoParkCurrentIfNeeded().then(function () {
-          loadHeldIntoCart(found);
-          return refreshHeldTabs();
-        }).then(function () {
-          toast('Loaded ' + found.hold_code, 'ok');
-        }).catch(function (err) { showError(err); });
+        resumeHeldBill(Number(btn.getAttribute('data-tab-hold')));
       });
     });
     strip.querySelectorAll('[data-tab-discard]').forEach(function (x) {
       x.addEventListener('click', function (e) {
         e.stopPropagation();
-        var id = Number(x.getAttribute('data-tab-discard'));
-        var found = (state.heldBills || []).filter(function (h) { return h.id === id; })[0];
-        var label = found ? found.hold_code : 'this held bill';
-        confirmDialog('Discard held bill ' + label + '?', function () {
-          api.deleteHeldBill(id).then(function () {
-            if (state.resumedHoldId === id) clearCart(false);
-            return refreshHeldTabs();
-          }).then(function () {
-            toast('Held bill discarded');
-          }).catch(function (err) { showError(err); });
-        }, { title: 'Discard Held Bill', okLabel: 'Discard' });
+        discardHeldBill(Number(x.getAttribute('data-tab-discard')));
+      });
+    });
+  }
+
+  function heldBillById(id) {
+    return state.heldBills.filter(function (h) { return h.id === id; })[0];
+  }
+
+  function resumeHeldBill(id) {
+    var found = heldBillById(id);
+    if (!found || state.resumedHoldId === id || !confirmDiscardEditIfNeeded()) return;
+    autoParkCurrentIfNeeded().then(function () {
+      loadHeldIntoCart(found);
+      return refreshHeldTabs();
+    }).then(function () {
+      toast('Resumed ' + found.hold_code, 'ok');
+    }).catch(function (err) { showError(err, 'Failed to resume held bill'); });
+  }
+
+  function discardHeldBill(id, onDone) {
+    var found = heldBillById(id);
+    confirmDialog('Discard held bill ' + (found ? found.hold_code : '') + '?', function () {
+      api.deleteHeldBill(id).then(function () {
+        if (state.resumedHoldId === id) clearCart(false);
+        return refreshHeldTabs();
+      }).then(function () {
+        toast('Held bill discarded');
+        if (onDone) onDone();
+      }).catch(function (err) { showError(err, 'Failed to discard held bill'); });
+    }, { title: 'Discard Held Bill', okLabel: 'Discard' });
+  }
+
+  function openHeldBillsModal() {
+    openModal(
+      '<div class="modal-head"><h3>Held Bills</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
+      '<div class="modal-body"><div id="held-bills-list" class="held-grid"></div></div>',
+      true
+    );
+    renderHeldBillsList();
+  }
+
+  function renderHeldBillsList() {
+    var wrap = $('held-bills-list');
+    if (!wrap) return;
+    if (!state.heldBills.length) return closeModal();
+    wrap.innerHTML = state.heldBills.map(function (b) {
+      return (
+        '<div class="held-card">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+            '<strong>' + esc(b.hold_code) + ' | ' + esc(b.label) + '</strong>' +
+            '<span class="badge badge-amber">' + b.item_count + ' item(s)</span>' +
+          '</div>' +
+          '<div class="small muted">' + esc(b.customer_name) + ' | ' + esc(b.created_at) + '</div>' +
+          (b.has_unavailable_items ? '<div class="small" style="color:var(--danger);">Contains unavailable/archived item(s)</div>' : '') +
+          (b.notes ? '<div class="small">' + esc(b.notes) + '</div>' : '') +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">' +
+            '<strong style="font-size:17px;" class="tabular">' + money(b.estimated_total_paise) + '</strong>' +
+            '<div class="toolbar">' +
+              '<button type="button" class="btn btn-sm" style="color:var(--danger);" data-del-hold="' + b.id + '">Discard</button>' +
+              '<button type="button" class="btn btn-primary btn-sm" data-resume-hold="' + b.id + '">Resume</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+    wrap.querySelectorAll('[data-del-hold]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        discardHeldBill(Number(btn.getAttribute('data-del-hold')), renderHeldBillsList);
+      });
+    });
+    wrap.querySelectorAll('[data-resume-hold]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        closeModal();
+        resumeHeldBill(Number(btn.getAttribute('data-resume-hold')));
       });
     });
   }
@@ -2218,80 +2618,6 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Held Bills View
-  // ---------------------------------------------------------------------------
-
-  function loadHeldBills() {
-    api.listHeldBills().then(function (bills) {
-      var list = bills || [];
-      var wrap = $('held-bills-list');
-      if (!list.length) {
-        wrap.innerHTML = '<div class="card muted">No parked bills right now. Use <strong>Hold F4</strong> on the Billing screen to pause a cart.</div>';
-        return;
-      }
-      wrap.innerHTML = list.map(function (b) {
-        return (
-          '<div class="held-card">' +
-            '<div style="display:flex;justify-content:space-between;align-items:center;">' +
-              '<strong>' + esc(b.hold_code) + ' | ' + esc(b.label) + '</strong>' +
-              '<span class="badge badge-amber">' + b.item_count + ' items</span>' +
-            '</div>' +
-            '<div class="small muted">' + esc(b.customer_name) + ' | ' + esc(b.created_at) + '</div>' +
-            (b.has_unavailable_items ? '<div class="small" style="color:var(--danger);">Contains unavailable/archived item(s)</div>' : '') +
-            (b.notes ? '<div class="small">' + esc(b.notes) + '</div>' : '') +
-            '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">' +
-              '<strong style="font-size:17px;" class="tabular">' + money(b.estimated_total_paise) + '</strong>' +
-              '<div class="toolbar">' +
-                '<button type="button" class="btn btn-sm" style="color:var(--danger);" data-del-hold="' + b.id + '">Discard</button>' +
-                '<button type="button" class="btn btn-primary btn-sm" data-resume-hold="' + b.id + '">Resume</button>' +
-              '</div>' +
-            '</div>' +
-          '</div>'
-        );
-      }).join('');
-
-      wrap.querySelectorAll('[data-del-hold]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var id = Number(btn.getAttribute('data-del-hold'));
-          var found = list.filter(function (x) { return x.id === id; })[0];
-          var label = found ? found.hold_code : 'this held bill';
-          confirmDialog('Discard held bill ' + label + '?', function () {
-            btn.disabled = true;
-            api.deleteHeldBill(id).then(function () {
-              if (state.resumedHoldId === id) clearCart(false);
-              loadHeldBills();
-              refreshHeldTabs();
-              toast('Held bill discarded');
-            }).catch(function (err) {
-              btn.disabled = false;
-              showError(err, 'Failed to discard held bill');
-            });
-          }, { title: 'Discard Held Bill', okLabel: 'Discard' });
-        });
-      });
-
-      wrap.querySelectorAll('[data-resume-hold]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var id = Number(btn.getAttribute('data-resume-hold'));
-          var found = list.filter(function (x) { return x.id === id; })[0];
-          if (!found) return;
-          if (!confirmDiscardEditIfNeeded()) return;
-          autoParkCurrentIfNeeded().then(function () {
-            loadHeldIntoCart(found);
-            switchView('pos');
-            refreshHeldTabs();
-            toast('Resumed ' + found.hold_code, 'ok');
-          }).catch(function (err) {
-            showError(err, 'Failed to resume held bill');
-          });
-        });
-      });
-    }).catch(function (err) {
-      showError(err, 'Failed to load held bills');
-    });
-  }
-
-  // ---------------------------------------------------------------------------
   // Invoices View
   // ---------------------------------------------------------------------------
 
@@ -2641,7 +2967,7 @@
       search: $('inv-search').value,
       from: fromVal,
       to: toVal,
-      limit: 150
+      limit: tableLimit('invoices-tbody')
     }).then(function (rows) {
       var tb = $('invoices-tbody');
       if (!rows.length) {
@@ -3053,7 +3379,7 @@
         return;
       }
       // Totals above cover every bill; only the newest rows are drawn to stay fast on old PCs.
-      var MAX_ROWS = 300;
+      var MAX_ROWS = tableLimit('purchases-tbody');
       tb.innerHTML = list.slice(0, MAX_ROWS).map(function (p) {
         var isVoid = p.status === 'voided';
         var stBadge = p.status === 'paid'
@@ -3085,9 +3411,7 @@
             '</td>' +
           '</tr>'
         );
-      }).join('') + (list.length > MAX_ROWS
-        ? '<tr><td colspan="9" class="text-center muted small">Showing the latest ' + MAX_ROWS + ' of ' + list.length + ' bills. Search or pick dates to find older ones.</td></tr>'
-        : '');
+      }).join('');
       tb.querySelectorAll('[data-po-sup]').forEach(function (a) {
         a.addEventListener('click', function (ev) {
           ev.preventDefault();
@@ -4198,7 +4522,7 @@
     }
 
     if (isMoves) {
-      api.listStockMovements(150).then(function (rows) {
+      api.listStockMovements(tableLimit('movements-tbody')).then(function (rows) {
         var tb = $('movements-tbody');
         if (!rows.length) {
           tb.innerHTML = '<tr><td colspan="7" class="text-center muted" style="padding:24px;">No stock movements recorded yet.</td></tr>';
@@ -5168,7 +5492,7 @@
     if (dtInput && !dtInput.value) dtInput.value = dateVal;
     Promise.all([
       api.previewDayEnd(dateVal),
-      api.listDayCloses(90)
+      api.listDayCloses(tableLimit('dayend-history-tbody'))
     ]).then(function (results) {
       var p = results[0];
       var hist = results[1] || [];
@@ -5241,7 +5565,7 @@
   function loadShiftHistoryView() {
     if (!isAdmin()) return;
     renderReportSubTabs();
-    api.listShifts(60).then(function (rows) {
+    api.listShifts(tableLimit('rep-shifts-tbody')).then(function (rows) {
       var list = rows || [];
       var tb = $('rep-shifts-tbody');
       if (!tb) return;
@@ -5360,7 +5684,7 @@
       category: $('exp-cat-filter').value,
       from: fromVal,
       to: toVal,
-      limit: 250
+      limit: tableLimit('expenses-tbody')
     }).then(function (rows) {
       var list = rows || [];
       var totalBilled = 0;
@@ -5378,7 +5702,7 @@
           dueCount += 1;
         }
       });
-      var truncNote = list.length >= 250 ? ' (first 250)' : '';
+      var truncNote = list.length >= tableLimit('expenses-tbody') ? ' (latest ' + list.length + ')' : '';
       $('exp-kpis').innerHTML =
         '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">' + list.length + ' bill(s)' + truncNote + '</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(totalPaid) + '</div><div class="kpi-sub">Installments paid so far</div></div>' +
@@ -6184,7 +6508,7 @@
       action: $('act-action-filter') && $('act-action-filter').value !== 'all' ? $('act-action-filter').value : '',
       from: $('act-from') ? $('act-from').value : '',
       to: $('act-to') ? $('act-to').value : '',
-      limit: 300
+      limit: tableLimit('activity-tbody')
     }).then(function (rows) {
       var tb = $('activity-tbody');
       if (!tb) return;
@@ -6439,6 +6763,7 @@
   // ---------------------------------------------------------------------------
 
   function bindEvents() {
+    setupTables();
     $('setup-form').addEventListener('submit', function (e) {
       e.preventDefault();
       var errEl = $('setup-error');
@@ -6545,7 +6870,7 @@
         ['logs-viewer', 'logs-summary', 'backup-result', 'rep-kpis', 'exp-kpis', 'cust-kpis', 'cd-kpis', 'sup-kpis', 'sd-kpis', 'po-kpis', 'rep-pay-bar', 'rep-pay-legend', 'pos-categories', 'pos-product-grid', 'dayend-preview-body'].forEach(function (id) {
           if ($(id)) $(id).innerHTML = '';
         });
-        ['backups-tbody', 'users-tbody', 'expenses-tbody', 'invoices-tbody', 'refund-requests-tbody', 'feedback-tbody', 'held-bills-list', 'inventory-tbody', 'purchases-tbody', 'movements-tbody', 'customers-tbody', 'cd-sales-tbody', 'cd-payments-tbody', 'suppliers-page-tbody', 'sd-products-tbody', 'sd-bills-tbody', 'sd-payments-tbody', 'categories-tbody', 'rep-slabs-tbody', 'rep-hsn-tbody', 'rep-top-tbody', 'dayend-history-tbody', 'rep-shifts-tbody', 'activity-tbody', 'errors-tbody'].forEach(function (id) {
+        ['backups-tbody', 'users-tbody', 'expenses-tbody', 'invoices-tbody', 'refund-requests-tbody', 'feedback-tbody', 'inventory-tbody', 'purchases-tbody', 'movements-tbody', 'customers-tbody', 'cd-sales-tbody', 'cd-payments-tbody', 'suppliers-page-tbody', 'sd-products-tbody', 'sd-bills-tbody', 'sd-payments-tbody', 'categories-tbody', 'rep-slabs-tbody', 'rep-hsn-tbody', 'rep-top-tbody', 'dayend-history-tbody', 'rep-shifts-tbody', 'activity-tbody', 'errors-tbody'].forEach(function (id) {
           if ($(id)) $(id).innerHTML = '';
         });
         ['pos-search', 'inv-search', 'prod-search', 'cust-search', 'sup-page-search', 'exp-search', 'fb-title', 'fb-desc', 'logs-filter', 'backup-dir', 'err-issue-token'].forEach(function (id) {
@@ -7246,7 +7571,6 @@
     if ($('btn-act-refresh')) $('btn-act-refresh').addEventListener('click', loadActivityLogsView);
     if ($('act-user-filter')) $('act-user-filter').addEventListener('change', loadActivityLogsView);
     if ($('act-action-filter')) $('act-action-filter').addEventListener('change', loadActivityLogsView);
-    if ($('btn-err-refresh')) $('btn-err-refresh').addEventListener('click', loadErrorReportsView);
     if ($('btn-err-save-token')) {
       $('btn-err-save-token').addEventListener('click', function () {
         var tok = ($('err-issue-token') && $('err-issue-token').value || '').trim();
