@@ -288,12 +288,24 @@ fn collect_system_info() -> String {
     )
 }
 
+/// Reports can end up on a public GitHub page. A failed sign-in even logs whatever was typed as the
+/// username, sometimes a password, so the rest of such a line is dropped rather than parsed.
+fn hide_usernames(log: &str) -> String {
+    const MARKERS: [&str; 4] = ["(user=", "(owner=", " submitted by ", " cleared by "];
+    log.lines()
+        .map(|line| match MARKERS.iter().filter_map(|m| line.find(m).map(|i| i + m.len())).min() {
+            Some(end) => format!("{}<hidden>", &line[..end]),
+            None => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn format_error_issue_body(report: &ErrorReportEntry) -> String {
     let mut body = String::new();
     body.push_str("### Unhandled Exception Report\n\n");
     body.push_str(&format!("- **Source:** `{}`\n", report.source));
-    body.push_str(&format!("- **Reported At:** {}\n", report.created_at));
-    body.push_str(&format!("- **User:** {}\n\n", report.created_by));
+    body.push_str(&format!("- **Reported At:** {}\n\n", report.created_at));
     body.push_str("#### Exception Message\n```\n");
     body.push_str(&scrub_sensitive_text(&report.exception_msg));
     body.push_str("\n```\n\n");
@@ -307,7 +319,7 @@ fn format_error_issue_body(report: &ErrorReportEntry) -> String {
     body.push_str("\n```\n\n");
     if !report.log_excerpt.trim().is_empty() {
         body.push_str("#### Recent Logs (Last 80 lines, scrubbed)\n```\n");
-        body.push_str(&scrub_sensitive_text(&report.log_excerpt));
+        body.push_str(&scrub_sensitive_text(&hide_usernames(&report.log_excerpt)));
         body.push_str("\n```\n");
     }
     body
@@ -2405,6 +2417,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usernames_never_leave_in_error_reports() {
+        let log = "a | Failed sign-in attempt (user=p@ss) word, x): bad\n\
+                   b | User signed in (user=ravi, role=admin)\n\
+                   c | User signed out (user=ravi)\n\
+                   d | Initial store setup completed (owner=ravi)\n\
+                   e | New bug submitted by ravi: ravi says hi\n\
+                   f | Log cleared by ravi\n\
+                   g | Application log cleared by ravi\n\
+                   h | Scheduled daily backup created";
+        let out = hide_usernames(log);
+        assert!(!out.contains("ravi") && !out.contains("p@ss") && !out.contains("word"), "{}", out);
+        assert_eq!(out.lines().count(), 8);
+        assert!(out.ends_with("h | Scheduled daily backup created"));
+    }
 
     #[test]
     fn guarded_survives_a_panic_and_logs_it() {

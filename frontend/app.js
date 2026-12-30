@@ -6227,7 +6227,7 @@
           '<p class="small" style="margin-top:0;">Send this error to GitHub Issues with system information and recent app logs? If you are offline, it is saved and sent later.</p>' +
           '<div class="field" style="margin-bottom:8px;"><label for="ue-title">Summary</label><input id="ue-title" class="input" value="' + esc(title) + '" /></div>' +
           '<div class="field" style="margin-bottom:8px;"><label>Error Details</label><pre class="err-detail-pre">' + esc(msg + (stack ? '\n\n' + stack : '')) + '</pre></div>' +
-          '<div class="small muted">Includes your app username and staff usernames from recent logs. Windows usernames and home folder paths are removed.</div>' +
+          '<div class="small muted">Staff usernames, Windows usernames and home folder paths are removed before sending.</div>' +
         '</div>' +
         '<div class="modal-foot">' +
           '<button type="button" class="btn" id="btn-ue-dismiss">Don\'t Send</button>' +
