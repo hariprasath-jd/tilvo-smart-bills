@@ -32,11 +32,40 @@
     } catch (_) {}
   }
 
-  function tauriInvoke(cmd, args) {
-    return global.__TAURI__.tauri.invoke(cmd, args || {});
+  // Every failed call rejects with an Error that has `isApi`, a readable message, and:
+  //   status  - HTTP status (0 when there was no reply)
+  //   network - true when the billing server could not be reached or did not answer
+  function apiError(message, status, network) {
+    var err = new Error(message);
+    err.isApi = true;
+    err.status = status || 0;
+    err.network = Boolean(network);
+    return err;
   }
 
-  function httpJson(method, path, body) {
+  function sessionExpired(usedToken) {
+    // Ignore late replies that belong to a session which has already ended.
+    if (!usedToken || usedToken !== getToken()) return;
+    setToken('');
+    if (typeof api.onSessionExpired === 'function') api.onSessionExpired();
+  }
+
+  // Tauri commands reject with a plain string.
+  function tauriInvoke(cmd, args) {
+    var tok = args && args.token;
+    return global.__TAURI__.tauri.invoke(cmd, args || {}).catch(function (e) {
+      var msg = typeof e === 'string' ? e : ((e && e.message) || 'The app could not complete this action');
+      var expired = msg === 'Authentication required';
+      if (expired) sessionExpired(tok);
+      throw apiError(msg, expired ? 401 : 0, false);
+    });
+  }
+
+  function wait(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  function fetchOnce(method, path, body, timeoutMs) {
     var headers = {};
     var tok = getToken();
     if (tok) headers['X-Auth-Token'] = tok;
@@ -45,23 +74,57 @@
       headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
     }
+    var timer = null;
+    if (timeoutMs) {
+      var ctrl = new AbortController();
+      opts.signal = ctrl.signal;
+      timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
+    }
     return fetch(path, opts).then(function (res) {
-      return res.text().then(function (txt) {
-        var data = null;
-        try {
-          data = txt ? JSON.parse(txt) : null;
-        } catch (_) {
-          data = null;
-        }
-        if (!res.ok) {
-          var msg = (data && data.error) ? data.error : ('Request failed (' + res.status + ')');
-          var err = new Error(msg);
-          err.status = res.status;
-          throw err;
-        }
-        return data;
-      });
+      return res.text().then(function (txt) { return { res: res, txt: txt }; });
+    }).catch(function () {
+      throw apiError('The billing server is not responding.', 0, true);
+    }).finally(function () {
+      clearTimeout(timer);
+    }).then(function (r) {
+      var data = null;
+      try {
+        data = r.txt ? JSON.parse(r.txt) : null;
+      } catch (_) {
+        data = null;
+      }
+      if (!r.res.ok) {
+        if (r.res.status === 401) sessionExpired(tok);
+        throw apiError((data && data.error) || ('Request failed (' + r.res.status + ')'), r.res.status, false);
+      }
+      return data;
     });
+  }
+
+  // `timeouts` holds one entry per attempt, in ms (0 = no limit). Only calls that are safe to
+  // repeat get more than one. 503 means the server refused before doing any work, so every
+  // call may retry that.
+  function httpJson(method, path, body, timeouts) {
+    var limits = timeouts || (method === 'GET' ? [10000, 30000] : [60000]);
+    var attempt = 0;
+    var busy = 0;
+    function run() {
+      return fetchOnce(method, path, body, limits[attempt]).catch(function (err) {
+        if (err.status === 503 && busy < 3) {
+          busy += 1;
+          return wait(300 * busy).then(run);
+        }
+        if (err.network && attempt + 1 < limits.length) {
+          attempt += 1;
+          return wait(400).then(run);
+        }
+        if (err.network && method !== 'GET' && limits.length === 1) {
+          err.message += ' Check whether your last change was saved before trying again.';
+        }
+        throw err;
+      });
+    }
+    return run();
   }
 
   function qs(params) {
@@ -208,7 +271,7 @@
     },
     importProductsCsv: function (csvText) {
       if (isTauri()) return tauriInvoke('api_import_products_csv', { token: getToken(), csvText: csvText });
-      return httpJson('POST', '/api/products/import-csv', { csv_text: csvText });
+      return httpJson('POST', '/api/products/import-csv', { csv_text: csvText }, [0]);
     },
 
     // Customers
@@ -232,11 +295,11 @@
     // Billing & Sales
     quote: function (payload) {
       if (isTauri()) return tauriInvoke('api_quote', { token: getToken(), payload: payload });
-      return httpJson('POST', '/api/quote', payload);
+      return httpJson('POST', '/api/quote', payload, [10000, 20000]);
     },
     checkout: function (payload) {
       if (isTauri()) return tauriInvoke('api_checkout', { token: getToken(), payload: payload });
-      return httpJson('POST', '/api/checkout', payload);
+      return httpJson('POST', '/api/checkout', payload, [15000, 45000]);
     },
     listSales: function (opts) {
       opts = opts || {};
@@ -488,7 +551,7 @@
     },
     backupDb: function (destDir) {
       if (isTauri()) return tauriInvoke('api_backup_db', { token: getToken(), destDir: destDir || '' });
-      return httpJson('POST', '/api/backup', { dest_dir: destDir || '' }).then(function (r) { return r.backup_path; });
+      return httpJson('POST', '/api/backup', { dest_dir: destDir || '' }, [0]).then(function (r) { return r.backup_path; });
     },
     listBackups: function () {
       if (isTauri()) return Promise.resolve([]);
@@ -504,7 +567,7 @@
     },
     restoreBackup: function (filename, password) {
       if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
-      return httpJson('POST', '/api/backups/restore', { filename: filename, password: password });
+      return httpJson('POST', '/api/backups/restore', { filename: filename, password: password }, [0]);
     },
     deleteBackup: function (filename) {
       if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
@@ -512,7 +575,7 @@
     },
     pickBackupFolder: function () {
       if (isTauri()) return Promise.reject(new Error('Available in standalone desktop launcher'));
-      return httpJson('POST', '/api/backups/pick-folder', {});
+      return httpJson('POST', '/api/backups/pick-folder', {}, [0]);
     },
 
     // User Font Size Preference
@@ -584,7 +647,7 @@
     // Health
     health: function () {
       if (isTauri()) return Promise.resolve({ ok: true });
-      return httpJson('GET', '/api/health');
+      return httpJson('GET', '/api/health', null, [5000]);
     },
 
     // Software Updates
@@ -594,7 +657,7 @@
     },
     checkUpdates: function () {
       if (isTauri()) return Promise.reject(new Error('Auto-update is available in the standalone desktop launcher'));
-      return httpJson('POST', '/api/updates/check', {});
+      return httpJson('POST', '/api/updates/check', {}, [0]);
     },
     saveUpdateSettings: function (payload) {
       if (isTauri()) return Promise.reject(new Error('Auto-update settings are available in the standalone desktop launcher'));
@@ -606,7 +669,7 @@
     },
     installUpdate: function () {
       if (isTauri()) return Promise.reject(new Error('Auto-update install is available in the standalone desktop launcher'));
-      return httpJson('POST', '/api/updates/install', {});
+      return httpJson('POST', '/api/updates/install', {}, [0]);
     }
   };
 

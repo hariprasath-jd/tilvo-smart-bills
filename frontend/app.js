@@ -273,6 +273,10 @@
 
   function toast(msg, kind, action) {
     var box = $('toast-container');
+    // One failure often breaks several requests; say it once.
+    for (var i = 0; i < box.children.length; i += 1) {
+      if (box.children[i].firstChild.textContent === String(msg)) return;
+    }
     var el = document.createElement('div');
     el.className = 'toast ' + (kind || '');
     var txt = document.createElement('span');
@@ -294,7 +298,7 @@
     box.appendChild(el);
     setTimeout(function () {
       if (el.parentNode) el.parentNode.removeChild(el);
-    }, action ? 6000 : 3200);
+    }, action ? 12000 : (kind === 'err' ? 6000 : 3200));
   }
 
   function confirmDialog(message, onOk, opts) {
@@ -352,7 +356,6 @@
   }
 
   function closeModal() {
-    errorPromptOpen = false;
     var root = $('modal-root');
     root.classList.add('hidden');
     root.innerHTML = '';
@@ -655,7 +658,7 @@
     }).catch(function (err) {
       state.updateInstalling = false;
       setRestartStatusBox(statusHost, err.message || 'Update failed', 'err');
-      toast(err.message || 'Update failed', 'err');
+      showError(err, 'Update failed');
       if (btnEl) {
         btnEl.disabled = false;
         btnEl.textContent = orig;
@@ -694,7 +697,7 @@
         renderUpdateUi(newSt);
         closeModal();
         toast('Skipped v' + rel.version, 'ok');
-      }).catch(function (err) { toast(err.message, 'err'); });
+      }).catch(function (err) { showError(err); });
     });
     $('dlg-upd-install').addEventListener('click', function () {
       runInstallUpdate($('dlg-upd-install'));
@@ -750,10 +753,11 @@
   }
 
   function enterApp(user, settings, dbPath, demoMode, meta) {
+    var resumeBill = state.expiredUserId === user.id && state.cart.length > 0;
     state.user = user;
     state.settings = settings;
     state.dbPath = (user && user.role === 'superadmin' && dbPath) ? dbPath : '';
-    state.taxInclusive = Boolean(settings.tax_inclusive);
+    state.taxInclusive = resumeBill ? state.expiredTaxInclusive : Boolean(settings.tax_inclusive);
     if (demoMode !== undefined) applyDemoBadge(demoMode);
     if (meta) applyAppMeta(meta);
     applyAppSize(loadSavedAppSize(user), false);
@@ -803,6 +807,8 @@
     if ($('exp-from')) $('exp-from').value = '';
     if ($('exp-to')) $('exp-to').value = '';
 
+    if (state.expiredUserId && !resumeBill) clearCart(false); // never hand a bill to another user
+    state.expiredUserId = null;
     updateToggleButtons();
     state.activeView = 'pos';
     if ($('app-page-title')) $('app-page-title').textContent = VIEW_TITLES.pos;
@@ -817,6 +823,7 @@
     });
     loadCoreData().then(function () {
       switchView('pos');
+      if (resumeBill) refreshCartQuote();
       refreshTopbarShift();
       refreshRefundRequestBadge();
       setTimeout(function () { if ($('pos-search')) $('pos-search').focus(); }, 60);
@@ -854,7 +861,7 @@
       renderCustomerDropdown();
       renderCartTabs();
     }).catch(function (err) {
-      toast(err.message || 'Failed to load store data', 'err');
+      showError(err, 'Failed to load store data');
     });
   }
 
@@ -1117,6 +1124,7 @@
 
   function clearCart(keepHoldId) {
     state.cart = [];
+    state.unconfirmedCheckoutId = null;
     state.discountType = 'none';
     state.discountValue = 0;
     state.lastQuote = null;
@@ -1144,6 +1152,7 @@
   }
 
   function loadHeldIntoCart(held) {
+    state.unconfirmedCheckoutId = null;
     state.editingSaleId = null;
     state.editingInvoiceNo = '';
     state.editingNotes = '';
@@ -1250,7 +1259,7 @@
           return refreshHeldTabs();
         }).then(function () {
           toast('Loaded ' + found.hold_code, 'ok');
-        }).catch(function (err) { toast(err.message, 'err'); });
+        }).catch(function (err) { showError(err); });
       });
     });
     strip.querySelectorAll('[data-tab-discard]').forEach(function (x) {
@@ -1265,7 +1274,7 @@
             return refreshHeldTabs();
           }).then(function () {
             toast('Held bill discarded');
-          }).catch(function (err) { toast(err.message, 'err'); });
+          }).catch(function (err) { showError(err); });
         }, { title: 'Discard Held Bill', okLabel: 'Discard' });
       });
     });
@@ -1338,7 +1347,7 @@
       state.lastQuote = null;
       if ($('btn-cart-pay')) $('btn-cart-pay').disabled = true;
       renderQuoteSummary(null);
-      toast(err.message || 'Quote failed', 'err');
+      showError(err, 'Quote failed');
       return null;
     });
   }
@@ -1574,7 +1583,7 @@
         }
       });
     }).catch(function (err) {
-      toast(err.message, 'err');
+      showError(err);
     }).finally(function () {
       if (holdBtn) holdBtn.disabled = false;
     });
@@ -1605,7 +1614,7 @@
     var savedPartialAmt = '0';
     var savedPartialMethod = 'cash';
     var savedNotes = prefill.notes != null ? prefill.notes : (isEdit ? (state.editingNotes || '') : '');
-    var clientRequestId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+    var clientRequestId = (!isEdit && state.unconfirmedCheckoutId) || 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
 
     // STEP 1: Printable Bill / Estimation Preview FIRST (before payment)
     var noGst = Boolean(state.noGst);
@@ -1935,15 +1944,41 @@
               client_request_id: clientRequestId
             }, basePayload));
 
+        var expectedTotal = state.lastQuote ? state.lastQuote.grand_total_paise : null;
         reqPromise.then(function (sale) {
-          clearCart(false);
+          // A retry returns the bill saved the first time. Keep a cart that was changed since then.
+          var retried = !isEdit && Boolean(state.unconfirmedCheckoutId);
+          var changed = retried && expectedTotal !== null && sale.grand_total_paise !== expectedTotal;
+          state.unconfirmedCheckoutId = null;
+          if (!changed) clearCart(false);
           loadCoreData();
-          openReceiptModal(sale, selectedPaper);
-          toast((isEdit ? 'Updated invoice ' : 'Saved invoice ') + sale.invoice_no, 'ok');
-        }).catch(function (err) {
-          $('confirm-pay-btn').disabled = false;
-          toast(err.message, 'err');
-        });
+          if (changed) {
+            toast('Invoice ' + sale.invoice_no + ' was already saved for ' + money(sale.grand_total_paise) + ' before you changed this bill. Remove the items already billed.', 'warn', { label: 'OK', onClick: function () {} });
+          } else if (retried && sale.payment_method !== method) {
+            toast('Invoice ' + sale.invoice_no + ' was already saved as ' + sale.payment_method.toUpperCase(), 'warn');
+          } else {
+            toast((isEdit ? 'Updated invoice ' : 'Saved invoice ') + sale.invoice_no, 'ok');
+          }
+          try {
+            openReceiptModal(sale, selectedPaper);
+          } catch (e) {
+            // The bill is saved. Do not let a display fault look like a failed payment.
+            closeModal();
+            toast('Invoice ' + sale.invoice_no + ' is saved, but its receipt could not be shown. Print it from Invoices.', 'warn');
+            handleCrash(e && e.message, e && e.stack);
+          }
+        }, function (err) {
+          if ($('confirm-pay-btn')) $('confirm-pay-btn').disabled = false;
+          if (err && err.network && !isEdit) {
+            // It may have been saved. Reusing this id means trying again cannot bill twice.
+            state.unconfirmedCheckoutId = clientRequestId;
+            showConnectionProblem();
+            toast('No reply from the billing server. Wait until it reconnects, then save again - this bill will not be charged twice.', 'err', { label: 'OK', onClick: function () {} });
+            return;
+          }
+          if (err && err.status >= 400 && err.status < 500) state.unconfirmedCheckoutId = null;
+          showError(err);
+        }).catch(showError);
       });
     }
 
@@ -2033,7 +2068,7 @@
               toast('Held bill discarded');
             }).catch(function (err) {
               btn.disabled = false;
-              toast(err.message || 'Failed to discard held bill', 'err');
+              showError(err, 'Failed to discard held bill');
             });
           }, { title: 'Discard Held Bill', okLabel: 'Discard' });
         });
@@ -2051,12 +2086,12 @@
             refreshHeldTabs();
             toast('Resumed ' + found.hold_code, 'ok');
           }).catch(function (err) {
-            toast(err.message || 'Failed to resume held bill', 'err');
+            showError(err, 'Failed to resume held bill');
           });
         });
       });
     }).catch(function (err) {
-      toast(err.message || 'Failed to load held bills', 'err');
+      showError(err, 'Failed to load held bills');
     });
   }
 
@@ -2148,12 +2183,12 @@
         b.addEventListener('click', function () {
           api.getSale(Number(b.getAttribute('data-rr-view-sale'))).then(function (sale) {
             openReceiptModal(sale);
-          }).catch(function (err) { toast(err.message, 'err'); });
+          }).catch(function (err) { showError(err); });
         });
       });
       refreshRefundRequestBadge();
     }).catch(function (err) {
-      toast(err.message || 'Failed to load refund requests', 'err');
+      showError(err, 'Failed to load refund requests');
     });
   }
 
@@ -2225,7 +2260,7 @@
         toast('Refund request submitted for Admin approval', 'ok');
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -2291,7 +2326,7 @@
       }).catch(function (err) {
         if (btnA) btnA.disabled = false;
         if (btnR) btnR.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     }
     $('btn-rv-approve').addEventListener('click', function () { submitReview(true); });
@@ -2360,7 +2395,7 @@
         toast('Partial return processed (' + rec.return_no + ')', 'ok');
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -2397,7 +2432,7 @@
         toast('Invoice ' + sale.invoice_no + ' voided & stock restored', 'ok');
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -2478,7 +2513,7 @@
         b.addEventListener('click', function () {
           api.getSale(Number(b.getAttribute('data-view-sale'))).then(function (sale) {
             openReceiptModal(sale);
-          }).catch(function (err) { toast(err.message, 'err'); });
+          }).catch(function (err) { showError(err); });
         });
       });
 
@@ -2500,6 +2535,7 @@
           api.getSale(saleId).then(function (sale) {
             return autoParkCurrentIfNeeded().then(function () { return sale; });
           }).then(function (sale) {
+            state.unconfirmedCheckoutId = null;
             state.resumedHoldId = null;
             state.editingSaleId = sale.id;
             state.editingInvoiceNo = sale.invoice_no;
@@ -2551,7 +2587,7 @@
               var suffix = (state.user && state.user.role === 'cashier') ? ' (cashier edit window: 1 hr)' : '';
               toast('Editing ' + sale.invoice_no + suffix, 'ok');
             }
-          }).catch(function (err) { toast(err.message, 'err'); });
+          }).catch(function (err) { showError(err); });
         });
       });
 
@@ -2559,7 +2595,7 @@
         b.addEventListener('click', function () {
           api.getSale(Number(b.getAttribute('data-req-refund'))).then(function (sale) {
             openRequestRefundModal(sale);
-          }).catch(function (err) { toast(err.message, 'err'); });
+          }).catch(function (err) { showError(err); });
         });
       });
 
@@ -2567,7 +2603,7 @@
         b.addEventListener('click', function () {
           api.getSale(Number(b.getAttribute('data-return-sale'))).then(function (sale) {
             openPartialReturnModal(sale);
-          }).catch(function (err) { toast(err.message, 'err'); });
+          }).catch(function (err) { showError(err); });
         });
       });
 
@@ -2575,7 +2611,7 @@
         b.addEventListener('click', function () {
           api.getSale(Number(b.getAttribute('data-void-sale'))).then(function (sale) {
             openVoidModal(sale);
-          }).catch(function (err) { toast(err.message, 'err'); });
+          }).catch(function (err) { showError(err); });
         });
       });
 
@@ -2619,7 +2655,7 @@
               toast('Invoice ' + no + ' refunded' + cn + ' & stock restored', 'ok');
             }).catch(function (err) {
               refBtn.disabled = false;
-              toast(err.message, 'err');
+              showError(err);
             });
           });
         });
@@ -2630,11 +2666,11 @@
           var id = Number(b.getAttribute('data-repurchase-sale'));
           api.getSale(id).then(function (sale) {
             openRepurchaseModal(sale);
-          }).catch(function (err) { toast(err.message, 'err'); });
+          }).catch(function (err) { showError(err); });
         });
       });
     }).catch(function (err) {
-      toast(err.message || 'Failed to load invoices', 'err');
+      showError(err, 'Failed to load invoices');
     });
   }
 
@@ -2770,7 +2806,7 @@
         toast('Created repurchase invoice ' + newSale.invoice_no, 'ok');
       }).catch(function (err) {
         $('btn-confirm-repurchase').disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -2869,7 +2905,7 @@
         });
       });
     }).catch(function (err) {
-      toast(err.message || 'Failed to load stock-in bills', 'err');
+      showError(err, 'Failed to load stock-in bills');
     });
   }
 
@@ -2925,7 +2961,7 @@
         else loadSuppliersPage();
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
     if (editing) {
@@ -2935,7 +2971,7 @@
             closeModal();
             toast('Supplier removed');
             switchView('suppliers');
-          }).catch(function (err) { toast(err.message, 'err'); });
+          }).catch(function (err) { showError(err); });
         }, { title: 'Delete Supplier', okLabel: 'Delete' });
       });
     }
@@ -3023,7 +3059,7 @@
         if (typeof onSaved === 'function') onSaved();
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -3090,7 +3126,7 @@
         if (typeof onSaved === 'function') onSaved();
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -3156,7 +3192,7 @@
         });
       });
     }).catch(function (err) {
-      toast(err.message || 'Failed to load suppliers', 'err');
+      showError(err, 'Failed to load suppliers');
     });
   }
 
@@ -3211,10 +3247,10 @@
           loadSupplierDetailView(supplierId);
         }).catch(function (err) {
           btn.disabled = false;
-          toast(err.message, 'err');
+          showError(err);
         });
       });
-    }).catch(function (err) { toast(err.message, 'err'); });
+    }).catch(function (err) { showError(err); });
   }
 
   function loadSupplierDetailView(supplierId) {
@@ -3269,7 +3305,7 @@
               api.unlinkSupplierProduct(s.id, Number(b.getAttribute('data-sd-unlink'))).then(function () {
                 toast('Product unlinked');
                 loadSupplierDetailView(s.id);
-              }).catch(function (err) { toast(err.message, 'err'); });
+              }).catch(function (err) { showError(err); });
             }, { title: 'Unlink Product', okLabel: 'Unlink' });
           });
         });
@@ -3378,14 +3414,14 @@
                 api.voidSupplierPayment({ payment_id: pid, reason: reason }).then(function () {
                   toast('Supplier payment voided', 'ok');
                   loadSupplierDetailView(s.id);
-                }).catch(function (err) { toast(err.message, 'err'); });
+                }).catch(function (err) { showError(err); });
               }
             );
           });
         });
       }
     }).catch(function (err) {
-      toast(err.message || 'Failed to load supplier details', 'err');
+      showError(err, 'Failed to load supplier details');
       switchView('suppliers');
     });
   }
@@ -3663,10 +3699,10 @@
           toast('Stock-in bill ' + rec.bill_no + ' saved (' + rec.item_count + ' item(s) added to stock)', 'ok');
         }).catch(function (err) {
           btn.disabled = false;
-          toast(err.message, 'err');
+          showError(err);
         });
       });
-    }).catch(function (err) { toast(err.message, 'err'); });
+    }).catch(function (err) { showError(err); });
   }
 
   function promptReasonModal(title, description, confirmLabel, onConfirm) {
@@ -3755,7 +3791,7 @@
                 toast('Stock-in bill ' + p.bill_no + ' voided', 'ok');
               }).catch(function (err) {
                 enable();
-                toast(err.message, 'err');
+                showError(err);
               });
             }
           );
@@ -3779,13 +3815,13 @@
                 openStockPurchaseDetailModal(p.id);
               }).catch(function (err) {
                 enable();
-                toast(err.message, 'err');
+                showError(err);
               });
             }
           );
         });
       });
-    }).catch(function (err) { toast(err.message, 'err'); });
+    }).catch(function (err) { showError(err); });
   }
 
   function openStockPurchasePayModal(p) {
@@ -3825,7 +3861,7 @@
         toast('Supplier payment recorded', 'ok');
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -3875,7 +3911,7 @@
           );
         }).join('');
       }).catch(function (err) {
-        toast(err.message || 'Failed to load stock movements', 'err');
+        showError(err, 'Failed to load stock movements');
       });
       return;
     }
@@ -3931,7 +3967,7 @@
         });
       });
     }).catch(function (err) {
-      toast(err.message || 'Failed to load inventory', 'err');
+      showError(err, 'Failed to load inventory');
     });
   }
 
@@ -4017,7 +4053,7 @@
         });
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -4191,7 +4227,7 @@
         }
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
     if (editing) {
@@ -4205,7 +4241,7 @@
             toast('Product archived');
           }).catch(function (err) {
             delBtn.disabled = false;
-            toast(err.message, 'err');
+            showError(err);
           });
         }, { title: 'Archive Product', okLabel: 'Archive' });
       });
@@ -4260,7 +4296,7 @@
       }).catch(function (err) {
         btn.disabled = false;
         btn.textContent = 'Import Now';
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -4334,7 +4370,7 @@
         if (typeof onDone === 'function') onDone(updated);
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -4399,7 +4435,7 @@
         });
       });
     }).catch(function (err) {
-      toast(err.message || 'Failed to load customers', 'err');
+      showError(err, 'Failed to load customers');
     });
   }
 
@@ -4468,7 +4504,7 @@
           }).join('');
           stb.querySelectorAll('[data-cd-receipt]').forEach(function (b) {
             b.addEventListener('click', function () {
-              api.getSale(Number(b.getAttribute('data-cd-receipt'))).then(function (sale) { openReceiptModal(sale); }).catch(function (err) { toast(err.message, 'err'); });
+              api.getSale(Number(b.getAttribute('data-cd-receipt'))).then(function (sale) { openReceiptModal(sale); }).catch(function (err) { showError(err); });
             });
           });
           stb.querySelectorAll('[data-cd-pay]').forEach(function (b) {
@@ -4520,7 +4556,7 @@
                     loadCustomerDetailView(state.selectedCustomerId);
                   }).catch(function (err) {
                     enable();
-                    toast(err.message, 'err');
+                    showError(err);
                   });
                 }
               );
@@ -4529,7 +4565,7 @@
         }
       }
     }).catch(function (err) {
-      toast(err.message || 'Failed to load customer details', 'err');
+      showError(err, 'Failed to load customer details');
       switchView('customers');
     });
   }
@@ -4576,7 +4612,7 @@
         toast(editing ? 'Customer updated' : 'Customer added', 'ok');
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
     if (editing && isAdmin()) {
@@ -4590,7 +4626,7 @@
             toast('Customer deleted');
           }).catch(function (err) {
             delBtn.disabled = false;
-            toast(err.message, 'err');
+            showError(err);
           });
         }, { title: 'Delete Customer', okLabel: 'Delete' });
       });
@@ -4655,7 +4691,7 @@
             toast('Shift opened', 'ok');
           }).catch(function (err) {
             btn.disabled = false;
-            toast(err.message, 'err');
+            showError(err);
           });
         });
         return;
@@ -4711,7 +4747,7 @@
           toast('Cash movement recorded', 'ok');
         }).catch(function (err) {
           btn.disabled = false;
-          toast(err.message, 'err');
+          showError(err);
         });
       });
       $('btn-sh-close').addEventListener('click', function () {
@@ -4730,11 +4766,11 @@
           if (state.activeView === 'reports' && state.repTab === 'shifts') loadShiftHistoryView();
         }).catch(function (err) {
           btn.disabled = false;
-          toast(err.message, 'err');
+          showError(err);
         });
       });
     }).catch(function (err) {
-      toast(err.message || 'Failed to load shift', 'err');
+      showError(err, 'Failed to load shift');
     });
   }
 
@@ -4787,7 +4823,7 @@
               loadDayEndView();
             }).catch(function (err) {
               btn.disabled = false;
-              toast(err.message, 'err');
+              showError(err);
             });
             }, { title: 'Close & Lock Day', okLabel: 'Close Day' });
           });
@@ -4812,7 +4848,7 @@
           : '<tr><td colspan="9" class="text-center muted" style="padding:20px;">No closed days yet.</td></tr>';
       }
     }).catch(function (err) {
-      toast(err.message || 'Failed to load Day-End Z-Report', 'err');
+      showError(err, 'Failed to load Day-End Z-Report');
     });
   }
 
@@ -4843,7 +4879,7 @@
           }).join('')
         : '<tr><td colspan="9" class="text-center muted" style="padding:20px;">No shift records yet.</td></tr>';
     }).catch(function (err) {
-      toast(err.message || 'Failed to load shifts', 'err');
+      showError(err, 'Failed to load shifts');
     });
   }
 
@@ -4909,7 +4945,7 @@
           }).join('')
         : '<tr><td colspan="3" class="text-center muted">No items sold in range</td></tr>';
     }).catch(function (err) {
-      toast(err.message || 'Failed to load sales report', 'err');
+      showError(err, 'Failed to load sales report');
     });
   }
 
@@ -5028,12 +5064,12 @@
               toast('Expense deleted');
             }).catch(function (err) {
               b.disabled = false;
-              toast(err.message, 'err');
+              showError(err);
             });
           }, { title: 'Delete Expense', okLabel: 'Delete' });
         });
       });
-    }).catch(function (err) { toast(err.message, 'err'); });
+    }).catch(function (err) { showError(err); });
   }
 
   function openExpensePaymentModal(exp) {
@@ -5073,7 +5109,7 @@
         toast('Paid ' + money(amtP) + ' (remaining: ' + money(updated.balance_due_paise) + ')', 'ok');
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -5118,13 +5154,13 @@
                 openExpenseHistoryModal(updated);
               }).catch(function (err) {
                 enable();
-                toast(err.message, 'err');
+                showError(err);
               });
             }
           );
         });
       });
-    }).catch(function (err) { toast(err.message, 'err'); });
+    }).catch(function (err) { showError(err); });
   }
 
   function openExpenseModal(exp) {
@@ -5214,7 +5250,7 @@
         toast(editing ? 'Expense bill updated' : 'Expense bill saved', 'ok');
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -5286,12 +5322,12 @@
               toast('Category deleted');
             }).catch(function (err) {
               b.disabled = false;
-              toast(err.message, 'err');
+              showError(err);
             });
           }, { title: 'Delete Category', okLabel: 'Delete' });
         });
       });
-    }).catch(function (err) { toast(err.message, 'err'); });
+    }).catch(function (err) { showError(err); });
   }
 
   function openCategoryModal(cat) {
@@ -5326,7 +5362,7 @@
         toast(editing ? 'Category renamed' : 'Category added', 'ok');
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -5393,12 +5429,12 @@
               toast('User "' + uname + '" deleted', 'ok');
             }).catch(function (err) {
               cBtn.disabled = false;
-              toast(err.message, 'err');
+              showError(err);
             });
           });
         });
       });
-    }).catch(function (err) { toast(err.message, 'err'); });
+    }).catch(function (err) { showError(err); });
   }
 
   function openUserModal(u) {
@@ -5467,7 +5503,7 @@
         toast(editing ? 'User updated' : 'User created', 'ok');
       }).catch(function (err) {
         btn.disabled = false;
-        toast(err.message, 'err');
+        showError(err);
       });
     });
   }
@@ -5483,7 +5519,7 @@
           'Effective folder: ' + (cfg.effective_dir || '-') +
           (cfg.last_date ? ' | Last daily backup: ' + cfg.last_date + (cfg.last_status ? ' (' + cfg.last_status + ')' : '') : ' | Last daily backup: Pending');
       }
-    }).catch(function (err) { toast(err.message, 'err'); });
+    }).catch(function (err) { showError(err); });
 
     api.listBackups().then(function (list) {
       var tb = $('backups-tbody');
@@ -5526,11 +5562,11 @@
               closeModal();
               loadBackupsView();
               toast('Backup deleted', 'ok');
-            }).catch(function (err) { toast(err.message, 'err'); });
+            }).catch(function (err) { showError(err); });
           });
         });
       });
-    }).catch(function (err) { toast(err.message, 'err'); });
+    }).catch(function (err) { showError(err); });
   }
 
   function openRestoreModal(filename) {
@@ -5568,7 +5604,7 @@
       }).catch(function (err) {
         btn.disabled = false;
         btn.textContent = 'Verify & Restore';
-        toast(err.message || 'Restore failed', 'err');
+        showError(err, 'Restore failed');
       });
     });
   }
@@ -5614,7 +5650,7 @@
           b.addEventListener('click', function () {
             api.updateFeedbackStatus(Number(b.getAttribute('data-fb-toggle')), b.getAttribute('data-fb-next'))
               .then(function () { loadFeedbackView(); toast('Status updated', 'ok'); })
-              .catch(function (err) { toast(err.message, 'err'); });
+              .catch(function (err) { showError(err); });
           });
         });
         tb.querySelectorAll('[data-fb-del]').forEach(function (b) {
@@ -5623,12 +5659,12 @@
               b.disabled = true;
               api.deleteFeedback(Number(b.getAttribute('data-fb-del')))
                 .then(function () { loadFeedbackView(); toast('Report deleted', 'ok'); })
-                .catch(function (err) { b.disabled = false; toast(err.message, 'err'); });
+                .catch(function (err) { b.disabled = false; showError(err); });
             }, { title: 'Delete Feedback', okLabel: 'Delete' });
           });
         });
       }
-    }).catch(function (err) { toast(err.message, 'err'); });
+    }).catch(function (err) { showError(err); });
   }
 
   function parseLogLine(rawLine) {
@@ -5723,7 +5759,7 @@
           ' | Showing ' + res.showing_lines + ' of ' + res.total_lines + ' lines';
       }
       renderLogsContent();
-    }).catch(function (err) { toast(err.message, 'err'); });
+    }).catch(function (err) { showError(err); });
   }
 
   function applyLogsSubTabVisibility() {
@@ -5782,7 +5818,7 @@
           '</tr>'
         );
       }).join('');
-    }).catch(function (err) { toast(err.message, 'err'); });
+    }).catch(function (err) { showError(err); });
   }
 
   function loadErrorReportsView() {
@@ -5827,7 +5863,7 @@
             if (u.status === 'sent') toast('Issue submitted to GitHub!', 'ok');
             else if (u.status === 'manual') toast('Ready to open in GitHub browser', 'warn');
             else toast('Still queued: ' + (u.last_error || 'offline'), 'warn');
-          }).catch(function (err) { b.disabled = false; toast(err.message, 'err'); });
+          }).catch(function (err) { b.disabled = false; showError(err); });
         });
       });
       tb.querySelectorAll('[data-err-open]').forEach(function (b) {
@@ -5846,76 +5882,163 @@
             api.deleteErrorReport(Number(b.getAttribute('data-err-del'))).then(function () {
               loadErrorReportsView();
               toast('Error report deleted');
-            }).catch(function (err) { toast(err.message, 'err'); });
+            }).catch(function (err) { showError(err); });
           }, { title: 'Delete Error Report', okLabel: 'Delete' });
         });
       });
-    }).catch(function (err) { toast(err.message, 'err'); });
+    }).catch(function (err) { showError(err); });
   }
 
-  var errorPromptOpen = false;
-  function openUnhandledErrorModal(errInfo) {
-    if (errorPromptOpen || state.updateInstalling) return;
-    if (!state.user) return;
-    errorPromptOpen = true;
-    var title = String(errInfo.title || 'Unexpected Application Error').slice(0, 160);
-    var msg = String(errInfo.message || 'Unknown error');
-    var stack = String(errInfo.stack || '');
+  // ---------------------------------------------------------------------------
+  // Error handling
+  // ---------------------------------------------------------------------------
+
+  var recentCrashes = {};
+  var connectionTimer = null;
+
+  // Show any failure caught by a .catch(). Expected errors show their own message;
+  // programming errors are never shown raw to the user.
+  function showError(err, fallback) {
+    if (err && err.isApi) {
+      if (err.status === 401 && !state.user) return; // the sign-in screen already explains it
+      if (err.network) showConnectionProblem();
+      toast(err.message || fallback || 'Something went wrong', 'err');
+      return;
+    }
+    if (err instanceof TypeError || err instanceof ReferenceError || err instanceof RangeError || err instanceof SyntaxError) {
+      if (window.console && console.error) console.error(err);
+      handleCrash(err.message, err.stack);
+      return;
+    }
+    toast((err && err.message) || fallback || 'Something went wrong', 'err');
+  }
+
+  // A bug in the app itself. Never touches the open window, so a bill or payment in
+  // progress survives. The same fault is announced at most once a minute.
+  function handleCrash(message, stack) {
+    if (state.updateInstalling) return;
+    var msg = String(message || 'Unknown error');
+    var now = Date.now();
+    if (recentCrashes[msg] && now - recentCrashes[msg] < 60000) return;
+    recentCrashes[msg] = now;
+    toast(
+      'Something went wrong, but you can keep working. If this screen looks wrong, open it again.',
+      'err',
+      state.user ? { label: 'Report', onClick: function () { openErrorReportDialog(msg, String(stack || '')); } } : null
+    );
+  }
+
+  function openErrorReportDialog(msg, stack) {
+    if ($('error-report-overlay') || !state.user) return;
+    var title = msg.slice(0, 160);
     var sysInfo = 'UserAgent: ' + (navigator.userAgent || 'unknown') +
       '\nView: ' + (state.activeView || 'unknown') +
       '\nApp Version: v' + (state.appVersion || '2.0.2') +
       '\nEdition: ' + (state.appEdition || 'retail') + ' (' + (state.appArch || 'x64') + ')';
-    openModal(
-      '<div class="modal-head"><h3>Unexpected Error Occurred</h3><button type="button" class="btn btn-ghost btn-sm" id="btn-err-modal-close">' + ICONS.close + '</button></div>' +
-      '<div class="modal-body">' +
-        '<p class="small" style="margin-top:0;">Tilvo Smart Bills encountered an unhandled error. Would you like to send a diagnostic report to GitHub Issues (with error details, system info, and recent logs)? If you are offline, it will be saved securely and retried automatically once internet returns.</p>' +
-        '<div class="field" style="margin-bottom:8px;"><label>Summary</label><input id="ue-title" class="input" value="' + esc(title) + '" /></div>' +
-        '<div class="field" style="margin-bottom:8px;"><label>Error Details</label><pre class="err-detail-pre">' + esc(msg + (stack ? '\n\n' + stack : '')) + '</pre></div>' +
-        '<div class="small muted">Note: No passwords, customer data, or encryption keys are attached. Diagnostic text is scrubbed for local usernames and home paths before sending.</div>' +
-      '</div>' +
-      '<div class="modal-foot">' +
-        '<button type="button" class="btn" id="btn-ue-dismiss">Don\'t Send</button>' +
-        '<button type="button" class="btn btn-primary" id="btn-ue-send">Send Issue Report</button>' +
-      '</div>'
-    );
-    function closeErrModal() {
-      errorPromptOpen = false;
-      closeModal();
+    var ov = document.createElement('div');
+    ov.id = 'error-report-overlay';
+    ov.className = 'modal-backdrop error-report-overlay';
+    ov.innerHTML =
+      '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="ue-heading">' +
+        '<div class="modal-head"><h3 id="ue-heading">Report a Problem</h3><button type="button" class="btn btn-ghost btn-sm" id="btn-ue-close" aria-label="Close">' + ICONS.close + '</button></div>' +
+        '<div class="modal-body">' +
+          '<p class="small" style="margin-top:0;">Send this error to GitHub Issues with system information and recent app logs? If you are offline, it is saved and sent later.</p>' +
+          '<div class="field" style="margin-bottom:8px;"><label for="ue-title">Summary</label><input id="ue-title" class="input" value="' + esc(title) + '" /></div>' +
+          '<div class="field" style="margin-bottom:8px;"><label>Error Details</label><pre class="err-detail-pre">' + esc(msg + (stack ? '\n\n' + stack : '')) + '</pre></div>' +
+          '<div class="small muted">Includes your app username and staff usernames from recent logs. Windows usernames and home folder paths are removed.</div>' +
+        '</div>' +
+        '<div class="modal-foot">' +
+          '<button type="button" class="btn" id="btn-ue-dismiss">Don\'t Send</button>' +
+          '<button type="button" class="btn btn-primary" id="btn-ue-send">Send Issue Report</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(ov);
+    function close() {
+      document.removeEventListener('keydown', onKey, true);
+      if (ov.parentNode) ov.parentNode.removeChild(ov);
     }
-    if ($('btn-err-modal-close')) $('btn-err-modal-close').addEventListener('click', closeErrModal);
-    if ($('btn-ue-dismiss')) $('btn-ue-dismiss').addEventListener('click', closeErrModal);
-    if ($('btn-ue-send')) {
-      $('btn-ue-send').addEventListener('click', function () {
-        var btn = $('btn-ue-send');
-        btn.disabled = true;
-        btn.textContent = 'Checking Internet & Sending...';
-        api.submitErrorReport({
-          title: $('ue-title').value || title,
-          exception_msg: msg,
-          stack_or_context: stack,
-          source: 'frontend',
-          system_info: sysInfo,
-          log_excerpt: '',
-          submit_now: true
-        }).then(function (rep) {
-          errorPromptOpen = false;
-          closeModal();
-          if (rep.status === 'sent') {
-            toast('Issue reported to GitHub successfully!', 'ok');
-          } else if (rep.status === 'manual' && rep.issue_url) {
-            toast('Saved report. Opening GitHub New Issue page...', 'ok');
-            api.openErrorIssueUrl(rep.issue_url).catch(function () {});
-          } else {
-            toast('Offline - saved in DB queue and will auto-retry when internet connects.', 'warn');
-          }
-        }).catch(function (err) {
-          btn.disabled = false;
-          btn.textContent = 'Send Issue Report';
-          toast(err.message || 'Could not queue error report', 'err');
-        });
+    function onKey(e) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); }
+    }
+    document.addEventListener('keydown', onKey, true);
+    $('btn-ue-close').addEventListener('click', close);
+    $('btn-ue-dismiss').addEventListener('click', close);
+    $('btn-ue-send').addEventListener('click', function () {
+      var btn = $('btn-ue-send');
+      btn.disabled = true;
+      btn.textContent = 'Sending...';
+      api.submitErrorReport({
+        title: $('ue-title').value || title,
+        exception_msg: msg,
+        stack_or_context: stack,
+        source: 'frontend',
+        system_info: sysInfo,
+        log_excerpt: '',
+        submit_now: true
+      }).then(function (rep) {
+        close();
+        if (rep.status === 'sent') {
+          toast('Issue reported to GitHub successfully!', 'ok');
+        } else if (rep.status === 'manual' && rep.issue_url) {
+          toast('Saved report. Opening GitHub New Issue page...', 'ok');
+          api.openErrorIssueUrl(rep.issue_url).catch(function () {});
+        } else {
+          toast('Report saved. It will be sent when internet is available.', 'warn');
+        }
+      }).catch(function (err) {
+        btn.disabled = false;
+        btn.textContent = 'Send Issue Report';
+        toast((err && err.message) || 'Could not save the report', 'err');
+      });
+    });
+    $('btn-ue-send').focus();
+  }
+
+  // Banner shown while the billing server cannot be reached. Checks until it is back.
+  function showConnectionProblem() {
+    if (state.updateInstalling || connectionTimer) return;
+    var bar = document.createElement('div');
+    bar.id = 'connection-banner';
+    bar.className = 'connection-banner';
+    bar.setAttribute('role', 'alert');
+    bar.textContent = 'Billing server is not responding. Keep this window open - reconnecting...';
+    document.body.insertBefore(bar, document.body.firstChild);
+
+    function check() {
+      if (state.updateInstalling) return done();
+      api.health().then(function () {
+        done();
+        toast('Connected again', 'ok');
+        if (!state.user) startApp();
+        else if (state.cart.length) refreshCartQuote();
+        else loadCoreData();
+      }).catch(function (err) {
+        if (err && err.status === 403) {
+          // The server restarted with a new app key, so this window can no longer sign in to it.
+          bar.textContent = 'Tilvo Smart Bills was restarted. Close this window and open the app again.';
+        }
+        connectionTimer = setTimeout(check, 3000);
       });
     }
+    function done() {
+      connectionTimer = null;
+      if (bar.parentNode) bar.parentNode.removeChild(bar);
+    }
+    connectionTimer = setTimeout(check, 2000);
   }
+
+  // The session ended while someone was working: sign in again, keeping the open bill.
+  api.onSessionExpired = function () {
+    if (!state.user) return;
+    state.expiredUserId = state.user.id;
+    state.expiredTaxInclusive = state.taxInclusive;
+    closeModal();
+    showLogin();
+    $('login-error').textContent = state.cart.length
+      ? 'Your session has ended. Sign in again to continue - your open bill is kept.'
+      : 'Your session has ended. Please sign in again.';
+    $('login-error').classList.remove('hidden');
+  };
 
   // ---------------------------------------------------------------------------
   // Event Binding
@@ -5989,7 +6112,8 @@
         state.updateInstallPollTimer = null;
       }
       state.updateInstalling = false;
-      api.logout().finally(function () {
+      // Sign out on this screen even if the server cannot be told.
+      api.logout().catch(function () {}).then(function () {
         closeModal();
         state.dbPath = '';
         state.settings = null;
@@ -6285,7 +6409,7 @@
       api.exportSalesCsv(f, t).then(function (csv) {
         downloadCsv('tilvosmartbills_sales.csv', csv);
         toast('Sales CSV downloaded', 'ok');
-      }).catch(function (err) { toast(err.message, 'err'); });
+      }).catch(function (err) { showError(err); });
     });
 
     // Inventory
@@ -6304,7 +6428,7 @@
       api.exportProductsCsv().then(function (csv) {
         downloadCsv('tilvosmartbills_products.csv', csv);
         toast('Products CSV downloaded', 'ok');
-      }).catch(function (err) { toast(err.message, 'err'); });
+      }).catch(function (err) { showError(err); });
     });
     if ($('btn-po-filter')) $('btn-po-filter').addEventListener('click', loadStockPurchasesView);
     if ($('po-search')) $('po-search').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadStockPurchasesView(); });
@@ -6340,7 +6464,7 @@
         var suffix = f && t ? (f + '_to_' + t) : (f || t || todayIso());
         downloadCsv('tilvosmartbills_gst_sales_' + suffix + '.csv', csv);
         toast('Report CSV downloaded', 'ok');
-      }).catch(function (err) { toast(err.message, 'err'); });
+      }).catch(function (err) { showError(err); });
     });
 
     // Expenses (Admin Only)
@@ -6355,7 +6479,7 @@
       api.exportExpensesCsv(f, t).then(function (csv) {
         downloadCsv('tilvosmartbills_expenses.csv', csv);
         toast('Expenses CSV downloaded', 'ok');
-      }).catch(function (err) { toast(err.message, 'err'); });
+      }).catch(function (err) { showError(err); });
     });
 
     // Appearance preferences (Text Size saved to DB per user; App Size saved per user locally)
@@ -6369,7 +6493,7 @@
         toast('Text size saved: ' + fontSizeLabel(u.font_size), 'ok');
       }).catch(function (err) {
         applyFontSize(prev);
-        toast(err.message || 'Could not save text size', 'err');
+        showError(err, 'Could not save text size');
       });
     }
     function saveAppSizePref(val) {
@@ -6398,7 +6522,7 @@
             toast('Appearance reset to defaults', 'ok');
           }).catch(function (err) {
             applyFontSize(prevFont);
-            toast(err.message || 'Could not reset text size', 'err');
+            showError(err, 'Could not reset text size');
           });
         } else {
           toast('Appearance reset to defaults', 'ok');
@@ -6424,7 +6548,7 @@
           loadFeedbackView();
           toast('Thank you! Your report has been saved.', 'ok');
         }).catch(function (err) {
-          toast(err.message, 'err');
+          showError(err);
         }).finally(function () {
           if (btn) btn.disabled = false;
         });
@@ -6614,13 +6738,13 @@
             closeModal();
           }).catch(function (err) {
             cBtn.disabled = false;
-            toast(err.message, 'err');
+            showError(err);
           });
         });
         return;
       }
       submitStoreSettings(payload, '').catch(function (err) {
-        toast(err.message, 'err');
+        showError(err);
       });
     });
 
@@ -6638,7 +6762,7 @@
           loadBackupsView();
           toast('Backup schedule saved', 'ok');
         }).catch(function (err) {
-          toast(err.message, 'err');
+          showError(err);
         }).finally(function () {
           if (submitBtn) submitBtn.disabled = false;
         });
@@ -6670,7 +6794,7 @@
         loadBackupsView();
         toast('Database backup & user logs saved', 'ok');
       }).catch(function (err) {
-        toast(err.message, 'err');
+        showError(err);
       }).finally(function () {
         btn.disabled = false;
       });
@@ -6695,7 +6819,7 @@
           if ($('err-issue-token')) $('err-issue-token').value = '';
           loadErrorReportsView();
           toast('GitHub Issues token saved securely', 'ok');
-        }).catch(function (err) { toast(err.message, 'err'); });
+        }).catch(function (err) { showError(err); });
       });
     }
     if ($('btn-err-clear-token')) {
@@ -6703,7 +6827,7 @@
         api.saveIssueToken('', true).then(function () {
           loadErrorReportsView();
           toast('GitHub Issues token cleared', 'ok');
-        }).catch(function (err) { toast(err.message, 'err'); });
+        }).catch(function (err) { showError(err); });
       });
     }
     if ($('btn-logs-refresh')) $('btn-logs-refresh').addEventListener('click', loadLogsView);
@@ -6768,7 +6892,7 @@
             closeModal();
             loadLogsView();
             toast('Application log cleared', 'ok');
-          }).catch(function (err) { toast(err.message, 'err'); });
+          }).catch(function (err) { showError(err); });
         });
       });
     }
@@ -6794,7 +6918,7 @@
             toast('You are running the latest version', 'ok');
           }
         }).catch(function (err) {
-          toast(err.message || 'Update check failed', 'err');
+          showError(err, 'Update check failed');
         }).finally(function () {
           btn.disabled = false;
           btn.textContent = 'Check for Updates Now';
@@ -6811,7 +6935,7 @@
         api.skipUpdateVersion(ver).then(function (st) {
           renderUpdateUi(st);
           toast('Skipped v' + ver, 'ok');
-        }).catch(function (err) { toast(err.message, 'err'); });
+        }).catch(function (err) { showError(err); });
       });
     }
     if ($('btn-reset-skip')) {
@@ -6819,7 +6943,7 @@
         api.skipUpdateVersion('').then(function (st) {
           renderUpdateUi(st);
           toast('Skipped version cleared', 'ok');
-        }).catch(function (err) { toast(err.message, 'err'); });
+        }).catch(function (err) { showError(err); });
       });
     }
     if ($('update-settings-form')) {
@@ -6831,7 +6955,7 @@
         }).then(function (st) {
           renderUpdateUi(st);
           toast('Update settings saved', 'ok');
-        }).catch(function (err) { toast(err.message, 'err'); });
+        }).catch(function (err) { showError(err); });
       });
     }
 
@@ -6898,7 +7022,10 @@
       );
       var mod = e.ctrlKey || e.metaKey;
 
-      var modalOpen = !$('modal-root').classList.contains('hidden');
+      // These sit on top of any open window and handle Escape themselves.
+      var overlayOpen = Boolean($('error-report-overlay') || $('tilvo-confirm-overlay'));
+      var modalOpen = !$('modal-root').classList.contains('hidden') || overlayOpen;
+      if (e.key === 'Escape' && overlayOpen) return;
       if (e.key === 'Escape' && modalOpen) {
         e.preventDefault();
         if (!state.updateInstalling) closeModal();
@@ -7017,37 +7144,54 @@
       }
       if (st && st.needs_setup) showSetup();
       else showLogin();
-    }).catch(function () {
+    }).catch(function (err) {
       showLogin();
+      showError(err);
     });
   }
 
-  // Global unhandled exception capture (Task 5)
+  function startApp() {
+    if (!api.getToken()) {
+      showSetupOrLogin();
+      return;
+    }
+    api.session().then(function (res) {
+      if (res && res.user) enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
+      else showSetupOrLogin();
+    }).catch(function (err) {
+      if (err && err.network) {
+        showLogin();
+        showError(err);
+      } else {
+        showSetupOrLogin();
+      }
+    });
+  }
+
+  // Last line of defence for anything not caught closer to its source.
   window.addEventListener('error', function (ev) {
     if (!ev) return;
     var msg = ev.message || (ev.error && ev.error.message) || '';
     if (!msg || /ResizeObserver/i.test(msg)) return;
-    var stack = (ev.error && ev.error.stack) || (ev.filename ? (ev.filename + ':' + ev.lineno + ':' + ev.colno) : '');
-    openUnhandledErrorModal({ title: msg, message: msg, stack: stack });
+    handleCrash(msg, (ev.error && ev.error.stack) || (ev.filename ? (ev.filename + ':' + ev.lineno + ':' + ev.colno) : ''));
   });
   window.addEventListener('unhandledrejection', function (ev) {
-    if (!ev) return;
-    var reason = ev.reason;
+    var reason = ev && ev.reason;
     if (!reason) return;
-    // Ignore expected 401/validation network rejections from normal form/session checks
-    if (reason && (reason.status === 401 || reason.status === 400 || reason.status === 403 || reason.status === 404 || reason.status === 409)) return;
-    var msg = (reason && reason.message) ? reason.message : String(reason);
-    if (!msg || msg === 'No session') return;
-    var stack = (reason && reason.stack) || '';
-    openUnhandledErrorModal({ title: 'Unhandled Promise Rejection: ' + msg.slice(0, 100), message: msg, stack: stack });
+    if (reason.isApi) showError(reason);
+    else handleCrash(reason.message || String(reason), reason.stack);
   });
 
   // Boot
-  bindEvents();
-  api.session().then(function (res) {
-    if (res && res.user) enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
-    else showSetupOrLogin();
-  }).catch(function () {
-    showSetupOrLogin();
-  });
+  try {
+    bindEvents();
+    startApp();
+  } catch (e) {
+    if (window.console && console.error) console.error(e);
+    document.body.innerHTML =
+      '<div class="startup-error" role="alert"><h2>Tilvo Smart Bills could not start</h2>' +
+      '<p>Your data is safe. Try again, or close this window and open the app again.</p>' +
+      '<button type="button" class="btn btn-primary" id="btn-startup-retry">Try Again</button></div>';
+    $('btn-startup-retry').addEventListener('click', function () { window.location.reload(); });
+  }
 })();
