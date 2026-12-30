@@ -2532,6 +2532,7 @@ impl PosService {
         discount_type: &DiscountType,
         discount_value: f64,
         tax_inclusive_override: Option<bool>,
+        no_gst: bool,
     ) -> PosResult<(SaleQuote, Vec<Product>)> {
         let settings = Self::load_settings(conn)?;
         let tax_inclusive = tax_inclusive_override.unwrap_or(settings.tax_inclusive);
@@ -2551,9 +2552,21 @@ impl PosService {
                 })?;
             products.push(p);
         }
+        let quote_products: Vec<Product> = if no_gst {
+            products
+                .iter()
+                .map(|p| {
+                    let mut cp = p.clone();
+                    cp.gst_rate_bps = 0;
+                    cp
+                })
+                .collect()
+        } else {
+            products.clone()
+        };
         let pricing_lines: Vec<PricingLine<'_>> = items
             .iter()
-            .zip(products.iter())
+            .zip(quote_products.iter())
             .map(|(inp, prod)| PricingLine {
                 product: prod,
                 qty: inp.qty,
@@ -2561,7 +2574,7 @@ impl PosService {
                 line_discount_paise: inp.line_discount_paise,
             })
             .collect();
-        let quote = compute_quote(
+        let mut quote = compute_quote(
             &pricing_lines,
             supply_type,
             discount_type,
@@ -2569,6 +2582,10 @@ impl PosService {
             tax_inclusive,
             settings.round_off,
         )?;
+        if no_gst {
+            quote.no_gst = true;
+            quote.hsn_summary.clear();
+        }
         Ok((quote, products))
     }
 
@@ -2582,6 +2599,7 @@ impl PosService {
             &req.discount_type,
             req.discount_value,
             req.tax_inclusive,
+            req.no_gst,
         )?;
         Ok(quote)
     }
@@ -2879,6 +2897,7 @@ impl PosService {
             &req.discount_type,
             req.discount_value,
             req.tax_inclusive,
+            req.no_gst,
         )?;
         Self::ensure_price_override_allowed(&user, &req.items, &products)?;
         Self::ensure_stock_available(&settings, &req.items, &products, &HashMap::new())?;
@@ -2932,7 +2951,7 @@ impl PosService {
         tx.execute(
             "INSERT INTO sales (
                 invoice_no, customer_id, customer_name, customer_phone, customer_gstin,
-                cashier_id, cashier_name, supply_type, tax_inclusive,
+                cashier_id, cashier_name, supply_type, tax_inclusive, no_gst,
                 subtotal_paise, discount_paise, taxable_paise,
                 cgst_paise, sgst_paise, igst_paise, total_tax_paise,
                 round_off_paise, grand_total_paise,
@@ -2941,7 +2960,7 @@ impl PosService {
                 discount_type, discount_value, notes, status, client_request_id, created_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
-                ?6, ?7, ?8, ?9,
+                ?6, ?7, ?8, ?9, ?34,
                 ?10, ?11, ?12,
                 ?13, ?14, ?15, ?16,
                 ?17, ?18,
@@ -2982,7 +3001,8 @@ impl PosService {
                 stored_discount_value,
                 bill_notes,
                 req_id_opt,
-                effective_created_at
+                effective_created_at,
+                if quote.no_gst { 1 } else { 0 },
             ],
         )?;
         let sale_id = tx.last_insert_rowid();
@@ -3090,7 +3110,8 @@ impl PosService {
                         COALESCE(s.payment_status, 'paid'),
                         s.voided_at, s.voided_by, s.void_reason,
                         (SELECT r.invoice_no FROM sales r WHERE r.repurchased_from_id = s.id LIMIT 1),
-                        s.created_at
+                        s.created_at,
+                        COALESCE(s.no_gst, 0)
                  FROM sales s WHERE s.id = ?1",
                 params![sale_id],
                 |r| {
@@ -3107,6 +3128,7 @@ impl PosService {
                         cashier_name: r.get(7)?,
                         supply_type: SupplyType::from_db(&r.get::<_, String>(8)?),
                         tax_inclusive: r.get::<_, i64>(9)? != 0,
+                        no_gst: r.get::<_, i64>(43)? != 0,
                         subtotal_paise: r.get(10)?,
                         discount_paise: r.get(11)?,
                         taxable_paise: r.get(12)?,
@@ -3372,6 +3394,7 @@ impl PosService {
             &req.discount_type,
             req.discount_value,
             req.tax_inclusive,
+            req.no_gst,
         )?;
         Self::ensure_price_override_allowed(&user, &req.items, &products)?;
         let mut credited_back: HashMap<i64, f64> = HashMap::new();
@@ -3446,7 +3469,7 @@ impl PosService {
         tx.execute(
             "UPDATE sales SET
                 customer_id=?1, customer_name=?2, customer_phone=?3, customer_gstin=?4,
-                supply_type=?5, tax_inclusive=?6,
+                supply_type=?5, tax_inclusive=?6, no_gst=?30,
                 subtotal_paise=?7, discount_paise=?8, taxable_paise=?9,
                 cgst_paise=?10, sgst_paise=?11, igst_paise=?12, total_tax_paise=?13,
                 round_off_paise=?14, grand_total_paise=?15,
@@ -3484,7 +3507,8 @@ impl PosService {
                 req.discount_type.as_str(),
                 stored_discount_value,
                 updated_notes,
-                req.id
+                req.id,
+                if quote.no_gst { 1 } else { 0 },
             ],
         )?;
 
@@ -4058,6 +4082,7 @@ impl PosService {
             &existing.discount_type,
             existing.discount_value,
             Some(existing.tax_inclusive),
+            existing.no_gst,
         )?;
         Self::ensure_stock_available(&settings, &items, &products, &HashMap::new())?;
 
@@ -4361,6 +4386,7 @@ impl PosService {
             &req.discount_type,
             req.discount_value,
             Some(tax_inc),
+            req.no_gst,
         )?;
         Self::ensure_price_override_allowed(&user, &req.items, &products)?;
         if !settings.allow_negative_stock {
@@ -4410,8 +4436,8 @@ impl PosService {
             params![next_seq.to_string()],
         )?;
         tx.execute(
-            "INSERT INTO held_bills (hold_code, label, customer_id, cart_json, discount_type, discount_value, supply_type, tax_inclusive, notes, cashier_id, cashier_name, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO held_bills (hold_code, label, customer_id, cart_json, discount_type, discount_value, supply_type, tax_inclusive, no_gst, notes, cashier_id, cashier_name, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?13, ?9, ?10, ?11, ?12)",
             params![
                 hold_code,
                 label,
@@ -4424,7 +4450,8 @@ impl PosService {
                 req.notes.trim(),
                 user.id,
                 user.display_name,
-                now
+                now,
+                if req.no_gst { 1 } else { 0 },
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -4442,6 +4469,7 @@ impl PosService {
             discount_value: stored_discount_value,
             supply_type: req.supply_type,
             tax_inclusive: tax_inc,
+            no_gst: req.no_gst,
             has_unavailable_items: false,
             notes: req.notes,
             cashier_name: user.display_name,
@@ -4457,7 +4485,7 @@ impl PosService {
             "SELECT h.id, h.hold_code, h.label, h.customer_id, COALESCE(c.name, 'Walk-in Customer'),
                     h.cart_json, h.discount_type, h.discount_value, h.supply_type,
                     COALESCE(h.tax_inclusive, 1), h.notes,
-                    h.cashier_name, h.created_at
+                    h.cashier_name, h.created_at, COALESCE(h.no_gst, 0)
              FROM held_bills h
              LEFT JOIN customers c ON c.id = h.customer_id
              ORDER BY h.id DESC",
@@ -4478,12 +4506,13 @@ impl PosService {
                     r.get::<_, String>(10)?,
                     r.get::<_, String>(11)?,
                     r.get::<_, String>(12)?,
+                    r.get::<_, i64>(13)? != 0,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut out = Vec::with_capacity(rows.len());
-        for (id, code, label, cid, cname, json, dt, dv, st, tax_inc, notes, cashier, created) in rows {
+        for (id, code, label, cid, cname, json, dt, dv, st, tax_inc, notes, cashier, created, no_gst) in rows {
             let (items, corrupt_json): (Vec<CartLineInput>, bool) = match serde_json::from_str(&json) {
                 Ok(parsed) => (parsed, false),
                 Err(e) => {
@@ -4503,6 +4532,7 @@ impl PosService {
                     &discount_type,
                     dv,
                     Some(tax_inc),
+                    no_gst,
                 ) {
                     Ok((q, _)) => (q.grand_total_paise, false),
                     Err(_) => (0, true),
@@ -4520,6 +4550,7 @@ impl PosService {
                 discount_value: dv,
                 supply_type,
                 tax_inclusive: tax_inc,
+                no_gst,
                 has_unavailable_items: unavail,
                 notes,
                 cashier_name: cashier,
@@ -5335,7 +5366,16 @@ impl PosService {
             params![from, to],
             |r| r.get(0),
         )?;
-        let total_expenses_paise = paid_from_installments + legacy_paid_expenses + paid_stock_purchases;
+        let paid_supplier_direct: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(amount_paise), 0)
+             FROM supplier_payments
+             WHERE SUBSTR(paid_at, 1, 10) BETWEEN ?1 AND ?2
+               AND COALESCE(voided_at, '') = ''
+               AND COALESCE(is_historical, 0) = 0",
+            params![from, to],
+            |r| r.get(0),
+        )?;
+        let total_expenses_paise = paid_from_installments + legacy_paid_expenses + paid_stock_purchases + paid_supplier_direct;
         let pending_exp_due: i64 = conn.query_row(
             "SELECT COALESCE(SUM(balance_due_paise), 0)
              FROM expenses
@@ -5350,6 +5390,20 @@ impl PosService {
             [],
             |r| r.get(0),
         )?;
+        let pending_sup_opening_due: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(CASE WHEN net > 0 THEN net ELSE 0 END), 0)
+             FROM (
+                 SELECT COALESCE(s.opening_balance_paise, 0) - COALESCE((
+                     SELECT SUM(sp.amount_paise) FROM supplier_payments sp
+                     WHERE sp.supplier_id = s.id AND COALESCE(sp.voided_at, '') = ''
+                 ), 0) AS net
+                 FROM suppliers s
+                 WHERE COALESCE(s.active, 1) = 1
+             )",
+            [],
+            |r| r.get(0),
+        )?;
+        let pending_po_due = pending_po_due + pending_sup_opening_due;
         let pending_expense_due_paise = pending_exp_due + pending_po_due;
         let customer_receivable_paise: i64 = conn.query_row(
             "SELECT COALESCE(SUM(balance_due_paise), 0)
@@ -7852,7 +7906,13 @@ impl PosService {
             params![business_date],
             |r| r.get(0),
         )?;
-        let expenses_paid = expenses_paid_only + stock_purchases_paid;
+        let supplier_direct_paid: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(amount_paise),0) FROM supplier_payments
+             WHERE SUBSTR(paid_at, 1, 10) = ?1 AND COALESCE(voided_at, '') = '' AND COALESCE(is_historical, 0) = 0",
+            params![business_date],
+            |r| r.get(0),
+        )?;
+        let expenses_paid = expenses_paid_only + stock_purchases_paid + supplier_direct_paid;
         let net_sales_paise = gross_sales_paise.saturating_sub(returns_reversal_paise);
 
         Ok(DayEndPreview {
@@ -8031,6 +8091,10 @@ impl PosService {
         let q = search.unwrap_or("").trim().to_ascii_lowercase();
         let mut stmt = conn.prepare(
             "SELECT s.id, s.name, s.phone, s.gstin, s.address, s.notes, s.created_at,
+                    COALESCE(s.opening_balance_paise, 0),
+                    COALESCE(s.opening_balance_date, ''),
+                    COALESCE((SELECT SUM(sp.amount_paise) FROM supplier_payments sp
+                              WHERE sp.supplier_id = s.id AND COALESCE(sp.voided_at, '') = ''), 0),
                     COALESCE(SUM(CASE WHEN p.status != 'voided' THEN p.total_paise ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN p.status != 'voided' THEN p.balance_due_paise ELSE 0 END), 0),
                     COUNT(CASE WHEN p.status != 'voided' THEN p.id END),
@@ -8042,6 +8106,11 @@ impl PosService {
              ORDER BY LOWER(s.name) ASC, s.id DESC",
         )?;
         let rows = stmt.query_map([], |r| {
+            let opening_balance_paise: i64 = r.get(7)?;
+            let opening_balance_date: String = r.get(8)?;
+            let opening_paid_paise: i64 = r.get(9)?;
+            let bill_due_paise: i64 = r.get(11)?;
+            let opening_due_paise = opening_balance_paise - opening_paid_paise;
             Ok(SupplierRecord {
                 id: r.get(0)?,
                 name: r.get(1)?,
@@ -8050,10 +8119,14 @@ impl PosService {
                 address: r.get(4)?,
                 notes: r.get(5)?,
                 created_at: r.get(6)?,
-                total_billed_paise: r.get(7)?,
-                total_due_paise: r.get(8)?,
-                bill_count: r.get(9)?,
-                product_count: r.get(10)?,
+                opening_balance_paise,
+                opening_balance_date,
+                opening_paid_paise,
+                opening_due_paise,
+                total_billed_paise: r.get(10)?,
+                total_due_paise: bill_due_paise + opening_due_paise,
+                bill_count: r.get(12)?,
+                product_count: r.get(13)?,
             })
         })?;
         let mut out = Vec::new();
@@ -8082,6 +8155,23 @@ impl PosService {
             return Err(PosError::Validation("Supplier / receiver name is required".into()));
         }
         let gstin = Self::validate_gstin(&req.gstin)?;
+        if let Some(ob) = req.opening_balance_paise {
+            if ob < 0 {
+                return Err(PosError::Validation("Opening balance cannot be negative".into()));
+            }
+        }
+        let ob_date_opt = req.opening_balance_date.as_deref().map(|s| s.trim().to_string());
+        if let Some(ref d) = ob_date_opt {
+            if !d.is_empty() {
+                if d.len() != 10 {
+                    return Err(PosError::Validation("Opening balance date must be YYYY-MM-DD".into()));
+                }
+                let today = Self::today_str();
+                if d.as_str() > today.as_str() {
+                    return Err(PosError::Validation("Opening balance date cannot be in the future".into()));
+                }
+            }
+        }
         let dup_name: i64 = conn.query_row(
             "SELECT COUNT(*) FROM suppliers WHERE LOWER(TRIM(name)) = LOWER(TRIM(?1)) AND id != COALESCE(?2, -1)",
             params![name, req.id],
@@ -8109,19 +8199,30 @@ impl PosService {
         let now = Self::now_str();
         let tx = conn.unchecked_transaction()?;
         let id = if let Some(sid) = req.id {
-            let updated = tx.execute(
-                "UPDATE suppliers SET name = ?1, phone = ?2, gstin = ?3, address = ?4, notes = ?5, active = 1 WHERE id = ?6",
-                params![name, req.phone.trim(), gstin, req.address.trim(), req.notes.trim(), sid],
+            let (cur_ob, cur_ob_date): (i64, String) = tx
+                .query_row(
+                    "SELECT COALESCE(opening_balance_paise, 0), COALESCE(opening_balance_date, '') FROM suppliers WHERE id = ?1",
+                    params![sid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| PosError::NotFound("Supplier not found".into()))?;
+            let new_ob = req.opening_balance_paise.unwrap_or(cur_ob);
+            let new_ob_date = ob_date_opt.unwrap_or(cur_ob_date);
+            tx.execute(
+                "UPDATE suppliers SET name = ?1, phone = ?2, gstin = ?3, address = ?4, notes = ?5,
+                        opening_balance_paise = ?6, opening_balance_date = ?7, active = 1
+                 WHERE id = ?8",
+                params![name, req.phone.trim(), gstin, req.address.trim(), req.notes.trim(), new_ob, new_ob_date, sid],
             )?;
-            if updated == 0 {
-                return Err(PosError::NotFound("Supplier not found".into()));
-            }
             sid
         } else {
+            let new_ob = req.opening_balance_paise.unwrap_or(0);
+            let new_ob_date = ob_date_opt.unwrap_or_default();
             tx.execute(
-                "INSERT INTO suppliers (name, phone, gstin, address, notes, active, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",
-                params![name, req.phone.trim(), gstin, req.address.trim(), req.notes.trim(), now],
+                "INSERT INTO suppliers (name, phone, gstin, address, notes, opening_balance_paise, opening_balance_date, active, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)",
+                params![name, req.phone.trim(), gstin, req.address.trim(), req.notes.trim(), new_ob, new_ob_date, now],
             )?;
             tx.last_insert_rowid()
         };
@@ -8139,6 +8240,10 @@ impl PosService {
         self.persist_or_reload(&mut conn)?;
         let rec = conn.query_row(
             "SELECT s.id, s.name, s.phone, s.gstin, s.address, s.notes, s.created_at,
+                    COALESCE(s.opening_balance_paise, 0),
+                    COALESCE(s.opening_balance_date, ''),
+                    COALESCE((SELECT SUM(sp.amount_paise) FROM supplier_payments sp
+                              WHERE sp.supplier_id = s.id AND COALESCE(sp.voided_at, '') = ''), 0),
                     COALESCE(SUM(CASE WHEN p.status != 'voided' THEN p.total_paise ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN p.status != 'voided' THEN p.balance_due_paise ELSE 0 END), 0),
                     COUNT(CASE WHEN p.status != 'voided' THEN p.id END),
@@ -8149,6 +8254,11 @@ impl PosService {
              GROUP BY s.id",
             params![id],
             |r| {
+                let opening_balance_paise: i64 = r.get(7)?;
+                let opening_balance_date: String = r.get(8)?;
+                let opening_paid_paise: i64 = r.get(9)?;
+                let bill_due_paise: i64 = r.get(11)?;
+                let opening_due_paise = opening_balance_paise - opening_paid_paise;
                 Ok(SupplierRecord {
                     id: r.get(0)?,
                     name: r.get(1)?,
@@ -8157,10 +8267,14 @@ impl PosService {
                     address: r.get(4)?,
                     notes: r.get(5)?,
                     created_at: r.get(6)?,
-                    total_billed_paise: r.get(7)?,
-                    total_due_paise: r.get(8)?,
-                    bill_count: r.get(9)?,
-                    product_count: r.get(10)?,
+                    opening_balance_paise,
+                    opening_balance_date,
+                    opening_paid_paise,
+                    opening_due_paise,
+                    total_billed_paise: r.get(10)?,
+                    total_due_paise: bill_due_paise + opening_due_paise,
+                    bill_count: r.get(12)?,
+                    product_count: r.get(13)?,
                 })
             },
         )?;
@@ -8171,8 +8285,12 @@ impl PosService {
         let mut conn = self.lock();
         let admin = Self::require_admin(&conn, token)?;
         let tx = conn.unchecked_transaction()?;
-        let name: String = tx
-            .query_row("SELECT name FROM suppliers WHERE id = ?1", params![id], |r| r.get(0))
+        let (name, opening_bal): (String, i64) = tx
+            .query_row(
+                "SELECT name, COALESCE(opening_balance_paise, 0) FROM suppliers WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?
             .ok_or_else(|| PosError::NotFound("Supplier not found".into()))?;
         let (due_paise, bill_count): (i64, i64) = tx.query_row(
@@ -8182,14 +8300,23 @@ impl PosService {
             params![id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if due_paise > 0 {
+        let (direct_paid, direct_pay_count): (i64, i64) = tx.query_row(
+            "SELECT COALESCE(SUM(CASE WHEN COALESCE(voided_at, '') = '' THEN amount_paise ELSE 0 END), 0),
+                    COUNT(*)
+             FROM supplier_payments WHERE supplier_id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let opening_due = opening_bal - direct_paid;
+        let net_due = due_paise + opening_due;
+        if due_paise > 0 || opening_due > 0 {
             return Err(PosError::Conflict(format!(
-                "Cannot delete supplier '{}' with unpaid balance due of Rs.{:.2}. Settle or void open bills first.",
+                "Cannot delete supplier '{}' with unpaid balance due of Rs.{:.2}. Settle or void open bills/opening balance first.",
                 name,
-                due_paise as f64 / 100.0
+                net_due.max(due_paise.max(opening_due)) as f64 / 100.0
             )));
         }
-        if bill_count > 0 {
+        if bill_count > 0 || direct_pay_count > 0 {
             tx.execute("UPDATE suppliers SET active = 0 WHERE id = ?1", params![id])?;
             Self::log_activity(
                 &tx,
@@ -8199,7 +8326,7 @@ impl PosService {
                 "SUPPLIER_ARCHIVE",
                 "supplier",
                 &id.to_string(),
-                &format!("Archived supplier {} (has {} historical bill(s))", name, bill_count),
+                &format!("Archived supplier {} (has {} bill(s) / {} payment(s))", name, bill_count, direct_pay_count),
             );
         } else {
             tx.execute("DELETE FROM suppliers WHERE id = ?1", params![id])?;
@@ -9129,6 +9256,145 @@ impl PosService {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    pub fn record_supplier_payment(
+        &self,
+        token: &str,
+        req: RecordSupplierPaymentRequest,
+    ) -> PosResult<SupplierPaymentRecord> {
+        let mut conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        if req.amount_paise <= 0 {
+            return Err(PosError::Validation("Payment amount must be greater than zero".into()));
+        }
+        let method = req.payment_method.trim().to_ascii_lowercase();
+        let method = match method.as_str() {
+            "cash" | "upi" | "card" | "bank" => method,
+            "" => "cash".to_string(),
+            _ => return Err(PosError::Validation("Payment method must be cash, upi, card, or bank".into())),
+        };
+        let now = Self::now_str();
+        let today = Self::today_str();
+        let paid_at = {
+            let p = req.paid_at.trim();
+            if p.is_empty() {
+                today.clone()
+            } else {
+                p.to_string()
+            }
+        };
+        if paid_at.len() < 10 {
+            return Err(PosError::Validation("Payment date must be YYYY-MM-DD".into()));
+        }
+        let paid_day = &paid_at[..10];
+        if paid_day > today.as_str() {
+            return Err(PosError::Validation("Payment date cannot be in the future".into()));
+        }
+        let tx = conn.unchecked_transaction()?;
+        let sup_name: String = tx
+            .query_row(
+                "SELECT name FROM suppliers WHERE id = ?1",
+                params![req.supplier_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Supplier not found".into()))?;
+        if !req.is_historical {
+            Self::ensure_day_open(&tx, paid_day)?;
+        }
+        let is_hist_int = if req.is_historical { 1 } else { 0 };
+        tx.execute(
+            "INSERT INTO supplier_payments (supplier_id, amount_paise, payment_method, paid_at, notes, is_historical, created_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                req.supplier_id,
+                req.amount_paise,
+                method,
+                paid_at,
+                req.notes.trim(),
+                is_hist_int,
+                admin.username,
+                now,
+            ],
+        )?;
+        let pid = tx.last_insert_rowid();
+        Self::log_activity(
+            &tx,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            if req.is_historical { "SUPPLIER_PREV_PAYMENT" } else { "SUPPLIER_PAYMENT" },
+            "supplier",
+            &req.supplier_id.to_string(),
+            &format!(
+                "Recorded {} payment of Rs.{:.2} to {} ({})",
+                if req.is_historical { "previous" } else { "direct" },
+                req.amount_paise as f64 / 100.0,
+                sup_name,
+                method
+            ),
+        );
+        tx.commit()?;
+        self.persist_or_reload(&mut conn)?;
+        Ok(SupplierPaymentRecord {
+            id: pid,
+            supplier_id: req.supplier_id,
+            amount_paise: req.amount_paise,
+            payment_method: method,
+            paid_at,
+            notes: req.notes.trim().to_string(),
+            is_historical: req.is_historical,
+            created_by: admin.username,
+            created_at: now,
+            voided_at: String::new(),
+            void_reason: String::new(),
+            voided_by: String::new(),
+        })
+    }
+
+    pub fn void_supplier_payment(
+        &self,
+        token: &str,
+        req: VoidPaymentRequest,
+    ) -> PosResult<()> {
+        let mut conn = self.lock();
+        let admin = Self::require_admin(&conn, token)?;
+        let now = Self::now_str();
+        let reason = req.reason.trim().to_string();
+        let reason = if reason.is_empty() { "Voided by admin".to_string() } else { reason };
+        let tx = conn.unchecked_transaction()?;
+        let (sup_id, amount, voided_at): (i64, i64, String) = tx
+            .query_row(
+                "SELECT supplier_id, amount_paise, COALESCE(voided_at, '')
+                 FROM supplier_payments WHERE id = ?1",
+                params![req.payment_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("Supplier payment not found".into()))?;
+        if !voided_at.is_empty() {
+            return Err(PosError::Conflict("Payment is already voided".into()));
+        }
+        tx.execute(
+            "UPDATE supplier_payments
+             SET voided_at = ?1, void_reason = ?2, voided_by = ?3
+             WHERE id = ?4",
+            params![now, reason, admin.username, req.payment_id],
+        )?;
+        Self::log_activity(
+            &tx,
+            Some(admin.id),
+            &admin.username,
+            admin.role.as_str(),
+            "SUPPLIER_PAYMENT_VOID",
+            "supplier",
+            &sup_id.to_string(),
+            &format!("Voided supplier payment #{} of Rs.{:.2}: {}", req.payment_id, amount as f64 / 100.0, reason),
+        );
+        tx.commit()?;
+        self.persist_or_reload(&mut conn)?;
+        Ok(())
+    }
+
     pub fn get_supplier_detail(
         &self,
         token: &str,
@@ -9139,6 +9405,10 @@ impl PosService {
         let supplier = conn
             .query_row(
                 "SELECT s.id, s.name, s.phone, s.gstin, s.address, s.notes, s.created_at,
+                        COALESCE(s.opening_balance_paise, 0),
+                        COALESCE(s.opening_balance_date, ''),
+                        COALESCE((SELECT SUM(sp.amount_paise) FROM supplier_payments sp
+                                  WHERE sp.supplier_id = s.id AND COALESCE(sp.voided_at, '') = ''), 0),
                         COALESCE(SUM(CASE WHEN p.status != 'voided' THEN p.total_paise ELSE 0 END), 0),
                         COALESCE(SUM(CASE WHEN p.status != 'voided' THEN p.balance_due_paise ELSE 0 END), 0),
                         COUNT(CASE WHEN p.status != 'voided' THEN p.id END),
@@ -9149,6 +9419,11 @@ impl PosService {
                  GROUP BY s.id",
                 params![id],
                 |r| {
+                    let opening_balance_paise: i64 = r.get(7)?;
+                    let opening_balance_date: String = r.get(8)?;
+                    let opening_paid_paise: i64 = r.get(9)?;
+                    let bill_due_paise: i64 = r.get(11)?;
+                    let opening_due_paise = opening_balance_paise - opening_paid_paise;
                     Ok(SupplierRecord {
                         id: r.get(0)?,
                         name: r.get(1)?,
@@ -9157,10 +9432,14 @@ impl PosService {
                         address: r.get(4)?,
                         notes: r.get(5)?,
                         created_at: r.get(6)?,
-                        total_billed_paise: r.get(7)?,
-                        total_due_paise: r.get(8)?,
-                        bill_count: r.get(9)?,
-                        product_count: r.get(10)?,
+                        opening_balance_paise,
+                        opening_balance_date,
+                        opening_paid_paise,
+                        opening_due_paise,
+                        total_billed_paise: r.get(10)?,
+                        total_due_paise: bill_due_paise + opening_due_paise,
+                        bill_count: r.get(12)?,
+                        product_count: r.get(13)?,
                     })
                 },
             )
@@ -9262,11 +9541,40 @@ impl PosService {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
+        let mut dpaystmt = conn.prepare(
+            "SELECT id, supplier_id, amount_paise, payment_method, paid_at, notes,
+                    COALESCE(is_historical, 0), created_by, created_at,
+                    COALESCE(voided_at, ''), COALESCE(void_reason, ''), COALESCE(voided_by, '')
+             FROM supplier_payments
+             WHERE supplier_id = ?1
+             ORDER BY paid_at DESC, id DESC LIMIT 200",
+        )?;
+        let direct_payments = dpaystmt
+            .query_map(params![id], |r| {
+                let ih: i64 = r.get(6)?;
+                Ok(SupplierPaymentRecord {
+                    id: r.get(0)?,
+                    supplier_id: r.get(1)?,
+                    amount_paise: r.get(2)?,
+                    payment_method: r.get(3)?,
+                    paid_at: r.get(4)?,
+                    notes: r.get(5)?,
+                    is_historical: ih != 0,
+                    created_by: r.get(7)?,
+                    created_at: r.get(8)?,
+                    voided_at: r.get(9)?,
+                    void_reason: r.get(10)?,
+                    voided_by: r.get(11)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
         Ok(SupplierDetailRecord {
             supplier,
             products,
             purchases,
             payments,
+            direct_payments,
         })
     }
 
@@ -9433,6 +9741,7 @@ mod tests {
                     discount_value: 0.0,
                     supply_type: SupplyType::Intra,
                     tax_inclusive: None,
+                    no_gst: false,
                     notes: "Waiting for wallet".into(),
                 },
             )
@@ -9450,6 +9759,7 @@ mod tests {
                     discount_type: DiscountType::Percent,
                     discount_value: 5.0,
                     tax_inclusive: Some(true),
+                    no_gst: false,
                     payment_method: "cash".into(),
                     cash_paise: 0,
                     upi_paise: 0,
@@ -9534,6 +9844,7 @@ mod tests {
                     discount_type: DiscountType::None,
                     discount_value: 0.0,
                     tax_inclusive: Some(true),
+                    no_gst: false,
                     payment_method: "cash".into(),
                     cash_paise: 0,
                     upi_paise: 0,
@@ -9564,6 +9875,7 @@ mod tests {
                     discount_type: DiscountType::None,
                     discount_value: 0.0,
                     tax_inclusive: Some(true),
+                    no_gst: false,
                     payment_method: "cash".into(),
                     cash_paise: 0,
                     upi_paise: 0,
@@ -9604,6 +9916,7 @@ mod tests {
                     discount_type: DiscountType::None,
                     discount_value: 0.0,
                     tax_inclusive: Some(true),
+                    no_gst: false,
                     payment_method: "cash".into(),
                     cash_paise: 0,
                     upi_paise: 0,
@@ -9642,6 +9955,7 @@ mod tests {
                         discount_type: DiscountType::None,
                         discount_value: 0.0,
                         tax_inclusive: Some(true),
+                        no_gst: false,
                         payment_method: "cash".into(),
                         cash_paise: 0,
                         upi_paise: 0,
@@ -9797,6 +10111,7 @@ mod tests {
                     discount_type: DiscountType::Percent,
                     discount_value: 10.0,
                     tax_inclusive: Some(true),
+                    no_gst: false,
                     payment_method: "upi".into(),
                     cash_paise: 0,
                     upi_paise: 0,
@@ -9911,6 +10226,7 @@ mod tests {
                     discount_type: DiscountType::None,
                     discount_value: 0.0,
                     tax_inclusive: Some(true),
+                    no_gst: false,
                     payment_method: "cash".into(),
                     cash_paise: 0,
                     upi_paise: 0,

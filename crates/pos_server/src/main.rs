@@ -976,6 +976,16 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             svc.get_supplier_detail(&token, id)
                 .and_then(|r| Ok(serde_json::to_value(r)?))
         }
+        (Method::Post, "/api/suppliers/payment") => {
+            read_json::<pos_core::models::RecordSupplierPaymentRequest>(&mut req)
+                .and_then(|b| svc.record_supplier_payment(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
+        (Method::Post, "/api/suppliers/payments/void") => {
+            read_json::<pos_core::models::VoidPaymentRequest>(&mut req)
+                .and_then(|b| svc.void_supplier_payment(&token, b))
+                .map(|_| json!({"ok": true}))
+        }
         (Method::Post, "/api/suppliers/products/link") => {
             read_json::<LinkSupplierProductRequest>(&mut req)
                 .and_then(|b| svc.link_supplier_product(&token, b))

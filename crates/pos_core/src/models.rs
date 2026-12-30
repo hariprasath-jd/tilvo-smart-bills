@@ -468,6 +468,8 @@ pub struct HsnSummaryRow {
 pub struct SaleQuote {
     pub supply_type: SupplyType,
     pub tax_inclusive: bool,
+    #[serde(default)]
+    pub no_gst: bool,
     pub lines: Vec<QuotedLine>,
     pub hsn_summary: Vec<HsnSummaryRow>,
     pub subtotal_paise: i64,
@@ -497,6 +499,8 @@ pub struct QuoteRequest {
     pub discount_value: f64,
     #[serde(default)]
     pub tax_inclusive: Option<bool>,
+    #[serde(default)]
+    pub no_gst: bool,
 }
 
 fn default_supply() -> SupplyType {
@@ -520,6 +524,8 @@ pub struct CheckoutRequest {
     pub discount_value: f64,
     #[serde(default)]
     pub tax_inclusive: Option<bool>,
+    #[serde(default)]
+    pub no_gst: bool,
     /// "cash" | "upi" | "card" | "split"
     pub payment_method: String,
     #[serde(default)]
@@ -580,6 +586,8 @@ pub struct SaleRecord {
     pub cashier_name: String,
     pub supply_type: SupplyType,
     pub tax_inclusive: bool,
+    #[serde(default)]
+    pub no_gst: bool,
     pub subtotal_paise: i64,
     pub discount_paise: i64,
     pub taxable_paise: i64,
@@ -673,6 +681,8 @@ pub struct UpdateSaleRequest {
     pub discount_value: f64,
     #[serde(default)]
     pub tax_inclusive: Option<bool>,
+    #[serde(default)]
+    pub no_gst: bool,
     pub payment_method: String,
     #[serde(default)]
     pub cash_paise: i64,
@@ -702,6 +712,8 @@ pub struct HoldBillRequest {
     #[serde(default)]
     pub tax_inclusive: Option<bool>,
     #[serde(default)]
+    pub no_gst: bool,
+    #[serde(default)]
     pub notes: String,
 }
 
@@ -718,6 +730,8 @@ pub struct HeldBill {
     pub supply_type: SupplyType,
     #[serde(default = "default_true")]
     pub tax_inclusive: bool,
+    #[serde(default)]
+    pub no_gst: bool,
     #[serde(default)]
     pub has_unavailable_items: bool,
     pub notes: String,
@@ -1334,6 +1348,14 @@ pub struct SupplierRecord {
     pub gstin: String,
     pub address: String,
     pub notes: String,
+    #[serde(default)]
+    pub opening_balance_paise: i64,
+    #[serde(default)]
+    pub opening_balance_date: String,
+    #[serde(default)]
+    pub opening_paid_paise: i64,
+    #[serde(default)]
+    pub opening_due_paise: i64,
     pub total_billed_paise: i64,
     pub total_due_paise: i64,
     pub bill_count: i64,
@@ -1355,6 +1377,10 @@ pub struct UpsertSupplierRequest {
     pub address: String,
     #[serde(default)]
     pub notes: String,
+    #[serde(default)]
+    pub opening_balance_paise: Option<i64>,
+    #[serde(default)]
+    pub opening_balance_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1512,11 +1538,47 @@ pub struct LinkSupplierProductRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupplierPaymentRecord {
+    pub id: i64,
+    pub supplier_id: i64,
+    pub amount_paise: i64,
+    pub payment_method: String,
+    pub paid_at: String,
+    pub notes: String,
+    #[serde(default)]
+    pub is_historical: bool,
+    pub created_by: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub voided_at: String,
+    #[serde(default)]
+    pub void_reason: String,
+    #[serde(default)]
+    pub voided_by: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordSupplierPaymentRequest {
+    pub supplier_id: i64,
+    pub amount_paise: i64,
+    #[serde(default)]
+    pub payment_method: String,
+    #[serde(default)]
+    pub paid_at: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub is_historical: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SupplierDetailRecord {
     pub supplier: SupplierRecord,
     pub products: Vec<SupplierProductRecord>,
     pub purchases: Vec<StockPurchaseRecord>,
     pub payments: Vec<StockPurchasePaymentRecord>,
+    #[serde(default)]
+    pub direct_payments: Vec<SupplierPaymentRecord>,
 }
 
 

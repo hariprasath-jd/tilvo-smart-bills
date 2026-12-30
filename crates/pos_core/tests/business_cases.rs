@@ -71,6 +71,7 @@ fn cash_checkout_req(items: Vec<CartLineInput>, tendered_paise: i64) -> Checkout
         discount_type: DiscountType::None,
         discount_value: 0.0,
         tax_inclusive: Some(true),
+        no_gst: false,
         payment_method: "cash".into(),
         cash_paise: 0,
         upi_paise: 0,
@@ -366,6 +367,7 @@ fn edit_bill_credits_back_original_qty_for_stock_validation() {
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 payment_method: "cash".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -394,6 +396,7 @@ fn edit_bill_credits_back_original_qty_for_stock_validation() {
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 payment_method: "cash".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -719,6 +722,7 @@ fn multi_user_cashier_isolation_and_deleted_held_bill_returns_not_found() {
                 discount_value: 0.0,
                 supply_type: SupplyType::Intra,
                 tax_inclusive: None,
+                no_gst: false,
                 notes: String::new(),
             },
         )
@@ -757,6 +761,7 @@ fn end_to_end_retail_day_sales_expenses_refunds_and_net_cash_flow() {
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 payment_method: "split".into(),
                 cash_paise: 40000,
                 upi_paise: 30000,
@@ -786,6 +791,7 @@ fn end_to_end_retail_day_sales_expenses_refunds_and_net_cash_flow() {
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 payment_method: "card".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -1134,6 +1140,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 discount_type: DiscountType::None,
                 discount_value: 25.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 payment_method: "cash".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -1164,6 +1171,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 discount_value: 0.0,
                 supply_type: SupplyType::Intra,
                 tax_inclusive: None,
+                no_gst: false,
                 notes: String::new(),
             },
         )
@@ -1184,6 +1192,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
             },
         )
         .is_err());
@@ -1203,6 +1212,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 discount_type: DiscountType::None,
                 discount_value: 99.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
             },
         )
         .unwrap();
@@ -1221,6 +1231,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 discount_type: DiscountType::None,
                 discount_value: 99.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 payment_method: "split".into(),
                 cash_paise: -100,
                 upi_paise: q.grand_total_paise + 100,
@@ -1250,6 +1261,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 discount_type: DiscountType::None,
                 discount_value: 99.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 payment_method: "upi".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -1373,6 +1385,7 @@ fn credit_note_repurchase_preserves_raw_line_discount_and_no_double_discount() {
                 discount_type: DiscountType::Flat,
                 discount_value: 5.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 payment_method: "cash".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -1465,6 +1478,7 @@ fn held_bill_double_checkout_conflict_and_customer_delete_guard() {
                 discount_value: 0.0,
                 supply_type: SupplyType::Intra,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 notes: String::new(),
             },
         )
@@ -1484,6 +1498,7 @@ fn held_bill_double_checkout_conflict_and_customer_delete_guard() {
             discount_type: DiscountType::None,
             discount_value: 0.0,
             tax_inclusive: Some(true),
+            no_gst: false,
             payment_method: "upi".into(),
             cash_paise: 0,
             upi_paise: 0,
@@ -1512,6 +1527,7 @@ fn held_bill_double_checkout_conflict_and_customer_delete_guard() {
             discount_type: DiscountType::None,
             discount_value: 0.0,
             tax_inclusive: Some(true),
+            no_gst: false,
             payment_method: "upi".into(),
             cash_paise: 0,
             upi_paise: 0,
@@ -1773,6 +1789,7 @@ fn expense_installments_and_customer_credit_partial_ledgers() {
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 payment_method: "credit".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -1801,6 +1818,7 @@ fn expense_installments_and_customer_credit_partial_ledgers() {
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 payment_method: "partial".into(),
                 cash_paise: 5000,
                 upi_paise: 0,
@@ -1871,6 +1889,7 @@ fn backdated_invoices_delete_user_activity_logs_and_error_queue() {
         discount_type: DiscountType::None,
         discount_value: 0.0,
         tax_inclusive: Some(true),
+        no_gst: false,
         payment_method: "cash".into(),
         cash_paise: 0,
         upi_paise: 0,
@@ -1952,6 +1971,7 @@ fn v4_void_partial_return_and_refund_requests_workflow() {
         }],
         supply_type: SupplyType::Intra,
         tax_inclusive: Some(true),
+        no_gst: false,
         discount_type: DiscountType::None,
         discount_value: 0.0,
         payment_method: "cash".into(),
@@ -2207,6 +2227,7 @@ fn v4_shifts_day_end_lock_and_cashier_customer_installment_rule() {
                 }],
                 supply_type: SupplyType::Intra,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 payment_method: "partial".into(),
@@ -2281,6 +2302,7 @@ fn v4_shifts_day_end_lock_and_cashier_customer_installment_rule() {
                 }],
                 supply_type: SupplyType::Intra,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 payment_method: "cash".into(),
@@ -2448,6 +2470,8 @@ fn v6_many_to_many_supplier_products_and_detail() {
                 gstin: String::new(),
                 address: "Chennai".into(),
                 notes: "Primary FMCG".into(),
+                opening_balance_paise: None,
+                opening_balance_date: None,
             },
         )
         .unwrap();
@@ -2596,6 +2620,8 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                 gstin: "29ABCDE1234F1Z5".into(),
                 address: "Bengaluru".into(),
                 notes: String::new(),
+                opening_balance_paise: None,
+                opening_balance_date: None,
             },
         )
         .unwrap();
@@ -2609,6 +2635,8 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                 gstin: String::new(),
                 address: String::new(),
                 notes: String::new(),
+                opening_balance_paise: None,
+                opening_balance_date: None,
             },
         )
         .is_err());
@@ -2622,6 +2650,8 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                 gstin: "INVALID".into(),
                 address: String::new(),
                 notes: String::new(),
+                opening_balance_paise: None,
+                opening_balance_date: None,
             },
         )
         .is_err());
@@ -2834,6 +2864,7 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                 discount_value: 0.0,
                 supply_type: SupplyType::Intra,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 notes: String::new(),
             },
         )
@@ -2900,6 +2931,7 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 payment_method: "credit".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -2999,6 +3031,7 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
+                no_gst: false,
                 payment_method: "cash".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -3046,6 +3079,8 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
                 gstin: String::new(),
                 address: String::new(),
                 notes: String::new(),
+                opening_balance_paise: None,
+                opening_balance_date: None,
             },
         )
         .unwrap();
@@ -3109,6 +3144,231 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
     )
     .unwrap();
     assert_eq!(svc.list_suppliers(&admin.token, Some("reactivate")).unwrap().len(), 1);
+}
+
+#[test]
+fn test_supplier_opening_balance_and_previous_payments() {
+    use pos_core::models::{
+        RecordSupplierPaymentRequest, UpsertSupplierRequest, VoidPaymentRequest,
+    };
+    let (svc, _su, admin_tok, _cashier) = setup_demo_roles();
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+
+    // 1. Create supplier with opening balance Rs. 1000.00
+    let sup = svc
+        .upsert_supplier(
+            &admin_tok,
+            UpsertSupplierRequest {
+                id: None,
+                name: "Opening Balance Co".into(),
+                phone: "9876543210".into(),
+                gstin: String::new(),
+                address: "Coimbatore".into(),
+                notes: "Carried over from paper ledger".into(),
+                opening_balance_paise: Some(100_000),
+                opening_balance_date: Some("2025-01-15".into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(sup.opening_balance_paise, 100_000);
+    assert_eq!(sup.opening_balance_date, "2025-01-15");
+    assert_eq!(sup.opening_paid_paise, 0);
+    assert_eq!(sup.opening_due_paise, 100_000);
+    assert_eq!(sup.total_due_paise, 100_000);
+
+    // Reject deleting supplier while opening balance is unpaid
+    assert!(svc.delete_supplier(&admin_tok, sup.id).is_err());
+
+    // Reject future payment date
+    assert!(svc
+        .record_supplier_payment(
+            &admin_tok,
+            RecordSupplierPaymentRequest {
+                supplier_id: sup.id,
+                amount_paise: 10_000,
+                payment_method: "cash".into(),
+                paid_at: "2099-01-01".into(),
+                notes: String::new(),
+                is_historical: true,
+            },
+        )
+        .is_err());
+
+    // 2. Record historical/previous payment of Rs. 300.00 on today's date
+    //    Should reduce opening_due without affecting today's report/day-end outflow.
+    let rep_before = svc.get_sales_report(&admin_tok, Some(&today), Some(&today)).unwrap();
+    let de_before = svc.preview_day_end(&admin_tok, Some(&today)).unwrap();
+    let prev_pay = svc
+        .record_supplier_payment(
+            &admin_tok,
+            RecordSupplierPaymentRequest {
+                supplier_id: sup.id,
+                amount_paise: 30_000,
+                payment_method: "bank".into(),
+                paid_at: today.clone(),
+                notes: "Old NEFT payment before POS".into(),
+                is_historical: true,
+            },
+        )
+        .unwrap();
+    assert!(prev_pay.is_historical);
+    let rep_after_hist = svc.get_sales_report(&admin_tok, Some(&today), Some(&today)).unwrap();
+    let de_after_hist = svc.preview_day_end(&admin_tok, Some(&today)).unwrap();
+    assert_eq!(rep_after_hist.total_expenses_paise, rep_before.total_expenses_paise);
+    assert_eq!(de_after_hist.expenses_paid_paise, de_before.expenses_paid_paise);
+
+    // 3. Record current direct payment of Rs. 200.00 today
+    //    Should count in sales report and day_end_preview expenses_paid.
+    let cur_pay = svc
+        .record_supplier_payment(
+            &admin_tok,
+            RecordSupplierPaymentRequest {
+                supplier_id: sup.id,
+                amount_paise: 20_000,
+                payment_method: "cash".into(),
+                paid_at: today.clone(),
+                notes: "Partial opening balance payout today".into(),
+                is_historical: false,
+            },
+        )
+        .unwrap();
+    assert!(!cur_pay.is_historical);
+    let rep_after_cur = svc.get_sales_report(&admin_tok, Some(&today), Some(&today)).unwrap();
+    let de_after_cur = svc.preview_day_end(&admin_tok, Some(&today)).unwrap();
+    assert_eq!(rep_after_cur.total_expenses_paise, rep_before.total_expenses_paise + 20_000);
+    assert_eq!(de_after_cur.expenses_paid_paise, de_before.expenses_paid_paise + 20_000);
+
+    let detail = svc.get_supplier_detail(&admin_tok, sup.id).unwrap();
+    assert_eq!(detail.supplier.opening_paid_paise, 50_000);
+    assert_eq!(detail.supplier.opening_due_paise, 50_000);
+    assert_eq!(detail.supplier.total_due_paise, 50_000);
+    assert_eq!(detail.direct_payments.len(), 2);
+
+    // 4. Void the current payment; opening due goes back to Rs. 700.00 and report drops back
+    svc.void_supplier_payment(
+        &admin_tok,
+        VoidPaymentRequest {
+            payment_id: cur_pay.id,
+            reason: "Entered wrong amount".into(),
+        },
+    )
+    .unwrap();
+    let detail2 = svc.get_supplier_detail(&admin_tok, sup.id).unwrap();
+    assert_eq!(detail2.supplier.opening_paid_paise, 30_000);
+    assert_eq!(detail2.supplier.opening_due_paise, 70_000);
+    let rep_after_void = svc.get_sales_report(&admin_tok, Some(&today), Some(&today)).unwrap();
+    assert_eq!(rep_after_void.total_expenses_paise, rep_before.total_expenses_paise);
+
+    // 5. Settle remaining Rs. 700.00 as historical payment -> delete archives (since payment history exists)
+    svc.record_supplier_payment(
+        &admin_tok,
+        RecordSupplierPaymentRequest {
+            supplier_id: sup.id,
+            amount_paise: 70_000,
+            payment_method: "upi".into(),
+            paid_at: today.clone(),
+            notes: "Final old settlement".into(),
+            is_historical: true,
+        },
+    )
+    .unwrap();
+    svc.delete_supplier(&admin_tok, sup.id).unwrap();
+    assert!(svc.list_suppliers(&admin_tok, Some("Opening Balance")).unwrap().is_empty());
+}
+
+#[test]
+fn test_main_bill_no_gst_mode() {
+    let (svc, _su, admin_tok, _cashier) = setup_demo_roles();
+    let prod = add_product(&svc, &admin_tok, "NOGST-SKU1", 10_000, 10.0);
+
+    // 1. Quote with no_gst = true produces 0 tax and empty HSN summary
+    let q = svc
+        .quote_sale(
+            &admin_tok,
+            QuoteRequest {
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 2.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                tax_inclusive: Some(false),
+                no_gst: true,
+            },
+        )
+        .unwrap();
+    assert!(q.no_gst);
+    assert_eq!(q.total_tax_paise, 0);
+    assert_eq!(q.cgst_paise, 0);
+    assert_eq!(q.sgst_paise, 0);
+    assert_eq!(q.igst_paise, 0);
+    assert!(q.hsn_summary.is_empty());
+    assert_eq!(q.grand_total_paise, 20_000);
+
+    // 2. Hold bill preserves no_gst flag
+    let held = svc
+        .hold_bill(
+            &admin_tok,
+            HoldBillRequest {
+                label: "NoGST Hold".into(),
+                customer_id: None,
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 1.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                supply_type: SupplyType::Intra,
+                tax_inclusive: Some(true),
+                no_gst: true,
+                notes: String::new(),
+            },
+        )
+        .unwrap();
+    assert!(held.no_gst);
+    let list = svc.list_held_bills(&admin_tok).unwrap();
+    assert!(list.iter().any(|h| h.id == held.id && h.no_gst));
+
+    // 3. Checkout persists no_gst = true and zero tax in SQLite
+    let sale = svc
+        .checkout(
+            &admin_tok,
+            CheckoutRequest {
+                items: vec![CartLineInput {
+                    product_id: prod.id,
+                    qty: 2.0,
+                    unit_price_paise: None,
+                    line_discount_paise: 0,
+                }],
+                customer_id: None,
+                supply_type: SupplyType::Intra,
+                discount_type: DiscountType::None,
+                discount_value: 0.0,
+                tax_inclusive: Some(false),
+                no_gst: true,
+                payment_method: "cash".into(),
+                cash_paise: 20_000,
+                upi_paise: 0,
+                card_paise: 0,
+                tendered_paise: 20_000,
+                notes: String::new(),
+                held_bill_id: Some(held.id),
+                invoice_date: None,
+                client_request_id: None,
+            },
+        )
+        .unwrap();
+    assert!(sale.no_gst);
+    assert_eq!(sale.total_tax_paise, 0);
+    assert_eq!(sale.grand_total_paise, 20_000);
+    let reloaded = svc.get_sale(&admin_tok, sale.id).unwrap();
+    assert!(reloaded.no_gst);
+    assert_eq!(reloaded.total_tax_paise, 0);
 }
 
 

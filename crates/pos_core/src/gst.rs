@@ -333,6 +333,7 @@ pub fn compute_quote(
     Ok(SaleQuote {
         supply_type: supply_type.clone(),
         tax_inclusive,
+        no_gst: false,
         lines: quoted_lines,
         hsn_summary: hsn_map.into_values().collect(),
         subtotal_paise,

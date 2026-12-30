@@ -1094,10 +1094,17 @@
   }
 
   function updateToggleButtons() {
-    $('toggle-supply-intra').classList.toggle('active', state.supplyType === 'intra');
-    $('toggle-supply-inter').classList.toggle('active', state.supplyType === 'inter');
-    $('toggle-tax-mode').classList.toggle('active', state.taxInclusive);
+    var ng = Boolean(state.noGst);
+    $('toggle-supply-intra').classList.toggle('active', !ng && state.supplyType === 'intra');
+    $('toggle-supply-inter').classList.toggle('active', !ng && state.supplyType === 'inter');
+    $('toggle-tax-mode').classList.toggle('active', !ng && state.taxInclusive);
     $('toggle-tax-mode').textContent = state.taxInclusive ? 'Incl. GST' : 'Excl. GST';
+    $('toggle-supply-intra').disabled = ng;
+    $('toggle-supply-inter').disabled = ng;
+    $('toggle-tax-mode').disabled = ng;
+    if ($('toggle-no-gst')) {
+      $('toggle-no-gst').classList.toggle('active', ng);
+    }
   }
 
   function addToCart(product) {
@@ -1156,6 +1163,7 @@
     state.cartCustomerId = null;
     state.supplyType = 'intra';
     state.taxInclusive = state.settings ? Boolean(state.settings.tax_inclusive) : true;
+    state.noGst = false;
     if ($('cart-customer')) $('cart-customer').value = '';
     $('cart-disc-type').value = 'none';
     $('cart-disc-value').value = '0';
@@ -1197,6 +1205,7 @@
     } else {
       state.taxInclusive = state.settings ? Boolean(state.settings.tax_inclusive) : true;
     }
+    state.noGst = Boolean(held.no_gst);
     state.resumedHoldId = held.id;
     $('cart-customer').value = state.cartCustomerId ? String(state.cartCustomerId) : '';
     $('cart-disc-type').value = state.discountType;
@@ -1224,6 +1233,7 @@
       discount_value: Number(state.discountValue || 0),
       supply_type: state.supplyType,
       tax_inclusive: state.taxInclusive,
+      no_gst: Boolean(state.noGst),
       notes: ''
     }).then(function (hb) {
       toast('Parked current bill as ' + hb.hold_code, 'ok');
@@ -1347,7 +1357,8 @@
       supply_type: state.supplyType,
       discount_type: state.discountType,
       discount_value: Number(state.discountValue || 0),
-      tax_inclusive: state.taxInclusive
+      tax_inclusive: state.taxInclusive,
+      no_gst: Boolean(state.noGst)
     }).then(function (q) {
       if (seq !== state.quoteSeq) return null;
       state.lastQuote = q;
@@ -1522,6 +1533,9 @@
   }
 
   function renderQuoteSummary(q) {
+    var ng = q ? Boolean(q.no_gst) : Boolean(state.noGst);
+    var taxRow = $('sum-taxable') && $('sum-taxable').parentElement;
+    if (taxRow) taxRow.classList.toggle('hidden', ng);
     if (!q) {
       $('sum-subtotal').textContent = money(0);
       $('sum-discount').textContent = '-' + money(0);
@@ -1531,9 +1545,9 @@
       $('sum-igst').textContent = money(0);
       $('sum-round').textContent = money(0);
       $('sum-grand').textContent = money(0);
-      $('sum-cgst-row').classList.toggle('hidden', state.supplyType === 'inter');
-      $('sum-sgst-row').classList.toggle('hidden', state.supplyType === 'inter');
-      $('sum-igst-row').classList.toggle('hidden', state.supplyType !== 'inter');
+      $('sum-cgst-row').classList.toggle('hidden', ng || state.supplyType === 'inter');
+      $('sum-sgst-row').classList.toggle('hidden', ng || state.supplyType === 'inter');
+      $('sum-igst-row').classList.toggle('hidden', ng || state.supplyType !== 'inter');
       return;
     }
     $('sum-subtotal').textContent = money(q.subtotal_paise);
@@ -1543,9 +1557,9 @@
     $('sum-cgst').textContent = money(q.cgst_paise);
     $('sum-sgst').textContent = money(q.sgst_paise);
     $('sum-igst').textContent = money(q.igst_paise);
-    $('sum-cgst-row').classList.toggle('hidden', q.supply_type === 'inter');
-    $('sum-sgst-row').classList.toggle('hidden', q.supply_type === 'inter');
-    $('sum-igst-row').classList.toggle('hidden', q.supply_type !== 'inter');
+    $('sum-cgst-row').classList.toggle('hidden', ng || q.supply_type === 'inter');
+    $('sum-sgst-row').classList.toggle('hidden', ng || q.supply_type === 'inter');
+    $('sum-igst-row').classList.toggle('hidden', ng || q.supply_type !== 'inter');
     $('sum-round').textContent = (q.round_off_paise > 0 ? '+' : '') + money(q.round_off_paise);
     $('sum-round-row').classList.toggle('hidden', q.round_off_paise === 0);
     $('sum-grand').textContent = money(q.grand_total_paise);
@@ -1576,6 +1590,7 @@
       discount_value: Number(state.discountValue || 0),
       supply_type: state.supplyType,
       tax_inclusive: state.taxInclusive,
+      no_gst: Boolean(state.noGst),
       notes: ''
     }).then(function (hb) {
       var cleanup = oldHoldId ? api.deleteHeldBill(oldHoldId).catch(function () {}) : Promise.resolve();
@@ -1623,7 +1638,7 @@
     var clientRequestId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
 
     // STEP 1: Printable Bill / Estimation Preview FIRST (before payment)
-    var noGst = false;
+    var noGst = Boolean(state.noGst);
     function showPreviewStep() {
       openModal(
         '<div class="modal-head">' +
@@ -1704,7 +1719,7 @@
         '</div>' +
         '<div class="modal-body">' +
           '<div class="checkout-total-banner">' +
-            '<div><div class="small muted">Amount Payable (' + state.cart.length + ' items)</div><div class="small">GST: ' + money(quote.total_tax_paise) + '</div></div>' +
+            '<div><div class="small muted">Amount Payable (' + state.cart.length + ' items)</div><div class="small">' + (state.noGst ? 'No GST Bill' : ('GST: ' + money(quote.total_tax_paise))) + '</div></div>' +
             '<div class="amt">' + money(total) + '</div>' +
           '</div>' +
           '<div class="pay-method-tabs" style="grid-template-columns:repeat(6,1fr);">' +
@@ -1920,6 +1935,7 @@
           discount_type: state.discountType,
           discount_value: Number(state.discountValue || 0),
           tax_inclusive: state.taxInclusive,
+          no_gst: Boolean(state.noGst),
           payment_method: method,
           cash_paise: cPaise,
           upi_paise: uPaise,
@@ -2521,6 +2537,7 @@
             state.cartCustomerId = sale.customer_id || null;
             state.supplyType = sale.supply_type || 'intra';
             state.taxInclusive = Boolean(sale.tax_inclusive);
+            state.noGst = Boolean(sale.no_gst);
             state.discountType = sale.discount_type || 'none';
             state.discountValue = sale.discount_value || 0;
             var missingCount = 0;
@@ -2875,6 +2892,8 @@
 
   function openSupplierFormModal(s, onSaved) {
     var editing = Boolean(s);
+    var obRupees = s && s.opening_balance_paise ? (s.opening_balance_paise / 100).toFixed(2) : '';
+    var obDate = s && s.opening_balance_date ? s.opening_balance_date : '';
     openModal(
       '<div class="modal-head"><h3>' + (editing ? 'Edit Supplier' : 'Add Supplier / Receiver') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
@@ -2883,6 +2902,8 @@
           '<div class="field"><label for="ms-phone">Phone</label><input id="ms-phone" class="input" value="' + esc(s ? s.phone : '') + '" placeholder="Phone number" /></div>' +
           '<div class="field"><label for="ms-gstin">GSTIN</label><input id="ms-gstin" class="input mono" value="' + esc(s ? s.gstin : '') + '" placeholder="Optional GSTIN" /></div>' +
           '<div class="field span-2"><label for="ms-addr">Address</label><input id="ms-addr" class="input" value="' + esc(s ? s.address : '') + '" placeholder="City / address" /></div>' +
+          '<div class="field"><label for="ms-ob">Opening Balance (Rs.)</label><input id="ms-ob" class="input mono" type="number" min="0" step="0.01" value="' + esc(obRupees) + '" placeholder="0.00 (previous due)" /></div>' +
+          '<div class="field"><label for="ms-ob-date">Opening Balance As-of Date</label><input id="ms-ob-date" class="input" type="date" value="' + esc(obDate) + '" /></div>' +
           '<div class="field span-2"><label for="ms-notes">Notes</label><input id="ms-notes" class="input" value="' + esc(s ? s.notes : '') + '" placeholder="Payment terms, contact person..." /></div>' +
         '</div>' +
       '</div>' +
@@ -2896,6 +2917,13 @@
     $('ms-save').addEventListener('click', function () {
       var name = ($('ms-name').value || '').trim();
       if (!name) return toast('Supplier / receiver name is required', 'warn');
+      var obRaw = ($('ms-ob').value || '').trim();
+      var obPaise = 0;
+      if (obRaw !== '') {
+        var obNum = Number(obRaw);
+        if (isNaN(obNum) || obNum < 0) return toast('Opening balance must be 0 or greater', 'warn');
+        obPaise = Math.round(obNum * 100);
+      }
       var btn = $('ms-save');
       btn.disabled = true;
       api.upsertSupplier({
@@ -2904,7 +2932,9 @@
         phone: $('ms-phone').value || '',
         gstin: $('ms-gstin').value || '',
         address: $('ms-addr').value || '',
-        notes: $('ms-notes').value || ''
+        notes: $('ms-notes').value || '',
+        opening_balance_paise: obPaise,
+        opening_balance_date: ($('ms-ob-date').value || '').trim()
       }).then(function (saved) {
         closeModal();
         toast(editing ? 'Supplier updated' : 'Supplier added', 'ok');
@@ -2926,6 +2956,73 @@
         }, { title: 'Delete Supplier', okLabel: 'Delete' });
       });
     }
+  }
+
+  function openSupplierDirectPaymentModal(s, defaultHistorical, onSaved) {
+    if (!s) return;
+    var today = todayStr();
+    var suggestedDue = (s.opening_due_paise && s.opening_due_paise > 0)
+      ? (s.opening_due_paise / 100).toFixed(2)
+      : '';
+    openModal(
+      '<div class="modal-head"><h3>Record Payment &mdash; ' + esc(s.name) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
+      '<div class="modal-body">' +
+        '<div style="background:var(--bg-muted,#f4f5f7);padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;">' +
+          'Opening Balance: <strong>' + money(s.opening_balance_paise || 0) + '</strong>' +
+          ' &nbsp;|&nbsp; Already Paid: <strong>' + money(s.opening_paid_paise || 0) + '</strong>' +
+          ' &nbsp;|&nbsp; Net Opening Due: <strong style="color:' + ((s.opening_due_paise || 0) > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(s.opening_due_paise || 0) + '</strong>' +
+        '</div>' +
+        '<div class="form-grid">' +
+          '<div class="field span-2">' +
+            '<label for="sdp-type">Payment Type</label>' +
+            '<select id="sdp-type" class="input">' +
+              '<option value="historical"' + (defaultHistorical !== false ? ' selected' : '') + '>Previous / Historical Payment (already paid earlier; does not affect today\'s drawer)</option>' +
+              '<option value="current"' + (defaultHistorical === false ? ' selected' : '') + '>Current Payment (paid from shop today; counted in Reports &amp; Day-End)</option>' +
+            '</select>' +
+          '</div>' +
+          '<div class="field"><label for="sdp-amt">Amount (Rs.) *</label><input id="sdp-amt" class="input mono" type="number" min="0.01" step="0.01" value="' + esc(suggestedDue) + '" placeholder="0.00" /></div>' +
+          '<div class="field"><label for="sdp-date">Payment Date *</label><input id="sdp-date" class="input" type="date" value="' + esc(today) + '" max="' + esc(today) + '" /></div>' +
+          '<div class="field"><label for="sdp-method">Method</label>' +
+            '<select id="sdp-method" class="input">' +
+              '<option value="cash">Cash</option>' +
+              '<option value="upi">UPI</option>' +
+              '<option value="bank">Bank Transfer</option>' +
+              '<option value="card">Card</option>' +
+            '</select>' +
+          '</div>' +
+          '<div class="field"><label for="sdp-notes">Notes / Reference</label><input id="sdp-notes" class="input" placeholder="e.g. Old account settlement / NEFT ref" /></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-primary" id="sdp-save">Save Payment</button>' +
+      '</div>'
+    );
+    setTimeout(function () { if ($('sdp-amt')) $('sdp-amt').focus(); }, 40);
+    $('sdp-save').addEventListener('click', function () {
+      var amt = Number($('sdp-amt').value || 0);
+      if (!(amt > 0)) return toast('Enter a payment amount greater than zero', 'warn');
+      var dt = ($('sdp-date').value || '').trim();
+      if (!dt) return toast('Payment date is required', 'warn');
+      var isHist = $('sdp-type').value === 'historical';
+      var btn = $('sdp-save');
+      btn.disabled = true;
+      api.recordSupplierPayment({
+        supplier_id: s.id,
+        amount_paise: Math.round(amt * 100),
+        payment_method: $('sdp-method').value || 'cash',
+        paid_at: dt,
+        notes: ($('sdp-notes').value || '').trim(),
+        is_historical: isHist
+      }).then(function () {
+        closeModal();
+        toast(isHist ? 'Previous supplier payment recorded' : 'Supplier payment recorded', 'ok');
+        if (typeof onSaved === 'function') onSaved();
+      }).catch(function (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      });
+    });
   }
 
   function loadSuppliersPage() {
@@ -2962,8 +3059,8 @@
             '<td class="mono small">' + esc(s.gstin || '-') + '</td>' +
             '<td class="text-right tabular"><span class="badge badge-blue">' + (s.product_count || 0) + '</span></td>' +
             '<td class="text-right tabular">' + (s.bill_count || 0) + '</td>' +
-            '<td class="text-right tabular"><strong>' + money(s.total_billed_paise) + '</strong></td>' +
-            '<td class="text-right tabular">' + (due > 0 ? '<span class="badge badge-red">' + money(due) + '</span>' : '<span class="badge badge-gray">Rs. 0.00</span>') + '</td>' +
+            '<td class="text-right tabular"><strong>' + money(s.total_billed_paise) + '</strong>' + (s.opening_balance_paise > 0 ? '<div class="small muted">OB: ' + money(s.opening_balance_paise) + '</div>' : '') + '</td>' +
+            '<td class="text-right tabular">' + (due > 0 ? '<span class="badge badge-red">' + money(due) + '</span>' : (due < 0 ? '<span class="badge badge-green">Adv ' + money(Math.abs(due)) + '</span>' : '<span class="badge badge-gray">Rs. 0.00</span>')) + '</td>' +
             '<td class="text-right" style="white-space:nowrap;">' +
               '<button type="button" class="btn btn-sm btn-primary" data-open-sup="' + s.id + '">View</button> ' +
               '<button type="button" class="btn btn-sm" data-edit-sup="' + s.id + '">Edit</button>' +
@@ -3065,11 +3162,20 @@
         $('sd-meta').textContent = meta.length ? meta.join(' | ') : 'No contact details saved';
       }
       if ($('sd-kpis')) {
+        var obPaise = s.opening_balance_paise || 0;
+        var obPaid = s.opening_paid_paise || 0;
+        var obDue = s.opening_due_paise || 0;
+        var obSub = obPaise > 0
+          ? ('Paid ' + money(obPaid) + (s.opening_balance_date ? ' | as of ' + s.opening_balance_date : ''))
+          : (obPaid > 0 ? ('Advance paid ' + money(obPaid)) : 'Click Edit to set');
+        var totalDue = s.total_due_paise || 0;
+        var dueLabel = totalDue < 0 ? 'Advance Credit' : 'Balance Due';
+        var dueSub = totalDue < 0 ? 'Overpaid / advance to supplier' : ('Bills + Opening Due (' + money(obDue) + ')');
         $('sd-kpis').innerHTML =
           '<div class="kpi-card"><div class="kpi-label">Supplied Products</div><div class="kpi-value">' + (d.products || []).length + '</div><div class="kpi-sub">Linked SKUs</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Stock-In Bills</div><div class="kpi-value">' + (d.purchases || []).length + '</div><div class="kpi-sub">Purchase entries</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(s.total_billed_paise) + '</div><div class="kpi-sub">Lifetime purchases</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (s.total_due_paise > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(s.total_due_paise) + '</div><div class="kpi-sub">Pending payouts</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">Opening Balance</div><div class="kpi-value">' + money(obPaise) + '</div><div class="kpi-sub">' + esc(obSub) + '</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(s.total_billed_paise) + '</div><div class="kpi-sub">' + (d.purchases || []).length + ' stock-in bill(s)</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">' + dueLabel + '</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(Math.abs(totalDue)) + '</div><div class="kpi-sub">' + esc(dueSub) + '</div></div>';
       }
       var ptb = $('sd-products-tbody');
       var prods = d.products || [];
@@ -5892,6 +5998,11 @@
     $('toggle-tax-mode').addEventListener('click', function () {
       state.taxInclusive = !state.taxInclusive; updateToggleButtons(); refreshCartQuote();
     });
+    if ($('toggle-no-gst')) {
+      $('toggle-no-gst').addEventListener('click', function () {
+        state.noGst = !state.noGst; updateToggleButtons(); refreshCartQuote();
+      });
+    }
 
     // Bill discount
     $('cart-disc-type').addEventListener('change', function () {
@@ -6183,6 +6294,12 @@
     if ($('btn-sd-link-prod')) {
       $('btn-sd-link-prod').addEventListener('click', function () {
         if (state.selectedSupplierId) openLinkSupplierProductModal(state.selectedSupplierId);
+      });
+    }
+    if ($('btn-sd-prev-pay')) {
+      $('btn-sd-prev-pay').addEventListener('click', function () {
+        var s = state.currentSupplierDetail && state.currentSupplierDetail.supplier;
+        if (s) openSupplierDirectPaymentModal(s, true, function () { loadSupplierDetailView(s.id); });
       });
     }
     if ($('btn-sd-edit')) {

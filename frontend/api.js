@@ -372,6 +372,14 @@
       if (isTauri()) return tauriInvoke('api_get_supplier_detail', { token: getToken(), id: id });
       return httpJson('GET', '/api/suppliers/detail' + qs({ id: id }));
     },
+    recordSupplierPayment: function (payload) {
+      if (isTauri()) return tauriInvoke('api_record_supplier_payment', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/suppliers/payment', payload);
+    },
+    voidSupplierPayment: function (payload) {
+      if (isTauri()) return tauriInvoke('api_void_supplier_payment', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/suppliers/payments/void', payload);
+    },
     linkSupplierProduct: function (payload) {
       if (isTauri()) return tauriInvoke('api_link_supplier_product', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/suppliers/products/link', payload);

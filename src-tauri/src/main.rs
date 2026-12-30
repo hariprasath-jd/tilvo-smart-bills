@@ -516,6 +516,24 @@ fn api_get_supplier_detail(
 }
 
 #[tauri::command]
+fn api_record_supplier_payment(
+    state: State<'_, AppState>,
+    token: String,
+    payload: pos_core::models::RecordSupplierPaymentRequest,
+) -> Result<pos_core::models::SupplierPaymentRecord, String> {
+    state.svc.record_supplier_payment(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_void_supplier_payment(
+    state: State<'_, AppState>,
+    token: String,
+    payload: pos_core::models::VoidPaymentRequest,
+) -> Result<(), String> {
+    state.svc.void_supplier_payment(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
 fn api_link_supplier_product(
     state: State<'_, AppState>,
     token: String,
@@ -723,6 +741,8 @@ fn main() {
             api_upsert_supplier,
             api_delete_supplier,
             api_get_supplier_detail,
+            api_record_supplier_payment,
+            api_void_supplier_payment,
             api_link_supplier_product,
             api_unlink_supplier_product,
             api_list_product_suppliers,

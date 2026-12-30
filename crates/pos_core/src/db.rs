@@ -421,10 +421,31 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
             gstin TEXT NOT NULL DEFAULT '',
             address TEXT NOT NULL DEFAULT '',
             notes TEXT NOT NULL DEFAULT '',
+            opening_balance_paise INTEGER NOT NULL DEFAULT 0 CHECK (opening_balance_paise >= 0),
+            opening_balance_date TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL
         );
 
         CREATE INDEX IF NOT EXISTS idx_suppliers_name ON suppliers(name);
+
+        CREATE TABLE IF NOT EXISTS supplier_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            supplier_id INTEGER NOT NULL,
+            amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+            payment_method TEXT NOT NULL DEFAULT 'cash',
+            paid_at TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            is_historical INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            voided_at TEXT NOT NULL DEFAULT '',
+            void_reason TEXT NOT NULL DEFAULT '',
+            voided_by TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE RESTRICT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_supplier_payments_sup ON supplier_payments(supplier_id);
+        CREATE INDEX IF NOT EXISTS idx_supplier_payments_date ON supplier_payments(paid_at);
 
         CREATE TABLE IF NOT EXISTS stock_purchases (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1012,16 +1033,66 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         )?;
     }
 
+    // Schema v8: supplier opening balance + direct/previous supplier payments
+    if !table_has_col("suppliers", "opening_balance_paise")? {
+        conn.execute(
+            "ALTER TABLE suppliers ADD COLUMN opening_balance_paise INTEGER NOT NULL DEFAULT 0 CHECK (opening_balance_paise >= 0)",
+            [],
+        )?;
+    }
+    if !table_has_col("suppliers", "opening_balance_date")? {
+        conn.execute(
+            "ALTER TABLE suppliers ADD COLUMN opening_balance_date TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !table_has_col("sales", "no_gst")? {
+        conn.execute(
+            "ALTER TABLE sales ADD COLUMN no_gst INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_col("held_bills", "no_gst")? {
+        conn.execute(
+            "ALTER TABLE held_bills ADD COLUMN no_gst INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS supplier_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            supplier_id INTEGER NOT NULL,
+            amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+            payment_method TEXT NOT NULL DEFAULT 'cash',
+            paid_at TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            is_historical INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            voided_at TEXT NOT NULL DEFAULT '',
+            void_reason TEXT NOT NULL DEFAULT '',
+            voided_by TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE RESTRICT
+        );
+        CREATE INDEX IF NOT EXISTS idx_supplier_payments_sup ON supplier_payments(supplier_id);
+        CREATE INDEX IF NOT EXISTS idx_supplier_payments_date ON supplier_payments(paid_at);",
+    )?;
+
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at)
-         VALUES (?1, 'v7_itc_batch_uniqueness_soft_archive_payment_voids', ?2)",
+         VALUES (7, 'v7_itc_batch_uniqueness_soft_archive_payment_voids', ?1)",
+        params![now],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at)
+         VALUES (?1, 'v8_supplier_opening_balance_and_previous_payments', ?2)",
         params![CURRENT_SCHEMA_VERSION, now],
     )?;
 
     Ok(())
 }
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_SCHEMA_VERSION: u32 = 8;
 
 fn ensure_build_su_admin(conn: &Connection, now: &str) -> PosResult<()> {
     let su_hash = option_env!("TILVO_BUILD_SU_HASH");
