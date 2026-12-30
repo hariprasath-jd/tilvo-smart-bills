@@ -3898,7 +3898,7 @@
             : '<span class="badge badge-green">In Stock</span>');
         return (
           '<tr>' +
-            '<td class="mono"><strong>' + esc(p.sku) + '</strong></td>' +
+            '<td class="mono" style="white-space:nowrap;"><strong>' + esc(p.sku) + '</strong></td>' +
             '<td><strong>' + esc(p.name) + '</strong>' + (p.barcode ? '<div class="small muted mono">' + esc(p.barcode) + '</div>' : '') + '</td>' +
             '<td>' + esc(p.category) + '</td>' +
             '<td class="mono small">' + esc(p.hsn_code || '-') + '</td>' +
@@ -3907,7 +3907,8 @@
             '<td class="text-right tabular"><strong>' + printer.fmtQty(p.stock_qty) + '</strong> <span class="muted small">' + esc(p.unit) + '</span></td>' +
             '<td>' + st + '</td>' +
             (isAdmin()
-              ? '<td class="text-right">' +
+              ? '<td class="text-right" style="white-space:nowrap;">' +
+                  '<button type="button" class="btn btn-sm" data-adjust-prod="' + p.id + '" title="Correct the stock quantity">Adjust</button> ' +
                   '<button type="button" class="btn btn-sm" data-edit-prod="' + p.id + '">Edit</button>' +
                 '</td>'
               : '') +
@@ -3922,8 +3923,102 @@
           if (p) openProductModal(p);
         });
       });
+      tb.querySelectorAll('[data-adjust-prod]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var id = Number(b.getAttribute('data-adjust-prod'));
+          var p = rows.filter(function (x) { return x.id === id; })[0];
+          if (p) openAdjustStockModal(p);
+        });
+      });
     }).catch(function (err) {
       toast(err.message || 'Failed to load inventory', 'err');
+    });
+  }
+
+  // Correct stock for damage, loss or a physical count. Purchases go through Stock-In.
+  function openAdjustStockModal(p) {
+    var stock = Number(p.stock_qty) || 0;
+    openModal(
+      '<div class="modal-head"><h3>Adjust Stock</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
+      '<div class="modal-body">' +
+        '<div style="margin-bottom:12px;"><strong>' + esc(p.name) + '</strong><div class="small muted">' + esc(p.sku) + ' | Current stock: <strong id="adj-current"></strong></div></div>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label for="adj-mode">Action</label><select id="adj-mode" class="select">' +
+            '<option value="remove">Remove from stock</option>' +
+            '<option value="add">Add to stock</option>' +
+            '<option value="count">Set to counted quantity</option>' +
+          '</select></div>' +
+          '<div class="field"><label for="adj-qty">Quantity (' + esc(p.unit) + ') *</label><input id="adj-qty" class="input tabular" type="number" min="0" step="0.001" /></div>' +
+          '<div class="field"><label for="adj-reason">Reason *</label><select id="adj-reason" class="select">' +
+            '<option value="">Select a reason</option>' +
+            ['Damaged', 'Expired', 'Lost / Stolen', 'Own Use', 'Count Correction', 'Other'].map(function (x) {
+              return '<option>' + esc(x) + '</option>';
+            }).join('') +
+          '</select></div>' +
+          '<div class="field"><label for="adj-note">Note (optional)</label><input id="adj-note" class="input" maxlength="120" /></div>' +
+        '</div>' +
+        '<div class="change-box" style="margin-top:12px;"><span>New Stock</span><strong id="adj-new" class="tabular">-</strong></div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button type="button" class="btn" data-close-modal>Cancel</button>' +
+        '<button type="button" class="btn btn-primary" id="btn-adj-save">Save Adjustment</button>' +
+      '</div>'
+    );
+
+    // Signed change to apply, or NaN while the quantity is missing or invalid.
+    function delta() {
+      var raw = $('adj-qty').value.trim();
+      var qty = Math.round(Number(raw) * 1000) / 1000;
+      if (raw === '' || !isFinite(qty) || qty < 0) return NaN;
+      var mode = $('adj-mode').value;
+      if (mode === 'count') return Math.round((qty - stock) * 1000) / 1000;
+      return mode === 'add' ? qty : -qty;
+    }
+    function render() {
+      var d = delta();
+      $('adj-current').textContent = printer.fmtQty(stock) + ' ' + p.unit;
+      $('adj-new').textContent = isNaN(d) ? '-' : printer.fmtQty(Math.round((stock + d) * 1000) / 1000) + ' ' + p.unit;
+    }
+    render();
+    $('adj-mode').addEventListener('change', render);
+    $('adj-qty').addEventListener('input', render);
+    setTimeout(function () { if ($('adj-qty')) $('adj-qty').focus(); }, 40);
+
+    var btn = $('btn-adj-save');
+    btn.addEventListener('click', function () {
+      var d = delta();
+      if (isNaN(d)) return toast('Enter a valid quantity', 'warn');
+      if (d === 0) return toast('This does not change the stock', 'warn');
+      if (!allowNegativeStock() && stock + d < -1e-6) {
+        return toast('Only ' + printer.fmtQty(stock) + ' ' + p.unit + ' in stock', 'warn');
+      }
+      var reason = $('adj-reason').value;
+      if (!reason) return toast('Select a reason', 'warn');
+      var note = $('adj-note').value.trim();
+      btn.disabled = true;
+      // Re-read stock first: a sale since the list loaded would make a count wrong.
+      api.listProducts({}).then(function (list) {
+        var now = (list || []).filter(function (x) { return x.id === p.id; })[0];
+        if (now && Number(now.stock_qty) !== stock) {
+          stock = Number(now.stock_qty);
+          render();
+          btn.disabled = false;
+          toast('Stock changed to ' + printer.fmtQty(stock) + ' ' + p.unit + '. Check the new total and save again.', 'warn');
+          return null;
+        }
+        return api.adjustStock({
+          product_id: p.id,
+          delta_qty: d,
+          reason: note ? reason + ' - ' + note : reason
+        }).then(function (saved) {
+          closeModal();
+          toast(saved.name + ' stock is now ' + printer.fmtQty(saved.stock_qty) + ' ' + saved.unit, 'ok');
+          return loadCoreData().then(loadInventory);
+        });
+      }).catch(function (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      });
     });
   }
 
@@ -3993,7 +4088,7 @@
             '</select>' +
           '</div>' +
           '<div class="field"><label>Unit</label><input id="mp-unit" class="input" value="' + esc(p ? p.unit : 'pcs') + '" /></div>' +
-          '<div class="field"><label>Stock Qty <span class="small muted">(via Stock-In)</span></label><input id="mp-stock" class="input tabular" type="number" step="0.01" value="' + (p ? p.stock_qty : 0) + '" readonly style="background:var(--bg-muted,#f3f4f6);cursor:not-allowed;" /><div class="small muted" style="margin-top:4px;">Stock is updated via <b>New Stock-In</b> mapped to a Supplier.</div></div>' +
+          '<div class="field"><label>Stock Qty <span class="small muted">(via Stock-In)</span></label><input id="mp-stock" class="input tabular" type="number" step="0.01" value="' + (p ? p.stock_qty : 0) + '" readonly style="background:var(--bg-muted,#f3f4f6);cursor:not-allowed;" /><div class="small muted" style="margin-top:4px;">Use <b>New Stock-In</b> for purchases, or <b>Adjust</b> in the product list for corrections.</div></div>' +
           '<div class="field"><label>Low Stock Alert At</label><input id="mp-thresh" class="input tabular" type="number" step="0.01" min="0" value="' + (p ? p.low_stock_threshold : 5) + '" /></div>' +
           (editing ? '<div class="field span-2"><label>Linked Suppliers</label><div id="mp-suppliers-list" class="small muted" style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-muted,#f9fafb);">Loading suppliers...</div></div>' : '') +
         '</div>' +
