@@ -6183,6 +6183,15 @@
         if (!exact) {
           var list = filteredPosProducts();
           if (list.length === 1) exact = list[0];
+          if (!list.length) {
+            e.preventDefault();
+            toast(
+              'No product for this code: ' + $('pos-search').value.trim() +
+                (state.selectedCategory !== 'All' ? ' (searched in ' + state.selectedCategory + ')' : ''),
+              'warn'
+            );
+            $('pos-search').select();
+          }
         }
         if (exact) {
           e.preventDefault();

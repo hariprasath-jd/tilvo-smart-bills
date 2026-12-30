@@ -140,3 +140,12 @@ test('clicking outside still closes a dialog with nothing typed', async ({ page,
   await page.mouse.click(5, 5);
   await expect(page.locator('#modal-root')).toBeHidden();
 });
+
+test('after an unknown barcode the next scan replaces it', async ({ page, login }) => {
+  await login();
+  await page.fill('#pos-search', '0000000000');
+  await page.press('#pos-search', 'Enter');
+  await page.keyboard.type('8901725123456');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#cart-items')).toContainText('Aashirvaad Atta 10kg');
+});

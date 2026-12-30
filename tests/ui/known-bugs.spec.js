@@ -31,7 +31,6 @@ test('checkout dialog takes keyboard focus', async ({ page, login }) => {
 });
 
 test('unknown barcode tells the cashier', async ({ page, login }) => {
-  test.fail();
   await login();
   await page.fill('#pos-search', '0000000000');
   await page.press('#pos-search', 'Enter');
