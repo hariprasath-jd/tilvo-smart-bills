@@ -208,7 +208,7 @@
           <div class="pos-topbar">
             <div class="search-box">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
-              <input id="pos-search" class="input" type="text" placeholder="Scan barcode or search SKU, name..." />
+              <input id="pos-search" aria-label="Scan barcode or search products" class="input" type="text" placeholder="Scan barcode or search SKU, name..." />
               <span class="kbd-hint">F2 / Enter</span>
             </div>
             <div class="pos-stat-strip">
@@ -232,7 +232,7 @@
               <select id="cart-customer" class="select" style="flex:1;min-width:0;" aria-label="Select customer">
                 <option value="">Walk-in Customer (Intra-State)</option>
               </select>
-              <button id="btn-cart-add-cust" type="button" class="btn btn-sm" style="height:34px;flex-shrink:0;" title="Add new customer while billing"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>New</button>
+              <button id="btn-cart-add-cust" type="button" class="btn btn-sm" style="flex-shrink:0;" title="Add new customer while billing"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>New</button>
             </div>
             <div class="cart-toggles">
               <button type="button" id="toggle-supply-intra" class="toggle-seg active">CGST + SGST</button>
@@ -253,7 +253,7 @@
                 <option value="flat">Flat (Rs.)</option>
                 <option value="percent">Percent (%)</option>
               </select>
-              <input id="cart-disc-value" class="input" type="number" min="0" step="any" value="0" placeholder="0" disabled />
+              <input id="cart-disc-value" aria-label="Bill discount amount" class="input" type="number" min="0" step="any" value="0" placeholder="0" disabled />
             </div>
 
             <div class="sum-row"><span>Subtotal</span><span id="sum-subtotal">Rs. 0.00</span></div>
@@ -293,9 +293,9 @@
             <p>View past bills, reprint 58mm / 80mm / A4 GST invoices, export CSV, void, return, or review staff refund requests.</p>
           </div>
           <div class="toolbar">
-            <input id="inv-search" class="input" style="width:200px;" placeholder="Invoice #, customer..." />
-            <input id="inv-from" class="input" type="date" style="width:140px;" />
-            <input id="inv-to" class="input" type="date" style="width:140px;" />
+            <input id="inv-search" aria-label="Search invoices" class="input" style="width:200px;" placeholder="Invoice #, customer..." />
+            <input id="inv-from" aria-label="From date" class="input" type="date" style="width:140px;" />
+            <input id="inv-to" aria-label="To date" class="input" type="date" style="width:140px;" />
             <button id="btn-inv-filter" type="button" class="btn">Filter</button>
             <button id="btn-inv-csv" type="button" class="btn">Export CSV</button>
             <button id="btn-inv-backdate" type="button" class="btn btn-primary admin-only"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>Backdated Bill</button>
@@ -324,10 +324,10 @@
           </table>
         </div>
         <div id="inv-refund-reqs-wrap" class="table-wrap hidden">
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface-alt);gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;gap:8px;flex-wrap:wrap;">
             <strong id="ref-reqs-heading">Staff Refund Requests</strong>
             <div style="display:flex;gap:8px;align-items:center;">
-              <select id="ref-req-status-filter" class="select" style="width:140px;">
+              <select id="ref-req-status-filter" aria-label="Request status" class="select" style="width:140px;">
                 <option value="all">All Statuses</option>
                 <option value="pending">Pending Only</option>
                 <option value="approved">Approved</option>
@@ -375,8 +375,8 @@
         </div>
 
         <div id="inv-toolbar-search" class="toolbar" style="margin-bottom:12px;">
-          <input id="prod-search" class="input" style="max-width:300px;" placeholder="Search SKU, barcode, name, HSN..." />
-          <select id="prod-cat-filter" class="select" style="max-width:190px;"><option value="">All Categories</option></select>
+          <input id="prod-search" aria-label="Search products" class="input" style="max-width:300px;" placeholder="Search SKU, barcode, name, HSN..." />
+          <select id="prod-cat-filter" aria-label="Category" class="select" style="max-width:190px;"><option value="">All Categories</option></select>
         </div>
 
         <div id="inv-products-wrap" class="table-wrap">
@@ -401,9 +401,9 @@
         <div id="inv-purchases-wrap" class="hidden">
           <div id="po-kpis" class="kpi-grid" style="margin-bottom:14px;"></div>
           <div class="toolbar" style="margin-bottom:12px;">
-            <input id="po-search" class="input" style="max-width:260px;" placeholder="Bill #, supplier, phone, GSTIN..." />
-            <input id="po-from" class="input" type="date" style="width:135px;" />
-            <input id="po-to" class="input" type="date" style="width:135px;" />
+            <input id="po-search" aria-label="Search stock-in bills" class="input" style="max-width:260px;" placeholder="Bill #, supplier, phone, GSTIN..." />
+            <input id="po-from" aria-label="From date" class="input" type="date" style="width:135px;" />
+            <input id="po-to" aria-label="To date" class="input" type="date" style="width:135px;" />
             <button id="btn-po-filter" type="button" class="btn">Filter</button>
           </div>
           <div class="table-wrap">
@@ -452,7 +452,7 @@
             <p>Click any customer to view all purchases, unpaid credit balances, and installment payments.</p>
           </div>
           <div class="toolbar">
-            <input id="cust-search" class="input" style="width:230px;" placeholder="Search name, phone, GSTIN..." />
+            <input id="cust-search" aria-label="Search customers" class="input" style="width:230px;" placeholder="Search name, phone, GSTIN..." />
             <button id="btn-cust-add" type="button" class="btn btn-primary"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>Add Customer</button>
           </div>
         </div>
@@ -541,7 +541,7 @@
             <p>Manage suppliers, linked products (many-to-many), stock-in bills, and pending dues.</p>
           </div>
           <div class="toolbar">
-            <input id="sup-page-search" class="input" style="width:230px;" placeholder="Search name, phone, GSTIN..." />
+            <input id="sup-page-search" aria-label="Search suppliers" class="input" style="width:230px;" placeholder="Search name, phone, GSTIN..." />
             <button id="btn-sup-page-add" type="button" class="btn btn-primary"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>Add Supplier</button>
           </div>
         </div>
@@ -648,8 +648,8 @@
             <p>GSTR-1 friendly slab &amp; HSN breakdown, payment split, and top-selling products.</p>
           </div>
           <div class="toolbar">
-            <input id="rep-from" class="input" type="date" style="width:140px;" />
-            <input id="rep-to" class="input" type="date" style="width:140px;" />
+            <input id="rep-from" aria-label="From date" class="input" type="date" style="width:140px;" />
+            <input id="rep-to" aria-label="To date" class="input" type="date" style="width:140px;" />
             <button id="btn-rep-run" type="button" class="btn btn-primary">Run Report</button>
             <button id="btn-rep-today" type="button" class="btn">Today</button>
             <button id="btn-rep-csv" type="button" class="btn">Export CSV</button>
@@ -731,14 +731,14 @@
                 <div class="small muted">Finalize the business day to lock invoice creation, edits, voids, and returns for that date.</div>
               </div>
               <div style="display:flex;gap:8px;align-items:center;">
-                <input id="dayend-date" class="input" type="date" style="width:145px;" />
+                <input id="dayend-date" aria-label="Business date" class="input" type="date" style="width:145px;" />
                 <button id="btn-dayend-preview" type="button" class="btn">Preview</button>
               </div>
             </div>
             <div id="dayend-preview-body"></div>
           </div>
           <div class="table-wrap">
-            <div style="padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface-alt);"><strong>Closed Days History</strong></div>
+            <div style="padding:9px 12px;"><strong>Closed Days History</strong></div>
             <table class="data-table">
               <thead>
                 <tr>
@@ -759,7 +759,7 @@
         </div>
 
         <div id="rep-shifts-wrap" class="table-wrap hidden">
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface-alt);">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;">
             <strong>Cash Drawer Shift History</strong>
           </div>
           <table class="data-table">
@@ -789,8 +789,8 @@
             <p>Track shop bills paid in full or across installments, monitor remaining dues, and view payment history.</p>
           </div>
           <div class="toolbar">
-            <input id="exp-search" class="input" style="width:170px;" placeholder="Description, vendor..." />
-            <select id="exp-cat-filter" class="select" style="width:155px;">
+            <input id="exp-search" aria-label="Search expenses" class="input" style="width:170px;" placeholder="Description, vendor..." />
+            <select id="exp-cat-filter" aria-label="Category" class="select" style="width:155px;">
               <option value="">All Categories</option>
               <option value="Rent">Rent</option>
               <option value="Electricity & Utilities">Electricity &amp; Utilities</option>
@@ -801,8 +801,8 @@
               <option value="Tea & Snacks">Tea &amp; Snacks</option>
               <option value="Miscellaneous">Miscellaneous</option>
             </select>
-            <input id="exp-from" class="input" type="date" style="width:135px;" />
-            <input id="exp-to" class="input" type="date" style="width:135px;" />
+            <input id="exp-from" aria-label="From date" class="input" type="date" style="width:135px;" />
+            <input id="exp-to" aria-label="To date" class="input" type="date" style="width:135px;" />
             <button id="btn-exp-filter" type="button" class="btn">Filter</button>
             <button id="btn-exp-csv" type="button" class="btn">Export CSV</button>
             <button id="btn-exp-add" type="button" class="btn btn-primary"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>Add Expense / Bill</button>
@@ -1004,13 +1004,13 @@
             </div>
             <div class="field"><label for="set-currency">Currency Symbol</label><input id="set-currency" class="input" maxlength="4" /></div>
             <div class="field" style="flex-direction:row;align-items:center;gap:18px;padding-top:18px;">
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-inclusive" type="checkbox" /> Prices Include GST</label>
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-roundoff" type="checkbox" /> Round Off Rs. 1</label>
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-inclusive" class="switch" role="switch" type="checkbox" /> Prices Include GST</label>
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-roundoff" class="switch" role="switch" type="checkbox" /> Round Off Rs. 1</label>
             </div>
-            <div class="field span-2" style="flex-direction:row;flex-wrap:wrap;align-items:center;gap:22px;padding:10px 12px;background:var(--surface-alt);border:1px solid var(--border);border-radius:var(--radius-sm);">
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-show-preview" type="checkbox" /> Show Bill Preview Before Payment</label>
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-refund-pw" type="checkbox" /> Require Admin Password for Refunds</label>
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-allow-neg-stock" type="checkbox" /> Allow Negative Stock Sales</label>
+            <div class="field span-2" style="flex-direction:row;flex-wrap:wrap;align-items:center;gap:22px;padding:10px 12px;background:var(--bg);border-radius:14px;">
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-show-preview" class="switch" role="switch" type="checkbox" /> Show Bill Preview Before Payment</label>
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-refund-pw" class="switch" role="switch" type="checkbox" /> Require Admin Password for Refunds</label>
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-allow-neg-stock" class="switch" role="switch" type="checkbox" /> Allow Negative Stock Sales</label>
             </div>
             <div class="field span-2"><label for="set-footer">Receipt Footer Message</label><textarea id="set-footer" class="textarea"></textarea></div>
             <div class="span-2" style="display:flex;justify-content:flex-end;">
@@ -1069,8 +1069,8 @@
                 <input id="backup-retention" class="input" type="number" min="1" max="365" value="30" />
               </div>
               <div class="field" style="justify-content:center;padding-top:18px;">
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-                  <input id="backup-auto-enabled" type="checkbox" checked /> Enable scheduled daily backup
+                <label style="display:flex;align-items:center;gap:9px;cursor:pointer;">
+                  <input id="backup-auto-enabled" class="switch" role="switch" type="checkbox" checked /> Enable scheduled daily backup
                 </label>
               </div>
               <div class="span-2 small muted" id="backup-schedule-status">Effective folder: -</div>
@@ -1083,7 +1083,7 @@
           </div>
 
           <div class="table-wrap">
-            <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface-alt);">
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;">
               <strong>Available Database Backups</strong>
               <span class="small muted">Restore requires Super Admin password</span>
             </div>
@@ -1110,13 +1110,13 @@
                 <div id="logs-meta" class="small muted">Loading...</div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                <select id="logs-level" class="select" style="width:120px;">
+                <select id="logs-level" aria-label="Log level" class="select" style="width:120px;">
                   <option value="all" selected>All Levels</option>
                   <option value="ERROR">Errors</option>
                   <option value="WARN">Warnings</option>
                   <option value="INFO">Info</option>
                 </select>
-                <select id="logs-cat" class="select" style="width:130px;">
+                <select id="logs-cat" aria-label="Log module" class="select" style="width:130px;">
                   <option value="all" selected>All Modules</option>
                   <option value="UPDATE">UPDATE</option>
                   <option value="SYSTEM">SYSTEM</option>
@@ -1128,8 +1128,8 @@
                   <option value="PANIC">PANIC</option>
                   <option value="LOGS">LOGS</option>
                 </select>
-                <input id="logs-filter" class="input" placeholder="Search logs..." style="width:160px;" />
-                <select id="logs-lines" class="select" style="width:105px;">
+                <input id="logs-filter" aria-label="Search logs" class="input" placeholder="Search logs..." style="width:160px;" />
+                <select id="logs-lines" aria-label="Number of lines" class="select" style="width:105px;">
                   <option value="100">Last 100</option>
                   <option value="300" selected>Last 300</option>
                   <option value="600">Last 600</option>
@@ -1152,10 +1152,10 @@
                 <div class="small muted">Audit trail of user actions. Exported to the DB backup folder automatically with every backup.</div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                <select id="act-user-filter" class="select" style="width:140px;">
+                <select id="act-user-filter" aria-label="User" class="select" style="width:140px;">
                   <option value="all">All Users</option>
                 </select>
-                <select id="act-action-filter" class="select" style="width:160px;">
+                <select id="act-action-filter" aria-label="Action" class="select" style="width:160px;">
                   <option value="all">All Actions</option>
                   <option value="LOGIN">LOGIN</option>
                   <option value="LOGOUT">LOGOUT</option>
@@ -1186,8 +1186,8 @@
                   <option value="USER_UPDATE">USER_UPDATE</option>
                   <option value="USER_DELETE">USER_DELETE</option>
                 </select>
-                <input id="act-from" class="input" type="date" style="width:135px;" />
-                <input id="act-to" class="input" type="date" style="width:135px;" />
+                <input id="act-from" aria-label="From date" class="input" type="date" style="width:135px;" />
+                <input id="act-to" aria-label="To date" class="input" type="date" style="width:135px;" />
                 <button id="btn-act-refresh" type="button" class="btn btn-sm btn-primary">Filter</button>
               </div>
             </div>
@@ -1292,8 +1292,8 @@
 
           <form id="update-settings-form" class="form-grid" autocomplete="off">
             <div class="field span-2">
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-                <input id="upd-auto-check" type="checkbox" checked /> Automatically check for updates on app startup
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;">
+                <input id="upd-auto-check" class="switch" role="switch" type="checkbox" checked /> Automatically check for updates on app startup
               </label>
             </div>
             <div class="span-2" style="display:flex;justify-content:flex-end;">
@@ -1324,13 +1324,14 @@
   <div id="modal-root" class="modal-backdrop hidden"></div>
 
   <!-- TOAST CONTAINER -->
-  <div id="toast-container" class="toast-container"></div>
+  <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
 
   <!-- DEDICATED PRINT ZONE -->
   <div id="print-zone"></div>
 
   <script src="api.js"></script>
   <script src="print.js"></script>
+  <script src="ui.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

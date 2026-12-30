@@ -7,6 +7,7 @@
 
   var api = window.PosApi;
   var printer = window.PosPrint;
+  var ui = window.PosUi;
 
   var SIDEBAR_KEY = 'tilvosmartbills_sidebar_collapsed';
   var UPDATE_DIALOG_KEY = 'tilvosmartbills_update_dialog_boot';
@@ -277,7 +278,7 @@
     var box = $('toast-container');
     // One failure often breaks several requests; say it once.
     for (var i = 0; i < box.children.length; i += 1) {
-      if (box.children[i].firstChild.textContent === String(msg)) return;
+      if (!box.children[i].classList.contains('leaving') && box.children[i].firstChild.textContent === String(msg)) return;
     }
     var el = document.createElement('div');
     el.className = 'toast ' + (kind || '');
@@ -288,19 +289,15 @@
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn-sm';
-      btn.style.marginLeft = '10px';
-      btn.style.padding = '2px 8px';
       btn.textContent = action.label;
       btn.addEventListener('click', function () {
-        if (el.parentNode) el.parentNode.removeChild(el);
+        ui.removeToast(el);
         action.onClick();
       });
       el.appendChild(btn);
     }
     box.appendChild(el);
-    setTimeout(function () {
-      if (el.parentNode) el.parentNode.removeChild(el);
-    }, action ? 12000 : (kind === 'err' ? 6000 : 3200));
+    setTimeout(function () { ui.removeToast(el); }, action ? 12000 : (kind === 'err' ? 6000 : 3200));
   }
 
   function confirmDialog(message, onOk, opts) {
@@ -310,14 +307,14 @@
     if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
     var ov = document.createElement('div');
     ov.id = 'tilvo-confirm-overlay';
-    ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.48);display:flex;align-items:center;justify-content:center;z-index:9999;padding:16px;';
+    ov.className = 'modal-backdrop confirm-overlay';
     var danger = opts.danger !== false;
     var okLabel = opts.okLabel || 'Confirm';
     var title = opts.title || 'Please Confirm';
     ov.innerHTML =
-      '<div class="modal-card" style="width:100%;max-width:420px;box-shadow:0 20px 50px rgba(0,0,0,0.28);">' +
-        '<div class="modal-head"><h3>' + esc(title) + '</h3><button type="button" class="btn btn-ghost btn-sm" id="tcf-close">' + ICONS.close + '</button></div>' +
-        '<div class="modal-body"><p style="margin:0;line-height:1.45;">' + esc(message) + '</p></div>' +
+      '<div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="tcf-title" aria-describedby="tcf-text">' +
+        '<div class="modal-head"><h3 id="tcf-title">' + esc(title) + '</h3><button type="button" class="btn btn-ghost btn-sm" id="tcf-close" aria-label="Close">' + ICONS.close + '</button></div>' +
+        '<div class="modal-body"><p id="tcf-text" style="margin:0;line-height:1.45;">' + esc(message) + '</p></div>' +
         '<div class="modal-foot">' +
           '<button type="button" class="btn" id="tcf-cancel">Cancel</button>' +
           '<button type="button" class="btn ' + (danger ? 'btn-danger' : 'btn-primary') + '" id="tcf-ok">' + esc(okLabel) + '</button>' +
@@ -327,7 +324,11 @@
     syncInert();
     function close() {
       document.removeEventListener('keydown', onKey, true);
-      if (ov.parentNode) ov.parentNode.removeChild(ov);
+      if (ov.parentNode) {
+        ui.closeList(false);
+        ui.ghost(ov);
+        ov.parentNode.removeChild(ov);
+      }
       syncInert();
       restoreFocus(returnFocus);
     }
@@ -386,15 +387,29 @@
     if (el && el.offsetParent) el.focus();
   }
 
+  function setBusy(btn, busy) {
+    btn.disabled = busy;
+    btn.classList.toggle('is-loading', busy);
+  }
+
   var modalReturnFocus = null;
   var modalDirty = false; // the open dialog has unsaved input
 
   function openModal(html, size) {
     var root = $('modal-root');
-    if (!isModalOpen()) modalReturnFocus = document.activeElement;
+    var isStep = isModalOpen(); // replaces the open dialog, as preview -> payment does
+    ui.closeList(true);
+    if (!isStep) modalReturnFocus = document.activeElement;
     modalDirty = false;
     var cls = size === 'xl' ? ' modal-xl' : (size ? ' modal-lg' : '');
-    root.innerHTML = '<div class="modal' + cls + '" tabindex="-1">' + html + '</div>';
+    if (isStep) cls += ' is-step';
+    root.innerHTML = '<div class="modal' + cls + '" tabindex="-1" role="dialog" aria-modal="true">' + html + '</div>';
+    var heading = root.querySelector('.modal-head h3');
+    if (heading) {
+      heading.id = heading.id || 'modal-title';
+      root.firstElementChild.setAttribute('aria-labelledby', heading.id);
+    }
+    root.querySelectorAll('.modal-head [data-close-modal]').forEach(function (b) { b.setAttribute('aria-label', 'Close'); });
     root.classList.remove('hidden');
     syncInert();
     // Focus the dialog itself, not a button, so a scanner's Enter does nothing.
@@ -405,6 +420,8 @@
     var root = $('modal-root');
     var wasOpen = isModalOpen();
     modalDirty = false;
+    ui.closeList(false);
+    if (wasOpen) ui.ghost(root);
     root.classList.add('hidden');
     root.innerHTML = '';
     syncInert();
@@ -880,6 +897,7 @@
     document.querySelectorAll('.view-panel').forEach(function (panel) {
       panel.classList.toggle('hidden', panel.id !== 'view-pos');
     });
+    if (!state.allProducts.length) showGridLoading();
     loadCoreData().then(function () {
       switchView('pos');
       if (resumeBill) refreshCartQuote();
@@ -901,6 +919,10 @@
     }, 3000);
   }
 
+  function showGridLoading() {
+    $('pos-product-grid').innerHTML = new Array(13).join('<div class="prod-skeleton" aria-hidden="true"></div>');
+  }
+
   function loadCoreData() {
     return Promise.all([
       api.listProducts({}),
@@ -916,11 +938,17 @@
       state.heldBills = res[4] || [];
       renderDashboardBadges(res[3]);
       renderCategories();
+      var firstLoad = !$('pos-product-grid').querySelector('[data-add-id]');
       renderProductGrid();
+      if (firstLoad) ui.enter($('pos-product-grid'));
       renderCustomerDropdown();
       renderCartTabs();
       restoreCartDraft();
     }).catch(function (err) {
+      // Do not leave the loading placeholders running
+      if (!$('pos-product-grid').querySelector('[data-add-id]')) {
+        $('pos-product-grid').innerHTML = '<div class="grid-note">Products could not be loaded.<br /><button type="button" class="btn" data-retry-load>Try Again</button></div>';
+      }
       showError(err, 'Failed to load store data');
     });
   }
@@ -939,8 +967,8 @@
 
   function renderDashboardBadges(d) {
     if (!d) return;
-    $('pos-today-sales').textContent = money(d.today_sales_paise);
-    $('pos-today-bills').textContent = String(d.today_bills || 0);
+    ui.setText($('pos-today-sales'), money(d.today_sales_paise));
+    ui.setText($('pos-today-bills'), String(d.today_bills || 0));
 
     var held = $('badge-held');
     if (d.held_bill_count > 0) {
@@ -1086,7 +1114,7 @@
             ? 'No products added yet. Open <strong>Inventory -> + Add Product</strong> (or Import CSV) to start billing.'
             : 'No products available yet. Ask your store administrator to add products in Inventory.')
         : 'No matching products found.';
-      grid.innerHTML = '<div class="muted" style="grid-column:1/-1;padding:30px;text-align:center;">' + msg + '</div>';
+      grid.innerHTML = '<div class="grid-note">' + msg + '</div>';
       return;
     }
     var allowNeg = allowNegativeStock();
@@ -1512,7 +1540,7 @@
     saveCartDraft();
     markBilledProducts();
     var box = $('cart-items');
-    $('cart-item-count').textContent = String(state.cart.length);
+    ui.setText($('cart-item-count'), String(state.cart.length));
     var payBtn = $('btn-cart-pay');
     var showPreview = !(state.settings && state.settings.show_bill_preview === false);
     payBtn.disabled = state.cart.length === 0 || !state.lastQuote;
@@ -1537,11 +1565,11 @@
       box.innerHTML = '<div class="cart-empty">Click any product card or scan a barcode to add items to the bill.</div>';
       return;
     }
-    box.innerHTML = state.cart.map(function (line, idx) {
+    var linesHtml = state.cart.map(function (line, idx) {
       var p = line.product;
       var raw = Math.round(p.price_paise * line.qty) - (line.line_discount_paise || 0);
       return (
-        '<div class="cart-line">' +
+        '<div class="cart-line" data-key="' + p.id + '">' +
           '<div class="cart-line-top">' +
             '<div>' +
               '<div class="cart-line-name">' + esc(p.name) + '</div>' +
@@ -1557,11 +1585,12 @@
             '</div>' +
             '<button type="button" class="wt-btn" data-qwt="' + idx + '" title="Enter custom weight / qty">Wt</button>' +
             '<span class="disc-inline">Disc Rs. <input type="number" min="0" step="any" value="' + ((line.line_discount_paise || 0) / 100) + '" data-ldisc="' + idx + '" aria-label="Line discount in rupees" /></span>' +
-            '<button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);padding:3px 6px;" data-qdel="' + idx + '" title="Remove item">' + ICONS.trash + '</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);padding:3px 6px;" data-qdel="' + idx + '" title="Remove item" aria-label="Remove item">' + ICONS.trash + '</button>' +
           '</div>' +
         '</div>'
       );
     }).join('');
+    ui.animateList(box, '.cart-line', function () { box.innerHTML = linesHtml; });
   }
 
   function openWeightModal(idx) {
@@ -1679,7 +1708,7 @@
       $('sum-sgst').textContent = money(0);
       $('sum-igst').textContent = money(0);
       $('sum-round').textContent = money(0);
-      $('sum-grand').textContent = money(0);
+      ui.setText($('sum-grand'), money(0));
       $('sum-cgst-row').classList.toggle('hidden', ng || state.supplyType === 'inter');
       $('sum-sgst-row').classList.toggle('hidden', ng || state.supplyType === 'inter');
       $('sum-igst-row').classList.toggle('hidden', ng || state.supplyType !== 'inter');
@@ -1697,7 +1726,7 @@
     $('sum-igst-row').classList.toggle('hidden', ng || q.supply_type !== 'inter');
     $('sum-round').textContent = (q.round_off_paise > 0 ? '+' : '') + money(q.round_off_paise);
     $('sum-round-row').classList.toggle('hidden', q.round_off_paise === 0);
-    $('sum-grand').textContent = money(q.grand_total_paise);
+    ui.setText($('sum-grand'), money(q.grand_total_paise));
   }
 
   // ---------------------------------------------------------------------------
@@ -1810,7 +1839,7 @@
         '<div class="modal-foot">' +
           '<button type="button" class="btn" data-close-modal>Edit Cart</button>' +
           '<button type="button" class="btn" id="btn-print-draft">' + (noGst ? 'Print Estimation' : 'Print Draft') + '</button>' +
-          '<button type="button" class="btn btn-primary btn-lg" id="btn-proceed-pay">' + (isEdit ? 'Proceed to Save & Pay ->' : 'Proceed to Payment ->') + '</button>' +
+          '<button type="button" class="btn btn-primary btn-lg" id="btn-proceed-pay">' + (isEdit ? 'Proceed to Save & Pay' : 'Proceed to Payment') + '</button>' +
         '</div>',
         true
       );
@@ -1905,10 +1934,10 @@
             '</div>' +
             '<div id="chk-change-box" class="change-box"><span>Change to Return</span><span id="chk-change-val">' + money(0) + '</span></div>' +
           '</div>' +
-          '<div id="pm-upi-pane"' + (method !== 'upi' ? ' class="hidden"' : '') + ' style="padding:10px 12px;background:var(--info-soft);border-radius:var(--radius-sm);font-size:13px;">' +
+          '<div id="pm-upi-pane" class="note-box info' + (method !== 'upi' ? ' hidden' : '') + '">' +
             'Collect <strong>' + money(total) + '</strong> via UPI to <strong>' + esc((state.settings && state.settings.upi_id) || 'your store UPI') + '</strong> and confirm.' +
           '</div>' +
-          '<div id="pm-card-pane"' + (method !== 'card' ? ' class="hidden"' : '') + ' style="padding:10px 12px;background:var(--surface-alt);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:13px;">' +
+          '<div id="pm-card-pane" class="note-box' + (method !== 'card' ? ' hidden' : '') + '">' +
             'Swipe/tap card for <strong>' + money(total) + '</strong> on EDC terminal and confirm.' +
           '</div>' +
           '<div id="pm-split-pane"' + (method !== 'split' ? ' class="hidden"' : '') + '>' +
@@ -1931,10 +1960,10 @@
             '</div>' +
             '<div class="change-box" style="margin-top:8px;"><span>Balance Due Later</span><strong id="pt-due" class="tabular">' + money(total) + '</strong></div>' +
           '</div>' +
-          '<div id="pm-credit-pane"' + (method !== 'credit' ? ' class="hidden"' : '') + ' style="padding:10px 12px;background:#fffbeb;border:1px solid #f5d08a;border-radius:var(--radius-sm);font-size:13px;">' +
+          '<div id="pm-credit-pane" class="note-box warn' + (method !== 'credit' ? ' hidden' : '') + '">' +
             (!customer
-              ? '<span style="color:#92400e;"><strong>Customer required:</strong> Select or add a customer in the cart before creating an unpaid / Pay Later bill.</span>'
-              : '<span style="color:#92400e;">Full amount <strong>' + money(total) + '</strong> will be recorded as <strong>Unpaid Balance</strong> under <strong>' + esc(customer.name) + '</strong>. Collect installments anytime from Customers.</span>') +
+              ? '<span><strong>Customer required:</strong> Select or add a customer in the cart before creating an unpaid / Pay Later bill.</span>'
+              : '<span>Full amount <strong>' + money(total) + '</strong> will be recorded as <strong>Unpaid Balance</strong> under <strong>' + esc(customer.name) + '</strong>. Collect installments anytime from Customers.</span>') +
           '</div>' +
           (invoiceDate && !isEdit ? '<div class="backdate-banner" style="margin-top:10px;margin-bottom:0;"><span><strong>Invoice Date:</strong> ' + esc(invoiceDate) + ' (Backdated)</span></div>' : '') +
           '<div class="form-grid" style="margin-top:12px;">' +
@@ -1949,7 +1978,7 @@
           '</div>' +
         '</div>' +
         '<div class="modal-foot">' +
-          '<button type="button" class="btn" id="btn-back-preview">' + (showPreview ? '<- Back to Preview' : 'Preview Bill') + '</button>' +
+          '<button type="button" class="btn" id="btn-back-preview">' + (showPreview ? 'Back to Preview' : 'Preview Bill') + '</button>' +
           '<button type="button" class="btn btn-primary btn-lg" id="confirm-pay-btn">' + (isEdit ? 'Save Updated Bill' : 'Complete Sale & View Receipt') + '</button>' +
         '</div>'
       );
@@ -2099,7 +2128,7 @@
           tendered_paise: tendPaise,
           notes: $('chk-notes').value || ''
         });
-        $('confirm-pay-btn').disabled = true;
+        setBusy($('confirm-pay-btn'), true);
         saveCartDraft(isEdit ? true : clientRequestId);
         var reqPromise = isEdit
           ? api.updateSale(Object.assign({ id: editingSaleId }, basePayload))
@@ -2133,7 +2162,7 @@
             handleCrash(e && e.message, e && e.stack);
           }
         }, function (err) {
-          if ($('confirm-pay-btn')) $('confirm-pay-btn').disabled = false;
+          if ($('confirm-pay-btn')) setBusy($('confirm-pay-btn'), false);
           // No answer means it may have been saved. Reusing this id means trying again cannot bill twice.
           var unanswered = Boolean(err && (err.network || (api.mode() === 'server' && !err.status)));
           if (unanswered && !isEdit) state.unconfirmedCheckoutId = clientRequestId;
@@ -3162,7 +3191,7 @@
     openModal(
       '<div class="modal-head"><h3>Opening Balance &amp; Charges &mdash; ' + esc(s.name) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
-        '<div style="background:var(--bg-muted,#f4f5f7);padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;">' +
+        '<div style="background:var(--bg-muted);padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;">' +
           'Current Opening Balance: <strong>' + money(curOb) + '</strong>' +
           ' &nbsp;|&nbsp; Paid: <strong>' + money(curPaid) + '</strong>' +
           ' &nbsp;|&nbsp; Net Due: <strong style="color:' + (curDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(curDue) + '</strong>' +
@@ -3248,7 +3277,7 @@
     openModal(
       '<div class="modal-head"><h3>Record Payment &mdash; ' + esc(s.name) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
-        '<div style="background:var(--bg-muted,#f4f5f7);padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;">' +
+        '<div style="background:var(--bg-muted);padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;">' +
           'Opening Balance: <strong>' + money(s.opening_balance_paise || 0) + '</strong>' +
           ' &nbsp;|&nbsp; Already Paid: <strong>' + money(s.opening_paid_paise || 0) + '</strong>' +
           ' &nbsp;|&nbsp; Net Opening Due: <strong style="color:' + ((s.opening_due_paise || 0) > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(s.opening_due_paise || 0) + '</strong>' +
@@ -4408,9 +4437,9 @@
             '</select>' +
           '</div>' +
           '<div class="field"><label>Unit</label><input id="mp-unit" class="input" value="' + esc(p ? p.unit : 'pcs') + '" /></div>' +
-          '<div class="field"><label>Stock Qty <span class="small muted">(via Stock-In)</span></label><input id="mp-stock" class="input tabular" type="number" step="any" value="' + (p ? p.stock_qty : 0) + '" readonly style="background:var(--bg-muted,#f3f4f6);cursor:not-allowed;" /><div class="small muted" style="margin-top:4px;">Use <b>New Stock-In</b> for purchases, or <b>Adjust</b> in the product list for corrections.</div></div>' +
+          '<div class="field"><label>Stock Qty <span class="small muted">(via Stock-In)</span></label><input id="mp-stock" class="input tabular" type="number" step="any" value="' + (p ? p.stock_qty : 0) + '" readonly style="background:var(--bg-muted);cursor:not-allowed;" /><div class="small muted" style="margin-top:4px;">Use <b>New Stock-In</b> for purchases, or <b>Adjust</b> in the product list for corrections.</div></div>' +
           '<div class="field"><label>Low Stock Alert At</label><input id="mp-thresh" class="input tabular" type="number" step="any" min="0" value="' + (p ? p.low_stock_threshold : 5) + '" /></div>' +
-          (editing ? '<div class="field span-2"><label>Linked Suppliers</label><div id="mp-suppliers-list" class="small muted" style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-muted,#f9fafb);">Loading suppliers...</div></div>' : '') +
+          (editing ? '<div class="field span-2"><label>Linked Suppliers</label><div id="mp-suppliers-list" class="small muted" style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-muted);">Loading suppliers...</div></div>' : '') +
         '</div>' +
       '</div>' +
       '<div class="modal-foot">' +
@@ -6242,7 +6271,11 @@
     syncInert();
     function close() {
       document.removeEventListener('keydown', onKey, true);
-      if (ov.parentNode) ov.parentNode.removeChild(ov);
+      if (ov.parentNode) {
+        ui.closeList(false);
+        ui.ghost(ov);
+        ov.parentNode.removeChild(ov);
+      }
       syncInert();
       restoreFocus(returnFocus);
     }
@@ -6346,7 +6379,7 @@
         return;
       }
       var btn = $('setup-submit');
-      btn.disabled = true;
+      setBusy(btn, true);
       api.setup({
         store_name: $('su-store').value,
         store_phone: $('su-phone').value,
@@ -6366,7 +6399,7 @@
         errEl.textContent = err.message || 'Initial setup failed';
         errEl.classList.remove('hidden');
       }).finally(function () {
-        btn.disabled = false;
+        setBusy(btn, false);
       });
     });
 
@@ -6375,7 +6408,7 @@
       var errEl = $('login-error');
       errEl.classList.add('hidden');
       var btn = $('login-submit');
-      btn.disabled = true;
+      setBusy(btn, true);
       api.login($('login-username').value, $('login-password').value).then(function (res) {
         api.setToken(res.token);
         enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
@@ -6383,7 +6416,7 @@
         errEl.textContent = err.message || 'Sign in failed';
         errEl.classList.remove('hidden');
       }).finally(function () {
-        btn.disabled = false;
+        setBusy(btn, false);
       });
     });
 
@@ -6542,10 +6575,16 @@
       state.selectedCategory = btn.getAttribute('data-cat');
       renderCategories();
       renderProductGrid();
+      ui.enter($('pos-product-grid'));
     });
 
     // Product grid add click
     $('pos-product-grid').addEventListener('click', function (e) {
+      if (e.target.closest('[data-retry-load]')) {
+        showGridLoading();
+        loadCoreData();
+        return;
+      }
       var card = e.target.closest('[data-add-id]');
       if (!card || card.disabled) return;
       var id = Number(card.getAttribute('data-add-id'));

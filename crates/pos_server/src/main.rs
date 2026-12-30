@@ -601,6 +601,7 @@ fn embedded_asset(rel: &str) -> Option<(&'static [u8], &'static str)> {
         "styles.css" => Some((include_bytes!("../../../frontend/styles.css"), "text/css; charset=utf-8")),
         "api.js" => Some((include_bytes!("../../../frontend/api.js"), "application/javascript; charset=utf-8")),
         "print.js" => Some((include_bytes!("../../../frontend/print.js"), "application/javascript; charset=utf-8")),
+        "ui.js" => Some((include_bytes!("../../../frontend/ui.js"), "application/javascript; charset=utf-8")),
         "app.js" => Some((include_bytes!("../../../frontend/app.js"), "application/javascript; charset=utf-8")),
         _ => None,
     }

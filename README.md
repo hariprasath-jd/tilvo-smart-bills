@@ -279,7 +279,7 @@ cargo test -p pos_server --features demo                      # 10 pos_server de
 
 # 2. Lint & check frontend JS syntax
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-node --check frontend/app.js && node --check frontend/print.js && node --check frontend/api.js
+node --check frontend/app.js && node --check frontend/ui.js && node --check frontend/print.js && node --check frontend/api.js
 
 # 3. Build local standalone binaries (Linux or native Windows)
 cargo build --release -p pos_server                  # Main Retail (empty, Setup Wizard)
