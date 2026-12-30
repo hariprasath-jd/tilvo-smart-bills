@@ -84,11 +84,12 @@
     var rawSym = settings.currency_symbol || 'Rs.';
     var sym = esc(rawSym === 'Rs.' || /^[A-Za-z.]+$/.test(rawSym) ? rawSym + ' ' : rawSym);
     var isInter = sale.supply_type === 'inter';
+    var noGst = Boolean(sale.no_gst);
     var itemsHtml = sale.items.map(function (it) {
       return (
         '<div class="rcpt-item">' +
           '<div class="rcpt-item-name">' + esc(it.name) +
-            (it.gst_rate_bps > 0 ? ' <span class="rcpt-muted">[' + fmtPct(it.gst_rate_bps) + ']</span>' : '') +
+            (!noGst && it.gst_rate_bps > 0 ? ' <span class="rcpt-muted">[' + fmtPct(it.gst_rate_bps) + ']</span>' : '') +
           '</div>' +
           '<div class="rcpt-item-row">' +
             '<span>' + fmtQty(it.qty) + ' ' + esc(it.unit) + ' x ' + fmtNum(it.unit_price_paise) +
@@ -100,15 +101,17 @@
     }).join('');
 
     var taxHtml = '';
-    if (isInter) {
-      taxHtml = '<div class="rcpt-row"><span>IGST</span><span>' + sym + fmtNum(sale.igst_paise) + '</span></div>';
-    } else {
-      taxHtml =
-        '<div class="rcpt-row"><span>CGST</span><span>' + sym + fmtNum(sale.cgst_paise) + '</span></div>' +
-        '<div class="rcpt-row"><span>SGST</span><span>' + sym + fmtNum(sale.sgst_paise) + '</span></div>';
+    if (!noGst) {
+      if (isInter) {
+        taxHtml = '<div class="rcpt-row"><span>IGST</span><span>' + sym + fmtNum(sale.igst_paise) + '</span></div>';
+      } else {
+        taxHtml =
+          '<div class="rcpt-row"><span>CGST</span><span>' + sym + fmtNum(sale.cgst_paise) + '</span></div>' +
+          '<div class="rcpt-row"><span>SGST</span><span>' + sym + fmtNum(sale.sgst_paise) + '</span></div>';
+      }
     }
 
-    var hsnRows = (sale.hsn_summary || []).map(function (h) {
+    var hsnRows = noGst ? '' : (sale.hsn_summary || []).map(function (h) {
       return (
         '<tr>' +
           '<td>' + esc(h.hsn_code) + '</td>' +
@@ -144,12 +147,12 @@
           '<div class="rcpt-store">' + esc(settings.store_name) + '</div>' +
           (settings.store_address ? '<div class="rcpt-small">' + esc(settings.store_address) + '</div>' : '') +
           (settings.store_phone ? '<div class="rcpt-small">Ph: ' + esc(settings.store_phone) + '</div>' : '') +
-          (settings.gstin ? '<div class="rcpt-small">GSTIN: ' + esc(settings.gstin) + '</div>' : '') +
-          '<div class="rcpt-title">TAX INVOICE</div>' +
+          (!noGst && settings.gstin ? '<div class="rcpt-small">GSTIN: ' + esc(settings.gstin) + '</div>' : '') +
+          '<div class="rcpt-title">' + (noGst ? 'ESTIMATION BILL' : 'TAX INVOICE') + '</div>' +
           (sale.status === 'voided' ? '<div class="rcpt-refund-stamp">VOIDED' + (sale.voided_at ? ' | ' + esc(sale.voided_at) : '') + '</div>' : '') +
           (sale.status === 'refunded' ? '<div class="rcpt-refund-stamp">REFUNDED' + (sale.credit_note_no ? ' | ' + esc(sale.credit_note_no) : '') + '</div>' : '') +
           (isRepurchased && sale.status === 'refunded' ? '<div class="rcpt-small"><strong>REPURCHASED</strong>' + (sale.repurchased_invoice_no ? ' (' + esc(sale.repurchased_invoice_no) + ')' : '') + '</div>' : '') +
-          (sale.status === 'draft' ? '<div class="rcpt-draft-stamp">DRAFT - UNPAID PREVIEW</div>' : '') +
+          (sale.status === 'draft' ? '<div class="rcpt-draft-stamp">' + (noGst ? 'ESTIMATION ONLY - NO GST' : 'DRAFT - UNPAID PREVIEW') + '</div>' : '') +
         '</div>' +
         '<div class="rcpt-hr"></div>' +
         '<div class="rcpt-row"><span>Bill: <strong>' + esc(sale.invoice_no) + '</strong></span><span>' + esc(sale.created_at) + '</span></div>' +
@@ -158,13 +161,13 @@
         '<div class="rcpt-row"><span>Cashier: ' + esc(sale.cashier_name) + '</span><span>' + esc(sale.payment_method.toUpperCase()) + '</span></div>' +
         '<div class="rcpt-row"><span>Customer: ' + esc(sale.customer_name) + '</span>' +
           (sale.customer_phone ? '<span>' + esc(sale.customer_phone) + '</span>' : '<span></span>') + '</div>' +
-        (sale.customer_gstin ? '<div class="rcpt-small">Cust GSTIN: ' + esc(sale.customer_gstin) + '</div>' : '') +
+        (!noGst && sale.customer_gstin ? '<div class="rcpt-small">Cust GSTIN: ' + esc(sale.customer_gstin) + '</div>' : '') +
         '<div class="rcpt-hr"></div>' +
         '<div class="rcpt-items">' + itemsHtml + '</div>' +
         '<div class="rcpt-hr"></div>' +
-        '<div class="rcpt-row"><span>Subtotal (' + (sale.tax_inclusive ? 'Incl. GST' : 'Excl. GST') + ')</span><span>' + sym + fmtNum(sale.subtotal_paise) + '</span></div>' +
+        '<div class="rcpt-row"><span>Subtotal' + (noGst ? '' : (' (' + (sale.tax_inclusive ? 'Incl. GST' : 'Excl. GST') + ')')) + '</span><span>' + sym + fmtNum(sale.subtotal_paise) + '</span></div>' +
         (sale.discount_paise > 0 ? '<div class="rcpt-row"><span>Discount</span><span>-' + sym + fmtNum(sale.discount_paise) + '</span></div>' : '') +
-        '<div class="rcpt-row"><span>Taxable Value</span><span>' + sym + fmtNum(sale.taxable_paise) + '</span></div>' +
+        (!noGst ? '<div class="rcpt-row"><span>Taxable Value</span><span>' + sym + fmtNum(sale.taxable_paise) + '</span></div>' : '') +
         taxHtml +
         (sale.round_off_paise !== 0 ? '<div class="rcpt-row"><span>Round Off</span><span>' + formatRoundOff(sym, sale.round_off_paise) + '</span></div>' : '') +
         '<div class="rcpt-hr-double"></div>' +
@@ -181,7 +184,7 @@
         ) : '') +
         '<div class="rcpt-center rcpt-small rcpt-footer">' +
           esc(settings.receipt_footer || 'Thank you for shopping with us!') +
-          (stateLabel ? '<div class="rcpt-muted" style="margin-top:4px;">State: ' + stateLabel + '</div>' : '') +
+          (!noGst && stateLabel ? '<div class="rcpt-muted" style="margin-top:4px;">State: ' + stateLabel + '</div>' : '') +
         '</div>' +
       '</div>'
     );
@@ -191,6 +194,7 @@
     var rawSym = settings.currency_symbol || 'Rs.';
     var sym = esc(rawSym === 'Rs.' || /^[A-Za-z.]+$/.test(rawSym) ? rawSym + ' ' : rawSym);
     var isInter = sale.supply_type === 'inter';
+    var noGst = Boolean(sale.no_gst);
     var stateLabel = formatStateLabel(settings.state_name, settings.state_code);
     var posLabel = isInter ? 'Inter-State (IGST)' : ('Intra-State' + (stateLabel ? ' - ' + stateLabel : ' (CGST + SGST)'));
     var isRepurchased = Boolean(sale.is_repurchased || sale.repurchased_invoice_no);
@@ -200,19 +204,21 @@
         '<tr>' +
           '<td>' + (idx + 1) + '</td>' +
           '<td><strong>' + esc(it.name) + '</strong><div class="a4-sub">SKU: ' + esc(it.sku) + '</div></td>' +
-          '<td>' + esc(it.hsn_code || '-') + '</td>' +
+          (noGst ? '' : '<td>' + esc(it.hsn_code || '-') + '</td>') +
           '<td class="rcpt-num">' + fmtQty(it.qty) + ' ' + esc(it.unit) + '</td>' +
           '<td class="rcpt-num">' + fmtNum(it.unit_price_paise) + '</td>' +
           '<td class="rcpt-num">' + (it.line_discount_paise > 0 ? fmtNum(it.line_discount_paise) : '-') + '</td>' +
-          '<td class="rcpt-num">' + fmtNum(it.taxable_paise) + '</td>' +
-          '<td class="rcpt-num">' + fmtPct(it.gst_rate_bps) + '</td>' +
-          '<td class="rcpt-num">' + fmtNum(it.cgst_paise + it.sgst_paise + it.igst_paise) + '</td>' +
+          (noGst ? '' : (
+            '<td class="rcpt-num">' + fmtNum(it.taxable_paise) + '</td>' +
+            '<td class="rcpt-num">' + fmtPct(it.gst_rate_bps) + '</td>' +
+            '<td class="rcpt-num">' + fmtNum(it.cgst_paise + it.sgst_paise + it.igst_paise) + '</td>'
+          )) +
           '<td class="rcpt-num"><strong>' + fmtNum(it.total_paise) + '</strong></td>' +
         '</tr>'
       );
     }).join('');
 
-    var hsnRows = (sale.hsn_summary || []).map(function (h) {
+    var hsnRows = noGst ? '' : (sale.hsn_summary || []).map(function (h) {
       return (
         '<tr>' +
           '<td>' + esc(h.hsn_code) + '</td>' +
@@ -234,19 +240,19 @@
             '<div class="a4-store">' + esc(settings.store_name) + '</div>' +
             (settings.store_address ? '<div class="a4-sub">' + esc(settings.store_address) + '</div>' : '') +
             '<div class="a4-sub">Phone: ' + esc(settings.store_phone || '-') + (settings.upi_id ? ' | UPI: ' + esc(settings.upi_id) : '') + '</div>' +
-            '<div class="a4-sub"><strong>GSTIN: ' + esc(settings.gstin || 'N/A') + '</strong>' + (stateLabel ? ' | State: ' + stateLabel : '') + '</div>' +
+            (noGst ? '' : '<div class="a4-sub"><strong>GSTIN: ' + esc(settings.gstin || 'N/A') + '</strong>' + (stateLabel ? ' | State: ' + stateLabel : '') + '</div>') +
           '</div>' +
           '<div class="a4-title-box">' +
-            '<div class="a4-doc-type">TAX INVOICE</div>' +
+            '<div class="a4-doc-type">' + (noGst ? 'ESTIMATION BILL' : 'TAX INVOICE') + '</div>' +
             (sale.status === 'voided' ? '<div class="rcpt-refund-stamp">VOIDED' + (sale.voided_at ? ' | ' + esc(sale.voided_at) : '') + '</div>' : '') +
             (sale.status === 'refunded' ? '<div class="rcpt-refund-stamp">REFUNDED' + (sale.credit_note_no ? ' | ' + esc(sale.credit_note_no) : '') + '</div>' : '') +
             (isRepurchased && sale.status === 'refunded' ? '<div class="a4-sub"><strong>REPURCHASED</strong>' + (sale.repurchased_invoice_no ? ' (' + esc(sale.repurchased_invoice_no) + ')' : '') + '</div>' : '') +
-            (sale.status === 'draft' ? '<div class="rcpt-draft-stamp">DRAFT - UNPAID PREVIEW</div>' : '') +
-            '<div class="a4-sub">Invoice No: <strong>' + esc(sale.invoice_no) + '</strong></div>' +
+            (sale.status === 'draft' ? '<div class="rcpt-draft-stamp">' + (noGst ? 'ESTIMATION ONLY - NO GST' : 'DRAFT - UNPAID PREVIEW') + '</div>' : '') +
+            '<div class="a4-sub">' + (noGst ? 'Estimate No: ' : 'Invoice No: ') + '<strong>' + esc(sale.invoice_no) + '</strong></div>' +
             (sale.status === 'voided' && sale.void_reason ? '<div class="a4-sub">Void Reason: ' + esc(sale.void_reason) + '</div>' : '') +
             (sale.status === 'refunded' && sale.refunded_at ? '<div class="a4-sub">Refunded At: ' + esc(sale.refunded_at) + '</div>' : '') +
             '<div class="a4-sub">Date: ' + esc(sale.created_at) + '</div>' +
-            '<div class="a4-sub">Place of Supply: ' + posLabel + '</div>' +
+            (noGst ? '' : '<div class="a4-sub">Place of Supply: ' + posLabel + '</div>') +
           '</div>' +
         '</div>' +
         '<div class="a4-parties">' +
@@ -255,7 +261,7 @@
             '<div><strong>' + esc(sale.customer_name) + '</strong></div>' +
             (sale.customer_address ? '<div class="a4-sub">' + esc(sale.customer_address) + '</div>' : '') +
             (sale.customer_phone ? '<div class="a4-sub">Phone: ' + esc(sale.customer_phone) + '</div>' : '') +
-            (sale.customer_gstin ? '<div class="a4-sub">GSTIN: ' + esc(sale.customer_gstin) + '</div>' : '') +
+            (!noGst && sale.customer_gstin ? '<div class="a4-sub">GSTIN: ' + esc(sale.customer_gstin) + '</div>' : '') +
           '</div>' +
           '<div style="text-align:right;">' +
             '<div class="a4-label">Payment Details</div>' +
@@ -272,7 +278,7 @@
           '</div>' +
         '</div>' +
         '<table class="a4-table">' +
-          '<thead><tr><th>#</th><th>Description</th><th>HSN</th><th class="rcpt-num">Qty</th><th class="rcpt-num">Rate</th><th class="rcpt-num">Disc</th><th class="rcpt-num">Taxable</th><th class="rcpt-num">GST</th><th class="rcpt-num">Tax</th><th class="rcpt-num">Amount</th></tr></thead>' +
+          '<thead><tr><th>#</th><th>Description</th>' + (noGst ? '' : '<th>HSN</th>') + '<th class="rcpt-num">Qty</th><th class="rcpt-num">Rate</th><th class="rcpt-num">Disc</th>' + (noGst ? '' : '<th class="rcpt-num">Taxable</th><th class="rcpt-num">GST</th><th class="rcpt-num">Tax</th>') + '<th class="rcpt-num">Amount</th></tr></thead>' +
           '<tbody>' + itemRows + '</tbody>' +
         '</table>' +
         '<div class="a4-bottom">' +
@@ -280,22 +286,26 @@
             '<div class="a4-label">Amount in Words</div>' +
             '<div class="a4-words">' + esc(numberToIndianWords(sale.grand_total_paise)) + '</div>' +
             (sale.notes ? '<div class="a4-sub" style="margin-top:8px;"><strong>Notes:</strong> ' + esc(sale.notes) + '</div>' : '') +
-            '<div class="a4-label" style="margin-top:12px;">HSN / SAC Tax Summary</div>' +
-            '<table class="a4-hsn-table">' +
-              '<thead><tr><th>HSN</th><th class="rcpt-num">Qty</th><th class="rcpt-num">Taxable</th><th class="rcpt-num">Rate</th>' +
-              (isInter ? '<th class="rcpt-num">IGST</th>' : '<th class="rcpt-num">CGST</th><th class="rcpt-num">SGST</th>') +
-              '<th class="rcpt-num">Total Tax</th></tr></thead>' +
-              '<tbody>' + hsnRows + '</tbody>' +
-            '</table>' +
+            (noGst ? '' : (
+              '<div class="a4-label" style="margin-top:12px;">HSN / SAC Tax Summary</div>' +
+              '<table class="a4-hsn-table">' +
+                '<thead><tr><th>HSN</th><th class="rcpt-num">Qty</th><th class="rcpt-num">Taxable</th><th class="rcpt-num">Rate</th>' +
+                (isInter ? '<th class="rcpt-num">IGST</th>' : '<th class="rcpt-num">CGST</th><th class="rcpt-num">SGST</th>') +
+                '<th class="rcpt-num">Total Tax</th></tr></thead>' +
+                '<tbody>' + hsnRows + '</tbody>' +
+              '</table>'
+            )) +
           '</div>' +
           '<div class="a4-totals">' +
             '<div class="rcpt-row"><span>Subtotal</span><span>' + sym + fmtNum(sale.subtotal_paise) + '</span></div>' +
             (sale.discount_paise > 0 ? '<div class="rcpt-row"><span>Discount</span><span>-' + sym + fmtNum(sale.discount_paise) + '</span></div>' : '') +
-            '<div class="rcpt-row"><span>Taxable Value</span><span>' + sym + fmtNum(sale.taxable_paise) + '</span></div>' +
-            (isInter
-              ? '<div class="rcpt-row"><span>IGST</span><span>' + sym + fmtNum(sale.igst_paise) + '</span></div>'
-              : '<div class="rcpt-row"><span>CGST</span><span>' + sym + fmtNum(sale.cgst_paise) + '</span></div>' +
-                '<div class="rcpt-row"><span>SGST</span><span>' + sym + fmtNum(sale.sgst_paise) + '</span></div>') +
+            (noGst ? '' : (
+              '<div class="rcpt-row"><span>Taxable Value</span><span>' + sym + fmtNum(sale.taxable_paise) + '</span></div>' +
+              (isInter
+                ? '<div class="rcpt-row"><span>IGST</span><span>' + sym + fmtNum(sale.igst_paise) + '</span></div>'
+                : '<div class="rcpt-row"><span>CGST</span><span>' + sym + fmtNum(sale.cgst_paise) + '</span></div>' +
+                  '<div class="rcpt-row"><span>SGST</span><span>' + sym + fmtNum(sale.sgst_paise) + '</span></div>')
+            )) +
             (sale.round_off_paise !== 0 ? '<div class="rcpt-row"><span>Round Off</span><span>' + formatRoundOff(sym, sale.round_off_paise) + '</span></div>' : '') +
             '<div class="rcpt-row a4-grand"><span>Grand Total</span><span>' + sym + fmtNum(sale.grand_total_paise) + '</span></div>' +
           '</div>' +
@@ -308,27 +318,30 @@
     );
   }
 
-  function buildDraftSale(quote, customer, cashierName) {
+  function buildDraftSale(quote, customer, cashierName, opts) {
+    opts = opts || {};
+    var noGst = Boolean(opts.noGst);
     var now = new Date();
     var pad = function (n) { return String(n).padStart(2, '0'); };
     var stamp = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) +
       ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
     return {
-      invoice_no: 'DRAFT (PRE-PAY)',
+      invoice_no: noGst ? 'ESTIMATE' : 'DRAFT (PRE-PAY)',
       created_at: stamp,
       cashier_name: cashierName || 'Cashier',
       customer_name: (customer && customer.name) || 'Walk-in Customer',
       customer_phone: (customer && customer.phone) || '',
-      customer_gstin: (customer && customer.gstin) || '',
+      customer_gstin: noGst ? '' : ((customer && customer.gstin) || ''),
       supply_type: quote.supply_type,
       tax_inclusive: quote.tax_inclusive,
+      no_gst: noGst,
       subtotal_paise: quote.subtotal_paise,
       discount_paise: quote.discount_paise,
-      taxable_paise: quote.taxable_paise,
-      cgst_paise: quote.cgst_paise,
-      sgst_paise: quote.sgst_paise,
-      igst_paise: quote.igst_paise,
-      total_tax_paise: quote.total_tax_paise,
+      taxable_paise: noGst ? quote.grand_total_paise : quote.taxable_paise,
+      cgst_paise: noGst ? 0 : quote.cgst_paise,
+      sgst_paise: noGst ? 0 : quote.sgst_paise,
+      igst_paise: noGst ? 0 : quote.igst_paise,
+      total_tax_paise: noGst ? 0 : quote.total_tax_paise,
       round_off_paise: quote.round_off_paise,
       grand_total_paise: quote.grand_total_paise,
       payment_method: 'PENDING',
@@ -342,20 +355,20 @@
         return {
           sku: l.sku,
           name: l.name,
-          hsn_code: l.hsn_code,
+          hsn_code: noGst ? '' : l.hsn_code,
           unit: l.unit,
           qty: l.qty,
           unit_price_paise: l.unit_price_paise,
           line_discount_paise: (l.line_discount_paise || 0) + (l.bill_discount_share_paise || 0),
-          gst_rate_bps: l.gst_rate_bps,
-          taxable_paise: l.taxable_paise,
-          cgst_paise: l.cgst_paise,
-          sgst_paise: l.sgst_paise,
-          igst_paise: l.igst_paise,
+          gst_rate_bps: noGst ? 0 : l.gst_rate_bps,
+          taxable_paise: noGst ? l.total_paise : l.taxable_paise,
+          cgst_paise: noGst ? 0 : l.cgst_paise,
+          sgst_paise: noGst ? 0 : l.sgst_paise,
+          igst_paise: noGst ? 0 : l.igst_paise,
           total_paise: l.total_paise
         };
       }),
-      hsn_summary: quote.hsn_summary || []
+      hsn_summary: noGst ? [] : (quote.hsn_summary || [])
     };
   }
 
@@ -365,8 +378,8 @@
       if (paperSize === 'a4') return renderA4(sale, settings);
       return renderThermal(sale, settings, 'paper-80mm');
     },
-    renderDraftReceipt: function (quote, settings, customer, cashierName, paperSize) {
-      return global.PosPrint.renderReceipt(buildDraftSale(quote, customer, cashierName), settings, paperSize);
+    renderDraftReceipt: function (quote, settings, customer, cashierName, paperSize, opts) {
+      return global.PosPrint.renderReceipt(buildDraftSale(quote, customer, cashierName, opts), settings, paperSize);
     },
     printReceipt: function (sale, settings, paperSize) {
       var target = document.getElementById('print-zone');
@@ -375,8 +388,8 @@
       document.body.setAttribute('data-print-size', paperSize || '80mm');
       window.print();
     },
-    printDraftReceipt: function (quote, settings, customer, cashierName, paperSize) {
-      global.PosPrint.printReceipt(buildDraftSale(quote, customer, cashierName), settings, paperSize);
+    printDraftReceipt: function (quote, settings, customer, cashierName, paperSize, opts) {
+      global.PosPrint.printReceipt(buildDraftSale(quote, customer, cashierName, opts), settings, paperSize);
     },
     fmtNum: fmtNum,
     fmtPct: fmtPct,

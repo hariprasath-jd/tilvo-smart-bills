@@ -1622,12 +1622,15 @@
     var savedNotes = isEdit ? (state.editingNotes || '') : '';
     var clientRequestId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
 
-    // STEP 1: Printable Bill Preview FIRST (before payment)
+    // STEP 1: Printable Bill / Estimation Preview FIRST (before payment)
+    var noGst = false;
     function showPreviewStep() {
       openModal(
         '<div class="modal-head">' +
-          '<h3>' + (isEdit ? ('Step 1/2: Preview Edited Bill ' + esc(state.editingInvoiceNo)) : 'Step 1/2: Bill Preview (Before Payment)') + '</h3>' +
+          '<h3>' + (isEdit ? ('Step 1/2: Preview Edited Bill ' + esc(state.editingInvoiceNo)) : 'Step 1/2: Estimation / Bill Preview') + '</h3>' +
           '<div class="toolbar">' +
+            '<button type="button" class="btn btn-sm' + (!noGst ? ' btn-primary' : '') + '" data-dgst="gst">GST</button>' +
+            '<button type="button" class="btn btn-sm' + (noGst ? ' btn-primary' : '') + '" data-dgst="nogst">No GST</button>' +
             '<button type="button" class="btn btn-sm' + (paper === '58mm' ? ' btn-primary' : '') + '" data-dp="58mm">58mm</button>' +
             '<button type="button" class="btn btn-sm' + (paper === '80mm' ? ' btn-primary' : '') + '" data-dp="80mm">80mm</button>' +
             '<button type="button" class="btn btn-sm' + (paper === 'a4' ? ' btn-primary' : '') + '" data-dp="a4">A4</button>' +
@@ -1636,16 +1639,40 @@
         '</div>' +
         '<div class="modal-body">' +
           '<div id="draft-receipt-stage" class="receipt-preview-stage" style="align-items:flex-start;">' +
-            printer.renderDraftReceipt(quote, state.settings, customer, state.user && state.user.display_name, paper) +
+            printer.renderDraftReceipt(quote, state.settings, customer, state.user && state.user.display_name, paper, { noGst: noGst }) +
           '</div>' +
         '</div>' +
         '<div class="modal-foot">' +
           '<button type="button" class="btn" data-close-modal>Edit Cart</button>' +
-          '<button type="button" class="btn" id="btn-print-draft">Print Draft</button>' +
+          '<button type="button" class="btn" id="btn-print-draft">' + (noGst ? 'Print Estimation' : 'Print Draft') + '</button>' +
           '<button type="button" class="btn btn-primary btn-lg" id="btn-proceed-pay">' + (isEdit ? 'Proceed to Save & Pay ->' : 'Proceed to Payment ->') + '</button>' +
         '</div>',
         true
       );
+
+      function rerenderDraft() {
+        $('draft-receipt-stage').innerHTML = printer.renderDraftReceipt(
+          quote,
+          state.settings,
+          customer,
+          state.user && state.user.display_name,
+          paper,
+          { noGst: noGst }
+        );
+        if ($('btn-print-draft')) {
+          $('btn-print-draft').textContent = noGst ? 'Print Estimation' : 'Print Draft';
+        }
+      }
+
+      document.querySelectorAll('[data-dgst]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          noGst = b.getAttribute('data-dgst') === 'nogst';
+          document.querySelectorAll('[data-dgst]').forEach(function (x) {
+            x.classList.toggle('btn-primary', x === b);
+          });
+          rerenderDraft();
+        });
+      });
 
       document.querySelectorAll('[data-dp]').forEach(function (b) {
         b.addEventListener('click', function () {
@@ -1653,18 +1680,12 @@
           document.querySelectorAll('[data-dp]').forEach(function (x) {
             x.classList.toggle('btn-primary', x === b);
           });
-          $('draft-receipt-stage').innerHTML = printer.renderDraftReceipt(
-            quote,
-            state.settings,
-            customer,
-            state.user && state.user.display_name,
-            paper
-          );
+          rerenderDraft();
         });
       });
 
       $('btn-print-draft').addEventListener('click', function () {
-        printer.printDraftReceipt(quote, state.settings, customer, state.user && state.user.display_name, paper);
+        printer.printDraftReceipt(quote, state.settings, customer, state.user && state.user.display_name, paper, { noGst: noGst });
       });
 
       $('btn-proceed-pay').addEventListener('click', showPaymentStep);
