@@ -1,0 +1,58 @@
+// Behaviour that works today. These guard against regressions.
+const { test, expect } = require('./fixtures');
+
+const firstProduct = '#pos-product-grid [data-add-id] >> nth=0';
+
+test('wrong password shows an error', async ({ page, appUrl }) => {
+  await page.goto(appUrl);
+  await page.fill('#login-username', 'admin');
+  await page.fill('#login-password', 'wrong');
+  await page.click('#login-submit');
+  await expect(page.locator('#login-error')).toContainText('Invalid username or password');
+});
+
+test('cashier does not see admin screens', async ({ page, login }) => {
+  await login('cashier');
+  for (const view of ['suppliers', 'reports', 'expenses']) {
+    await expect(page.locator(`.nav-btn[data-view=${view}]`)).toBeHidden();
+  }
+});
+
+test('every screen opens without script errors', async ({ page, login }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await login();
+  for (const view of ['held', 'invoices', 'inventory', 'customers', 'suppliers', 'reports', 'expenses', 'settings', 'pos']) {
+    await page.click(`.nav-btn[data-view=${view}]`);
+    await expect(page.locator(`#view-${view}`)).toBeVisible();
+  }
+  expect(errors).toEqual([]);
+});
+
+test('typing a barcode and pressing Enter adds the item', async ({ page, login }) => {
+  await login();
+  await page.fill('#pos-search', '8901725123456');
+  await page.press('#pos-search', 'Enter');
+  await expect(page.locator('#cart-items')).toContainText('Aashirvaad Atta 10kg');
+});
+
+test('cash sale bills the amount shown', async ({ page, login }) => {
+  await login();
+  await page.click(firstProduct);
+  await expect(page.locator('#cart-items')).toContainText('460.00');
+  await page.click('#btn-cart-pay');
+  await page.click('#btn-proceed-pay');
+  const response = page.waitForResponse((r) => r.url().includes('checkout') && r.request().method() === 'POST');
+  await page.click('#confirm-pay-btn');
+  expect((await (await response).json()).grand_total_paise).toBe(46000);
+});
+
+test('Pay button stays reachable at minimum window size with largest text', async ({ page, login }) => {
+  await login();
+  await page.click('.nav-btn[data-view=settings]');
+  await page.click('[data-set-tab=appearance]');
+  await page.click('[data-font-opt=xlarge]');
+  await page.click('[data-size-opt=xlarge]');
+  await page.click('.nav-btn[data-view=pos]');
+  await expect(page.locator('#btn-cart-pay')).toBeInViewport({ ratio: 1 });
+});
