@@ -1612,7 +1612,9 @@
     });
   }
 
-  function openCheckoutModal() {
+  // `prefill` carries the choices made so far when the preview is reopened with a new quote.
+  function openCheckoutModal(prefill) {
+    prefill = prefill || {};
     if (!state.cart.length) return;
     if (!state.lastQuote) {
       toast('Calculating bill totals, please wait a moment...', 'warn');
@@ -1622,19 +1624,19 @@
     var customer = state.cartCustomerId
       ? state.customers.filter(function (x) { return x.id === state.cartCustomerId; })[0]
       : null;
-    var paper = (state.settings && state.settings.default_paper_size) || '80mm';
+    var paper = prefill.paper || (state.settings && state.settings.default_paper_size) || '80mm';
     var isEdit = Boolean(state.editingSaleId);
     var showPreview = !(state.settings && state.settings.show_bill_preview === false);
     var total = quote.grand_total_paise;
     var totalRupees = (total / 100).toFixed(2);
-    var method = isEdit ? (state.editingPaymentMethod || 'cash') : 'cash';
+    var method = prefill.method || (isEdit ? (state.editingPaymentMethod || 'cash') : 'cash');
     var savedTendered = totalRupees;
     var savedCash = (isEdit && state.editingSplitAmounts) ? (state.editingSplitAmounts.cash_paise / 100).toFixed(2) : totalRupees;
     var savedUpi = (isEdit && state.editingSplitAmounts) ? (state.editingSplitAmounts.upi_paise / 100).toFixed(2) : '0';
     var savedCard = (isEdit && state.editingSplitAmounts) ? (state.editingSplitAmounts.card_paise / 100).toFixed(2) : '0';
     var savedPartialAmt = '0';
     var savedPartialMethod = 'cash';
-    var savedNotes = isEdit ? (state.editingNotes || '') : '';
+    var savedNotes = prefill.notes != null ? prefill.notes : (isEdit ? (state.editingNotes || '') : '');
     var clientRequestId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
 
     // STEP 1: Printable Bill / Estimation Preview FIRST (before payment)
@@ -1681,11 +1683,24 @@
 
       document.querySelectorAll('[data-dgst]').forEach(function (b) {
         b.addEventListener('click', function () {
-          noGst = b.getAttribute('data-dgst') === 'nogst';
-          document.querySelectorAll('[data-dgst]').forEach(function (x) {
-            x.classList.toggle('btn-primary', x === b);
+          var next = b.getAttribute('data-dgst') === 'nogst';
+          if (next === noGst) return;
+          // Change the bill itself, not just the printout, then preview the new quote.
+          var buttons = document.querySelectorAll('#modal-root button');
+          buttons.forEach(function (x) { x.disabled = true; });
+          state.noGst = next;
+          updateToggleButtons();
+          refreshCartQuote().then(function (q) {
+            if (!$('draft-receipt-stage')) return; // preview was closed meanwhile
+            if (q) {
+              openCheckoutModal({ paper: paper, method: method, notes: savedNotes });
+              return;
+            }
+            state.noGst = noGst;
+            updateToggleButtons();
+            refreshCartQuote();
+            buttons.forEach(function (x) { x.disabled = false; });
           });
-          rerenderDraft();
         });
       });
 
