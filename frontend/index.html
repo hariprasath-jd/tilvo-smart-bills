@@ -888,10 +888,52 @@
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
             <div>
               <h3 style="margin:0 0 4px;">Appearance &amp; Display</h3>
-              <p class="muted small" style="margin:0;">Adjust text readability and overall app scale for your screen. Changes apply immediately.</p>
+              <p class="muted small" style="margin:0;">Colours, text and layout for your own login on this PC. Changes apply immediately.</p>
             </div>
             <button id="btn-appearance-reset" type="button" class="btn btn-sm">Reset Defaults</button>
           </div>
+
+          <div class="appearance-section">
+            <div>
+              <div class="appearance-title">Theme</div>
+              <div class="small muted">Printed bills stay black on white in every theme.</div>
+            </div>
+            <div class="option-card-grid themes" role="group" aria-label="Theme options">
+              <button type="button" class="option-card active" data-look="theme" data-look-val="light">
+                <span class="theme-mini light" aria-hidden="true"></span>
+                <span class="option-card-label">Light</span>
+                <span class="option-card-sub">Bright shop</span>
+              </button>
+              <button type="button" class="option-card" data-look="theme" data-look-val="dark">
+                <span class="theme-mini dark" aria-hidden="true"></span>
+                <span class="option-card-label">Dark</span>
+                <span class="option-card-sub">Easy on the eyes</span>
+              </button>
+              <button type="button" class="option-card" data-look="theme" data-look-val="auto">
+                <span class="theme-mini auto" aria-hidden="true"></span>
+                <span class="option-card-label">Auto</span>
+                <span class="option-card-sub">Same as Windows</span>
+              </button>
+            </div>
+          </div>
+
+          <hr class="appearance-divider" />
+
+          <div class="appearance-section">
+            <div>
+              <div class="appearance-title">Colour</div>
+              <div class="small muted">Used for buttons, highlights and the sidebar.</div>
+            </div>
+            <div class="swatches" role="group" aria-label="Colour options">
+              <button type="button" class="swatch active" data-look="accent" data-look-val="green"><i style="background:#0a7f5f;" aria-hidden="true"></i>Green</button>
+              <button type="button" class="swatch" data-look="accent" data-look-val="blue"><i style="background:#2563eb;" aria-hidden="true"></i>Blue</button>
+              <button type="button" class="swatch" data-look="accent" data-look-val="violet"><i style="background:#7440d9;" aria-hidden="true"></i>Violet</button>
+              <button type="button" class="swatch" data-look="accent" data-look-val="pink"><i style="background:#b0217f;" aria-hidden="true"></i>Pink</button>
+              <button type="button" class="swatch" data-look="accent" data-look-val="graphite"><i style="background:#4b4b57;" aria-hidden="true"></i>Graphite</button>
+            </div>
+          </div>
+
+          <hr class="appearance-divider" />
 
           <div class="appearance-section">
             <div class="appearance-head">
@@ -954,6 +996,51 @@
                 <span class="option-card-label">X-Large</span>
                 <span class="option-card-sub">Easy distance</span>
               </button>
+            </div>
+          </div>
+
+          <hr class="appearance-divider" />
+
+          <div class="appearance-section" style="gap:14px;">
+            <div class="look-row">
+              <div>
+                <div class="appearance-title">Sidebar</div>
+                <div class="small muted">Filled with your colour, or plain.</div>
+              </div>
+              <div class="gst-type" role="group" aria-label="Sidebar">
+                <button type="button" class="toggle-seg active" data-look="sidebar" data-look-val="color">Coloured</button>
+                <button type="button" class="toggle-seg" data-look="sidebar" data-look-val="plain">Plain</button>
+              </div>
+            </div>
+            <div class="look-row">
+              <div>
+                <div class="appearance-title">Bill Position</div>
+                <div class="small muted">Which side of the Billing screen the bill is on.</div>
+              </div>
+              <div class="gst-type" role="group" aria-label="Bill Position">
+                <button type="button" class="toggle-seg" data-look="cart" data-look-val="left">Left</button>
+                <button type="button" class="toggle-seg" data-look="cart" data-look-val="right">Right</button>
+              </div>
+            </div>
+            <div class="look-row">
+              <div>
+                <div class="appearance-title">List Rows</div>
+                <div class="small muted">Compact shows more rows on the screen.</div>
+              </div>
+              <div class="gst-type" role="group" aria-label="List Rows">
+                <button type="button" class="toggle-seg active" data-look="rows" data-look-val="normal">Normal</button>
+                <button type="button" class="toggle-seg" data-look="rows" data-look-val="compact">Compact</button>
+              </div>
+            </div>
+            <div class="look-row">
+              <div>
+                <div class="appearance-title">Animations</div>
+                <div class="small muted">Turn off on a slow PC.</div>
+              </div>
+              <div class="gst-type" role="group" aria-label="Animations">
+                <button type="button" class="toggle-seg active" data-look="motion" data-look-val="on">On</button>
+                <button type="button" class="toggle-seg" data-look="motion" data-look-val="off">Off</button>
+              </div>
             </div>
           </div>
 

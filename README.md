@@ -76,7 +76,7 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/09-appearance.png" alt="Settings Appearance Tab" />
-      <br /><sub><b>Appearance & Display</b> (per-user Text Size & 90%–120% App Size + Live Preview)</sub>
+      <br /><sub><b>Appearance & Display</b> (theme, colour, text size, app size and layout, per user)</sub>
     </td>
   </tr>
 </table>
@@ -160,6 +160,7 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 ### Inventory, Categories & Stock Protection
 - Category dropdown with inline **`+ Add New Category...`** creation and full **Settings → Categories** manager (rename propagates to all products; delete blocked while in use).
 - Overselling / negative stock blocked by default (configurable via **Allow Negative Stock Sales**).
+- **One Product per Name:** `Egg`, `egg` and ` EGG ` count as the same product, in the product form and in CSV import. Archived products free their name.
 - **Partial CSV Import & Export:** Updates existing SKUs while preserving omitted columns (`barcode`, `category`, `hsn_code`, `cost`, `gst`, `stock_qty`), rejects invalid GST values (e.g. `"18%"`) with a detailed error summary modal, and neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`).
 - Full **Stock Movements** audit trail (sales, edits, voids, partial returns, full refunds with credit note reference, manual inward/outward adjustments).
 
@@ -168,7 +169,7 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 - **Day-End Close (Z-Report):** Preview daily totals and close/lock a business date to prevent new bills, edits, voids, or returns on closed days.
 - **Daily Sales & GST Reports:** Gross Sales, GST Collected, Average Bill, Voids, Refunds & Returns (with cash refunded), **Total Expenses**, **Net Cash Flow (Sales − Expenses)**, Payment Split bar (`Cash`, `UPI`, `Card`, `Bank`), GST Slab Summary, HSN Summary, and Top Selling Products.
 - **Shop Expenses Tracker:** Track rent, utilities, salaries, packaging, maintenance, and custom categories with **installment payments**, due tracking, cash vs digital KPIs, and CSV export.
-- **Responsive UI & Appearance:** Per-user **Text Size** (`Small`, `Normal`, `Large`, `X-Large` saved in DB), per-user **App Size** (`90%`, `100%`, `110%`, `120%`), collapsible sidebar with floating **profile hover card**, and responsive breakpoints down to `1024×600` / narrow screens.
+- **Responsive UI & Appearance:** Per-user **Theme** (`Light`, `Dark`, `Auto`), **Colour**, **Sidebar** style, **Bill Position** (left / right), **List Rows** spacing and **Animations** (kept on that PC), **Text Size** (`Small`, `Normal`, `Large`, `X-Large` saved in DB), **App Size** (`90%`, `100%`, `110%`, `120%`), collapsible sidebar with floating **profile hover card**, and responsive breakpoints down to `1024×600` / narrow screens.
 - **Built-in Bug Report, Feedback & Crash Queue:** Cashiers and Admins submit feedback inside **Settings → Feedback**. Unhandled exceptions prompt the user to send a scrubbed diagnostic report (stripping local usernames and home paths) to GitHub Issues with offline DB queueing and automatic retry.
 - **Automatic Data Upgrade:** Opening a data file from any earlier release (v1.0.0 onwards) moves it to the new structure in memory, checks that no records or money totals changed, and only then saves. The original stays beside it as `*.db.enc.before_upgrade`.
 - **Auto-Update System:** Checks GitHub Releases for matching edition (`retail`/`demo`) and architecture (`x64`/`x86`), fails closed without a valid `sha256:` digest, streams with a 100 MB cap, verifies exact file size, **SHA-256 digest**, and PE header (`MZ`), drains active HTTP requests before restart, and runs a hardened Windows self-update script with PID wait, `.bak` rollback, and full log tracing.
@@ -184,7 +185,7 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 | Customers, Purchase History & **Installment Collection** | Yes *(even bills >1 hr old)* | Yes | Yes |
 | Edit Own Paid Bills within **1-Hour Window** | Yes | Any bill | Any bill |
 | Submit **Refund Requests** *(full or partial)* | Yes *(own / customer-linked bills)* | Direct refund | Direct refund |
-| Personal Appearance (Text Size & App Size) | Yes | Yes | Yes |
+| Personal Appearance (Theme, Colour, Sizes & Layout) | Yes | Yes | Yes |
 | Submit Feedback / Bug Reports (view own) | Yes | Yes | Yes (view & triage all) |
 | Inventory CRUD, Stock Adjustments, CSV Import/Export | View only *(costs masked)* | Yes | Yes |
 | Stock Movements, Categories, Store & GST Settings | — | Yes | Yes |

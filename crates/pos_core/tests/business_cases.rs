@@ -3530,3 +3530,52 @@ fn customer_opening_balance_is_collected_and_counted_as_money_in() {
     svc.upsert_customer(&t, cust(Some(owing.id), Some(0), "")).unwrap();
     svc.delete_customer(&t, owing.id).unwrap();
 }
+
+#[test]
+fn product_names_are_unique_ignoring_case_and_spacing() {
+    let (svc, _su, admin, _cashier) = setup_demo_roles();
+    let req = |id: Option<i64>, sku: &str, name: &str, active: bool| UpsertProductRequest {
+        id,
+        sku: sku.into(),
+        barcode: String::new(),
+        name: name.into(),
+        category: "Groceries".into(),
+        hsn_code: String::new(),
+        unit: "pcs".into(),
+        price_paise: 700,
+        cost_paise: 500,
+        gst_rate_bps: 0,
+        stock_qty: 0.0,
+        low_stock_threshold: 1.0,
+        active,
+    };
+    let egg = svc.upsert_product(&admin, req(None, "EGG-1", "Egg", true)).unwrap();
+    for same in ["Egg", "egg", " EGG "] {
+        let err = svc.upsert_product(&admin, req(None, "EGG-2", same, true)).unwrap_err().to_string();
+        assert!(err.contains("already exists") && err.contains("EGG-1"), "{err}");
+    }
+    svc.upsert_product(&admin, req(None, "TEA-1", "Crème  Tea", true)).unwrap();
+    assert!(svc.upsert_product(&admin, req(None, "TEA-2", "CRÈME TEA", true)).is_err());
+
+    // Its own name, in another case, is still its own.
+    svc.upsert_product(&admin, req(Some(egg.id), "EGG-1", "EGG", true)).unwrap();
+    let bread = svc.upsert_product(&admin, req(None, "BRD-1", "Bread", true)).unwrap();
+    assert!(svc.upsert_product(&admin, req(Some(bread.id), "BRD-1", "egg", true)).is_err());
+
+    // An archived product gives its name up, and cannot take it back while it is in use.
+    svc.delete_product(&admin, egg.id).unwrap();
+    let new_egg = svc.upsert_product(&admin, req(None, "EGG-3", "Egg", true)).unwrap();
+    assert!(svc.upsert_product(&admin, req(Some(egg.id), "EGG-1", "Egg", true)).is_err());
+
+    // CSV: against the shop's products, and between the rows of one file.
+    let res = svc
+        .import_products_csv(
+            &admin,
+            "sku,name,price\nEGG-9,eGG,8\nEGG-3,egg,9\nMLK-1,Milk,30\nMLK-2,MILK,31\nEGG-1,Egg,5\nBRD-1,Bun,20\nBRD-2,bread,25\n",
+        )
+        .unwrap();
+    assert_eq!((res.inserted, res.updated, res.skipped), (2, 3, 2), "{:?}", res.errors);
+    assert!(res.errors[0].starts_with("Row 2:") && res.errors[1].starts_with("Row 5:"), "{:?}", res.errors);
+    let eggs = svc.list_products(&admin, Some("egg"), None, false, true).unwrap();
+    assert_eq!(eggs.iter().filter(|p| p.active).map(|p| p.id).collect::<Vec<_>>(), vec![new_egg.id]);
+}

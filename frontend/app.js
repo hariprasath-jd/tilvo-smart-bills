@@ -181,6 +181,14 @@
     return allowed[val] ? val : 'normal';
   }
 
+  function showLook(look) {
+    document.querySelectorAll('[data-look]').forEach(function (btn) {
+      var active = look[btn.getAttribute('data-look')] === btn.getAttribute('data-look-val');
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
   function applyFontSize(fs) {
     var allowed = { small: 1, normal: 1, large: 1, xlarge: 1 };
     var val = allowed[fs] ? fs : 'normal';
@@ -1231,6 +1239,7 @@
     state.taxInclusive = resumeBill ? state.expiredTaxInclusive : Boolean(settings.tax_inclusive);
     if (demoMode !== undefined) applyDemoBadge(demoMode);
     if (meta) applyAppMeta(meta);
+    showLook(ui.loadLook(user && user.username));
     applyAppSize(loadSavedAppSize(user), false);
     applyFontSize(user && user.font_size ? user.font_size : 'normal');
     updateProfilePopover();
@@ -1450,7 +1459,7 @@
       if ($('settings-page-sub')) {
         $('settings-page-sub').textContent = isAdmin()
           ? 'Customize appearance, send feedback, and configure store GST details, categories, updates, and administration.'
-          : 'Customize your personal text size, display scale, and submit bug reports or feedback.';
+          : 'Customize your personal theme, text size and layout, and submit bug reports or feedback.';
       }
       applySettingsTabVisibility();
       applyAppSize(state.appSize || loadSavedAppSize(state.user), false);
@@ -2484,7 +2493,7 @@
         }
         var rem = total - (c + u + k);
         $('sp-rem').textContent = money(rem);
-        $('sp-rem').style.color = rem === 0 ? 'var(--accent-ink)' : 'var(--danger)';
+        $('sp-rem').style.color = rem === 0 ? 'var(--ok)' : 'var(--danger)';
       }
 
       function updatePartialDue() {
@@ -3335,7 +3344,7 @@
       }
       var rem = total - (c + u + k);
       $('rsp-rem').textContent = money(rem);
-      $('rsp-rem').style.color = rem === 0 ? 'var(--accent-ink)' : 'var(--danger)';
+      $('rsp-rem').style.color = rem === 0 ? 'var(--ok)' : 'var(--danger)';
     }
     $('rpm-tendered').addEventListener('input', updateRepChange);
     ['rsp-cash', 'rsp-upi', 'rsp-card'].forEach(function (sid) {
@@ -3431,8 +3440,8 @@
       if ($('po-kpis')) {
         $('po-kpis').innerHTML =
           '<div class="kpi-card"><div class="kpi-label">Total Stock-In Billed</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">' + activeBills + ' active purchase bill(s)</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(totalPaid) + '</div><div class="kpi-sub">Paid to suppliers</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">' + unpaidCount + ' unpaid/partial bill(s)</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--ok);">' + money(totalPaid) + '</div><div class="kpi-sub">Paid to suppliers</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">' + unpaidCount + ' unpaid/partial bill(s)</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Bulk Restock</div><div class="kpi-value">' + activeItems + '</div><div class="kpi-sub">Line items stocked in</div></div>';
       }
       var tb = $('purchases-tbody');
@@ -3583,7 +3592,7 @@
         '<div style="background:var(--bg-muted);padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;">' +
           'Current Opening Balance: <strong>' + money(curOb) + '</strong>' +
           ' &nbsp;|&nbsp; Paid: <strong>' + money(curPaid) + '</strong>' +
-          ' &nbsp;|&nbsp; Net Due: <strong style="color:' + (curDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(curDue) + '</strong>' +
+          ' &nbsp;|&nbsp; Net Due: <strong style="color:' + (curDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(curDue) + '</strong>' +
         '</div>' +
         '<div class="form-grid">' +
           '<div class="field span-2">' +
@@ -3669,7 +3678,7 @@
         '<div style="background:var(--bg-muted);padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;">' +
           'Opening Balance: <strong>' + money(s.opening_balance_paise || 0) + '</strong>' +
           ' &nbsp;|&nbsp; Already Paid: <strong>' + money(s.opening_paid_paise || 0) + '</strong>' +
-          ' &nbsp;|&nbsp; Net Opening Due: <strong style="color:' + ((s.opening_due_paise || 0) > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(s.opening_due_paise || 0) + '</strong>' +
+          ' &nbsp;|&nbsp; Net Opening Due: <strong style="color:' + ((s.opening_due_paise || 0) > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(s.opening_due_paise || 0) + '</strong>' +
         '</div>' +
         '<div class="form-grid">' +
           '<div class="field span-2">' +
@@ -3741,7 +3750,7 @@
           '<div class="kpi-card"><div class="kpi-label">Suppliers</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Active supplier / receiver profiles</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Linked Products</div><div class="kpi-value">' + totalLinks + '</div><div class="kpi-sub">Product-supplier mappings</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Purchased</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">All stock-in bills</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Pending supplier payouts</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Pending supplier payouts</div></div>';
       }
       var tb = $('suppliers-page-tbody');
       if (!tb) return;
@@ -3874,7 +3883,7 @@
           '<div class="kpi-card"><div class="kpi-label">Supplied Products</div><div class="kpi-value">' + (d.products || []).length + '</div><div class="kpi-sub">Linked SKUs</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Opening Balance</div><div class="kpi-value">' + money(obPaise) + '</div><div class="kpi-sub">' + esc(obSub) + '</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(s.total_billed_paise) + '</div><div class="kpi-sub">' + (d.purchases || []).length + ' stock-in bill(s)</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">' + dueLabel + '</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(Math.abs(totalDue)) + '</div><div class="kpi-sub">' + esc(dueSub) + '</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">' + dueLabel + '</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(Math.abs(totalDue)) + '</div><div class="kpi-sub">' + esc(dueSub) + '</div></div>';
       }
       var ptb = $('sd-products-tbody');
       var prods = d.products || [];
@@ -4159,7 +4168,7 @@
         if (!isFinite(paidNow) || paidNow < 0) paidNow = 0;
         var due = Math.max(0, total - paidNow);
         $('po-grand-due').textContent = money(due);
-        $('po-grand-due').style.color = due > 0 ? 'var(--danger)' : 'var(--accent-ink)';
+        $('po-grand-due').style.color = due > 0 ? 'var(--danger)' : 'var(--ok)';
         $('po-due-wrap').classList.toggle('hidden', due <= 0);
         $('po-empty').classList.toggle('hidden', rowsOf().length > 0);
       }
@@ -4888,7 +4897,7 @@
           skuManuallyEdited = false;
         });
       }
-      setTimeout(function () { if ($('mp-name')) $('mp-name').focus(); }, 40);
+      $('mp-name').focus();
     }
     $('mp-cat-select').addEventListener('change', function () {
       var isNew = $('mp-cat-select').value === '__new__';
@@ -4945,6 +4954,12 @@
       }).catch(function (err) {
         btn.disabled = false;
         showError(err);
+        if (/A product named /.test((err && err.message) || '') && $('mp-name')) {
+          $('mp-name').classList.add('input-bad');
+          $('mp-name').addEventListener('input', function () { this.classList.remove('input-bad'); }, { once: true });
+          $('mp-name').focus();
+          $('mp-name').select();
+        }
       });
     }
     if (editing) {
@@ -5129,7 +5144,7 @@
         $('cust-kpis').innerHTML =
           '<div class="kpi-card"><div class="kpi-label">Customers</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Registered customer profiles</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(totalSpent) + '</div><div class="kpi-sub">Lifetime customer sales</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Unpaid Receivables</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Unpaid bills and opening balances</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Unpaid Receivables</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Unpaid bills and opening balances</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Accounts with Due</div><div class="kpi-value">' + dueCustomers + '</div><div class="kpi-sub">Click a row to collect</div></div>';
       }
       var tb = $('customers-tbody');
@@ -5204,8 +5219,8 @@
         $('cd-kpis').innerHTML =
           '<div class="kpi-card"><div class="kpi-label">Total Purchases</div><div class="kpi-value">' + d.total_bills + '</div><div class="kpi-sub">Active bills</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(d.total_spent_paise) + '</div><div class="kpi-sub">Lifetime billed value</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(d.total_paid_paise) + '</div><div class="kpi-sub">' + ((d.payments || []).length + (d.opening_payments || []).length) + ' payment entries</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (d.total_due_paise > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(d.total_due_paise) + '</div><div class="kpi-sub">' + d.unpaid_bill_count + ' unpaid/partial bill(s)' + (c.opening_due_paise > 0 ? ' + opening balance' : '') + '</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--ok);">' + money(d.total_paid_paise) + '</div><div class="kpi-sub">' + ((d.payments || []).length + (d.opening_payments || []).length) + ' payment entries</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (d.total_due_paise > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(d.total_due_paise) + '</div><div class="kpi-sub">' + d.unpaid_bill_count + ' unpaid/partial bill(s)' + (c.opening_due_paise > 0 ? ' + opening balance' : '') + '</div></div>';
       }
       var allSales = d.sales || [];
       var shownSales = state.cdTab === 'unpaid'
@@ -5357,7 +5372,7 @@
         '<button type="button" class="btn btn-primary" id="mc-save">Save Customer</button>' +
       '</div>'
     );
-    setTimeout(function () { if ($('mc-name')) $('mc-name').focus(); }, 40);
+    $('mc-name').focus();
     $('mc-save').addEventListener('click', function () {
       var btn = $('mc-save');
       var obPaise = null;
@@ -5480,7 +5495,7 @@
         '<div class="modal-body">' +
           '<div class="kpi-grid" style="margin-bottom:12px;">' +
             '<div class="kpi-card"><div class="kpi-label">Opening Float</div><div class="kpi-value">' + money(sh.opening_float_paise) + '</div></div>' +
-            '<div class="kpi-card"><div class="kpi-label">Cash Sales</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(sh.cash_sales_paise) + '</div></div>' +
+            '<div class="kpi-card"><div class="kpi-label">Cash Sales</div><div class="kpi-value" style="color:var(--ok);">' + money(sh.cash_sales_paise) + '</div></div>' +
             '<div class="kpi-card"><div class="kpi-label">Cash Refunds</div><div class="kpi-value" style="color:var(--danger);">' + money(sh.cash_refunds_paise) + '</div></div>' +
             '<div class="kpi-card"><div class="kpi-label">Expected Cash</div><div class="kpi-value">' + money(sh.expected_cash_paise) + '</div><div class="kpi-sub">In: ' + money(sh.cash_in_paise) + ' | Out: ' + money(sh.cash_out_paise) + '</div></div>' +
           '</div>' +
@@ -5575,7 +5590,7 @@
           '<div class="kpi-grid" style="margin-bottom:12px;">' +
             '<div class="kpi-card"><div class="kpi-label">Bills / Voids / Returns</div><div class="kpi-value">' + p.bill_count + ' / ' + p.void_count + ' / ' + p.refund_count + '</div></div>' +
             '<div class="kpi-card"><div class="kpi-label">Gross Sales</div><div class="kpi-value">' + money(p.gross_sales_paise) + '</div></div>' +
-            '<div class="kpi-card"><div class="kpi-label">Net Sales</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(p.net_sales_paise) + '</div><div class="kpi-sub">GST: ' + money(p.total_tax_paise) + '</div></div>' +
+            '<div class="kpi-card"><div class="kpi-label">Net Sales</div><div class="kpi-value" style="color:var(--ok);">' + money(p.net_sales_paise) + '</div><div class="kpi-sub">GST: ' + money(p.total_tax_paise) + '</div></div>' +
             '<div class="kpi-card"><div class="kpi-label">Refunds Paid</div><div class="kpi-value" style="color:var(--danger);">' + money(p.refunds_paid_paise) + '</div><div class="kpi-sub">Expenses: ' + money(p.expenses_paid_paise) + '</div></div>' +
           '</div>' +
           '<div class="small muted" style="margin-bottom:10px;">Collections &mdash; Cash: <strong>' + money(p.cash_collected_paise) + '</strong> | UPI: <strong>' + money(p.upi_collected_paise) + '</strong> | Card: <strong>' + money(p.card_collected_paise) + '</strong> | Bank: <strong>' + money(p.bank_collected_paise) + '</strong></div>' +
@@ -5639,7 +5654,7 @@
             var varVal = s.variance_paise;
             var varHtml = varVal === null || varVal === undefined
               ? '-'
-              : '<span style="color:' + (varVal === 0 ? 'var(--accent-ink)' : 'var(--danger)') + ';font-weight:600;">' + money(varVal) + '</span>';
+              : '<span style="color:' + (varVal === 0 ? 'var(--ok)' : 'var(--danger)') + ';font-weight:600;">' + money(varVal) + '</span>';
             return '<tr>' +
               '<td class="mono">#' + s.id + '</td>' +
               '<td>' + esc(s.display_name || s.username) + '</td>' +
@@ -5673,7 +5688,7 @@
       if (isAdmin()) {
         kpiHtml +=
           '<div class="kpi-card"><div class="kpi-label">Total Expenses</div><div class="kpi-value" style="color:var(--danger);">' + money(r.total_expenses_paise || 0) + '</div><div class="kpi-sub">Shop outflows in range</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Net (Sales - Expenses)</div><div class="kpi-value" style="color:' + ((r.net_cash_flow_paise || 0) >= 0 ? 'var(--accent-ink)' : 'var(--danger)') + ';">' + money(r.net_cash_flow_paise || 0) + '</div><div class="kpi-sub">' + r.low_stock_count + ' low stock SKU(s)</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">Net (Sales - Expenses)</div><div class="kpi-value" style="color:' + ((r.net_cash_flow_paise || 0) >= 0 ? 'var(--ok)' : 'var(--danger)') + ';">' + money(r.net_cash_flow_paise || 0) + '</div><div class="kpi-sub">' + r.low_stock_count + ' low stock SKU(s)</div></div>';
       }
       $('rep-kpis').classList.toggle('kpi-grid-3', isAdmin());
       $('rep-kpis').innerHTML = kpiHtml;
@@ -5770,8 +5785,8 @@
       var truncNote = list.length >= tableLimit('expenses-tbody') ? ' (latest ' + list.length + ')' : '';
       $('exp-kpis').innerHTML =
         '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">' + list.length + ' bill(s)' + truncNote + '</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(totalPaid) + '</div><div class="kpi-sub">Installments paid so far</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">' + dueCount + ' unpaid/partial bill(s)</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--ok);">' + money(totalPaid) + '</div><div class="kpi-sub">Installments paid so far</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">' + dueCount + ' unpaid/partial bill(s)</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">Entries</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Click Pay Due to log installment</div></div>';
 
       var tb = $('expenses-tbody');
@@ -5909,7 +5924,7 @@
       openModal(
         '<div class="modal-head"><h3>Payment History</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
         '<div class="modal-body">' +
-          '<p class="small" style="margin-top:0;"><strong>' + esc(exp.description) + '</strong> | Total: ' + money(exp.amount_paise) + ' | Paid: ' + money(exp.paid_amount_paise) + ' | Balance Due: <strong style="color:' + ((exp.balance_due_paise || 0) > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(exp.balance_due_paise) + '</strong></p>' +
+          '<p class="small" style="margin-top:0;"><strong>' + esc(exp.description) + '</strong> | Total: ' + money(exp.amount_paise) + ' | Paid: ' + money(exp.paid_amount_paise) + ' | Balance Due: <strong style="color:' + ((exp.balance_due_paise || 0) > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(exp.balance_due_paise) + '</strong></p>' +
           '<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Method</th><th class="text-right">Amount</th><th>Notes</th><th>By</th><th class="text-right">Action</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
         '</div>' +
         '<div class="modal-foot"><button type="button" class="btn btn-primary" data-close-modal>Close</button></div>',
@@ -7335,11 +7350,19 @@
         saveAppSizePref(btn.getAttribute('data-size-opt'));
       });
     });
+    $('set-appearance-wrap').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-look]');
+      if (!btn || !state.user) return;
+      var change = {};
+      change[btn.getAttribute('data-look')] = btn.getAttribute('data-look-val');
+      showLook(ui.saveLook(state.user.username, change));
+    });
     if ($('btn-appearance-reset')) {
       $('btn-appearance-reset').addEventListener('click', function () {
         var prevFont = (state.user && state.user.font_size) || 'normal';
         applyAppSize('normal', true);
         applyFontSize('normal');
+        if (state.user) showLook(ui.saveLook(state.user.username, { theme: '', accent: '', sidebar: '', cart: '', rows: '', motion: '' }));
         if (state.user) {
           api.setFontSize('normal').then(function (u) {
             state.user.font_size = u.font_size;

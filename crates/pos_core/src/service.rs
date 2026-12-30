@@ -1757,6 +1757,19 @@ impl PosService {
         Ok(())
     }
 
+    /// "Egg", "egg" and " EGG " are one product name.
+    fn product_name_key(name: &str) -> String {
+        name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    }
+
+    /// Products on sale, by name key. Archived products do not hold on to their name.
+    fn active_product_names(conn: &Connection) -> PosResult<HashMap<String, (i64, String)>> {
+        let mut stmt = conn.prepare("SELECT id, sku, name FROM products WHERE active = 1 ORDER BY id DESC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?;
+        rows.map(|row| row.map(|(id, sku, name)| (Self::product_name_key(&name), (id, sku))).map_err(Into::into))
+            .collect()
+    }
+
     pub fn upsert_product(&self, token: &str, req: UpsertProductRequest) -> PosResult<Product> {
         let mut conn = self.lock();
         let admin = Self::require_admin(&conn, token)?;
@@ -1814,6 +1827,28 @@ impl PosService {
         let is_edit = req.id.is_some();
 
         let tx = conn.unchecked_transaction()?;
+        // Older data may already hold two products with one name: those stay editable
+        // as long as the edit does not touch the name.
+        let name_key = Self::product_name_key(&name);
+        let keeps_name = match req.id {
+            Some(id) => tx
+                .query_row("SELECT name, active FROM products WHERE id = ?1", params![id], |r| {
+                    Ok(Self::product_name_key(&r.get::<_, String>(0)?) == name_key && r.get::<_, i64>(1)? == 1)
+                })
+                .optional()?
+                .unwrap_or(false),
+            None => false,
+        };
+        if req.active && !keeps_name {
+            if let Some((other, other_sku)) = Self::active_product_names(&tx)?.get(&name_key) {
+                if Some(*other) != req.id {
+                    return Err(PosError::Conflict(format!(
+                        "A product named '{}' already exists (SKU {})",
+                        name, other_sku
+                    )));
+                }
+            }
+        }
         tx.execute(
             "INSERT OR IGNORE INTO categories (name, created_at) VALUES (?1, ?2)",
             params![category, now],
@@ -2181,6 +2216,7 @@ impl PosService {
         };
 
         let tx = conn.unchecked_transaction()?;
+        let mut names = Self::active_product_names(&tx)?;
         for (row_num, rec_res) in rdr.records().enumerate() {
             let line = row_num + 2;
             let rec = match rec_res {
@@ -2315,6 +2351,34 @@ impl PosService {
                 )
                 .optional()?;
 
+            // Same rule as the product form: a new or changed name must be free.
+            let old_name: Option<String> = tx
+                .query_row("SELECT name FROM products WHERE sku = ?1", params![sku], |r| r.get(0))
+                .optional()?;
+            let pid = existing_row.as_ref().map(|row| row.0);
+            let was_active = existing_row.as_ref().is_some_and(|row| row.9 == 1);
+            let is_active = parsed_active.unwrap_or(if existing_row.is_some() && !was_active { 0 } else { 1 }) == 1;
+            let name_key = Self::product_name_key(name);
+            let old_key = old_name.map(|n| Self::product_name_key(&n));
+            let keeps_name = was_active && old_key.as_deref() == Some(name_key.as_str());
+            if is_active && !keeps_name {
+                if let Some((other, other_sku)) = names.get(&name_key) {
+                    if Some(*other) != pid {
+                        result.skipped += 1;
+                        result.errors.push(format!(
+                            "Row {}: a product named '{}' already exists (SKU {})",
+                            line, name, other_sku
+                        ));
+                        continue;
+                    }
+                }
+            }
+            if let Some(old) = old_key.filter(|_| !(is_active && keeps_name)) {
+                if names.get(&old).map(|n| n.0) == pid {
+                    names.remove(&old);
+                }
+            }
+
             if let Some((pid, ex_bc, ex_cat, ex_hsn, ex_unit, ex_cost, ex_gst, ex_stock, ex_thresh, ex_active)) = existing_row {
                 let bc = if has_val(bc_i) { field(bc_i).to_string() } else { ex_bc };
                 let category = if has_val(cat_i) { field(cat_i).to_string() } else { ex_cat };
@@ -2359,6 +2423,9 @@ impl PosService {
                         params![pid, delta, admin.display_name, now],
                     )?;
                 }
+                if is_active && !keeps_name {
+                    names.insert(name_key, (pid, sku.to_string()));
+                }
                 result.updated += 1;
             } else {
                 let category = if has_val(cat_i) { field(cat_i) } else { "General" };
@@ -2400,6 +2467,9 @@ impl PosService {
                          VALUES (?1, ?2, 'CSV Import', '', ?3, ?4)",
                         params![pid, stock_qty, admin.display_name, now],
                     )?;
+                }
+                if is_active {
+                    names.insert(name_key, (pid, sku.to_string()));
                 }
                 result.inserted += 1;
             }
