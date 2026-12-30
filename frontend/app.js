@@ -804,7 +804,10 @@
     $('login-form').classList.remove('hidden');
     $('login-subtitle').textContent = 'Offline-First GST Retail Terminal';
     $('login-card-box').style.maxWidth = '';
-    setTimeout(function () { $('login-username').focus(); }, 60);
+    setTimeout(function () {
+      // Someone may already be typing: a password must not end up in the username box.
+      if (!$('login-form').contains(document.activeElement)) $('login-username').focus();
+    }, 60);
   }
 
   function enterApp(user, settings, dbPath, demoMode, meta) {
