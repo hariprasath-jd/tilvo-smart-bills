@@ -1223,6 +1223,9 @@ table.data-table th.text-right, table.data-table td.text-right { text-align: rig
   gap: 10px 12px;
 }
 .po-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 8px; }
+.po-extra { grid-template-columns: minmax(0, 1fr) 92px; gap: 8px; }
+/* The browser's hidden list arrow would cut off the text; suggestions still open on typing or click */
+#po-extra-note::-webkit-calendar-picker-indicator, #po-find::-webkit-calendar-picker-indicator { display: none !important; }
 .po-more { margin: 10px 0 14px; font-size: 12.5px; }
 .po-more summary { cursor: pointer; font-weight: 600; color: var(--ink-2); }
 .po-more summary .muted { font-weight: 400; }

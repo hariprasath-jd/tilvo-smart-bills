@@ -3492,8 +3492,8 @@
           '</div>' +
           '<div class="po-side">' +
             '<div class="po-side-title">Extra Expense</div>' +
-            '<div class="po-grid"><div class="field"><label for="po-extra-note">For</label><input id="po-extra-note" class="input" list="po-extra-list" maxlength="80" autocomplete="off" value="' + esc(d.extra_note || '') + '" placeholder="Transport" />' +
-              '<datalist id="po-extra-list"><option value="Transport"></option><option value="Loading / Unloading"></option><option value="Customs duty"></option><option value="Packing"></option><option value="Insurance"></option></datalist></div>' +
+            '<div class="po-grid po-extra"><div class="field"><label for="po-extra-note">For</label><input id="po-extra-note" class="input" list="po-extra-list" maxlength="80" autocomplete="off" value="' + esc(d.extra_note || '') + '" placeholder="Transport" />' +
+              '<datalist id="po-extra-list"><option value="Transport"></option><option value="Loading"></option><option value="Customs duty"></option><option value="Packing"></option><option value="Insurance"></option></datalist></div>' +
             '<div class="field"><label for="po-extra-amt">Amount (Rs.)</label><input id="po-extra-amt" class="input tabular" type="number" min="0" step="any" value="' + esc(d.extra_amount || '') + '" placeholder="0.00" /></div></div>' +
             '<div class="po-sum">' +
               '<div><span>Items</span><span id="po-sum-items" class="tabular"></span></div>' +
