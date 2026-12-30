@@ -597,12 +597,20 @@
         toast(res.message || 'Restarting to install update...', 'ok');
 
         var attempts = 0;
-        var maxAttempts = 12; // ~18s
-        function pollForExit() {
+        var maxExitAttempts = 15; // ~22s waiting for old instance to close
+        var restartAttempts = 0;
+        var maxRestartAttempts = 35; // ~42s waiting for new instance to come back up
+        var sawExit = false;
+
+        function pollForRestart() {
           if (!state.updateInstalling) return;
-          attempts += 1;
+          if (!sawExit) {
+            attempts += 1;
+          } else {
+            restartAttempts += 1;
+          }
           api.health().then(function (h) {
-            if (h && oldBoot && h.boot_id && h.boot_id !== oldBoot) {
+            if (h && (sawExit || (oldBoot && h.boot_id && h.boot_id !== oldBoot))) {
               state.updateInstalling = false;
               state.updateInstallPollTimer = null;
               if (btnEl) btnEl.textContent = 'Updated!';
@@ -611,10 +619,10 @@
                 'Update installed! Reloading Tilvo Smart Bills ' + targetVer + '...',
                 'done'
               );
-              setTimeout(function () { window.location.reload(); }, 800);
+              setTimeout(function () { window.location.reload(); }, 600);
               return;
             }
-            if (attempts >= maxAttempts) {
+            if (attempts >= maxExitAttempts) {
               state.updateInstalling = false;
               state.updateInstallPollTimer = null;
               if (btnEl) {
@@ -623,7 +631,7 @@
               }
               setRestartStatusBox(
                 statusHost,
-                'This window is still connected to the old instance after 18s. Please check Settings -> Logs (as Super Admin), or close and reopen Tilvo Smart Bills to finish installing.',
+                'This window is still connected to the old instance after 22s. Please check Settings -> Logs (as Super Admin), or close and reopen Tilvo Smart Bills to finish installing.',
                 'err'
               );
               toast('Restart timed out - check Settings -> Logs', 'warn');
@@ -631,26 +639,37 @@
             }
             setRestartStatusBox(
               statusHost,
-              'Waiting for old app instance to close (' + attempts + '/' + maxAttempts + ')...',
+              'Waiting for old app instance to close (' + attempts + '/' + maxExitAttempts + ')...',
               ''
             );
-            state.updateInstallPollTimer = setTimeout(pollForExit, 1500);
+            state.updateInstallPollTimer = setTimeout(pollForRestart, 1500);
           }).catch(function () {
-            state.updateInstalling = false;
-            state.updateInstallPollTimer = null;
-            if (btnEl) {
-              btnEl.disabled = false;
-              btnEl.textContent = 'Reload App';
-              btnEl.onclick = function () { window.location.reload(); };
+            sawExit = true;
+            if (restartAttempts >= maxRestartAttempts) {
+              state.updateInstalling = false;
+              state.updateInstallPollTimer = null;
+              if (btnEl) {
+                btnEl.disabled = false;
+                btnEl.textContent = 'Reload App';
+                btnEl.onclick = function () { window.location.reload(); };
+              }
+              setRestartStatusBox(
+                statusHost,
+                'Old instance closed cleanly. If Tilvo Smart Bills ' + targetVer + ' did not open automatically, click "Reload App" or reopen it from your desktop shortcut.',
+                'done'
+              );
+              return;
             }
+            if (btnEl) btnEl.textContent = 'Installing...';
             setRestartStatusBox(
               statusHost,
-              'Old instance closed cleanly! Tilvo Smart Bills ' + targetVer + ' is installing and will launch shortly. Click "Reload App" or close this window.',
-              'done'
+              'Old instance closed. Installing ' + targetVer + ' and waiting for the new app to start (' + restartAttempts + '/' + maxRestartAttempts + ')...',
+              ''
             );
+            state.updateInstallPollTimer = setTimeout(pollForRestart, 1200);
           });
         }
-        state.updateInstallPollTimer = setTimeout(pollForExit, 1200);
+        state.updateInstallPollTimer = setTimeout(pollForRestart, 1000);
       } else {
         state.updateInstalling = false;
         setRestartStatusBox(

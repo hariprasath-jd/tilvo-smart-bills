@@ -562,7 +562,7 @@ pub fn build_windows_update_script(
          )\r\n\
          set /A WAIT_COUNT=0\r\n\
          :waitloop\r\n\
-         tasklist /FI \"PID eq {pid}\" /NH 2>nul | find \"{pid}\" >nul\r\n\
+         tasklist /FI \"PID eq {pid}\" /FO CSV /NH 2>nul | findstr /R /C:\"^\\\"[^\\\"]*\\\",\\\"{pid}\\\"\" >nul\r\n\
          if not errorlevel 1 (\r\n\
              set /A WAIT_COUNT+=1\r\n\
              if %WAIT_COUNT% EQU 1 call :log INFO \"Waiting for old process PID {pid} to exit\"\r\n\
@@ -574,6 +574,7 @@ pub fn build_windows_update_script(
              goto waitloop\r\n\
          )\r\n\
          call :log INFO \"Old process PID {pid} exited cleanly (checks=%WAIT_COUNT%)\"\r\n\
+         ping 127.0.0.1 -n 2 >nul\r\n\
          if exist \"%INST%\" (\r\n\
              del /F /Q \"%INST%\" >nul 2>&1\r\n\
              call :log INFO \"Cleared stale .instance file\"\r\n\
@@ -944,6 +945,7 @@ mod tests {
         assert!(s.contains("DisableDelayedExpansion"));
         assert!(s.contains("%%Owner%%"));
         assert!(s.contains("old_pid=4242"));
+        assert!(s.contains(r#"tasklist /FI "PID eq 4242" /FO CSV /NH 2>nul | findstr /R /C:"^\"[^\"]*\",\"4242\"" >nul"#));
         assert!(s.contains("tilvosmartbills.log"));
         assert!(s.contains(".instance"));
         assert!(s.contains("--refresh-shortcut"));
