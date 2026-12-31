@@ -102,15 +102,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 10h20M6 15h4"/></svg>
             <span class="nav-label">Billing</span>
           </span>
-          <span class="nav-count">F2</span>
-        </button>
-
-        <button type="button" class="nav-btn" data-view="held" title="Held Bills">
-          <span class="nav-btn-left">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 4v4M14 4v4M4 10h16v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8z"/></svg>
-            <span class="nav-label">Held Bills</span>
+          <span class="nav-counts">
+            <span id="badge-held" class="nav-count warn hidden">0</span>
+            <span class="nav-count">F2</span>
           </span>
-          <span id="badge-held" class="nav-count hidden">0</span>
         </button>
 
         <button type="button" class="nav-btn" data-view="invoices" title="Invoices">
@@ -274,17 +269,6 @@
         </aside>
       </section>
 
-      <!-- ==================== HELD BILLS VIEW ==================== -->
-      <section id="view-held" class="view-panel hidden">
-        <div class="page-header">
-          <div>
-            <h2>Held / Parked Bills</h2>
-            <p>Resume a paused customer cart right back into the checkout terminal.</p>
-          </div>
-        </div>
-        <div id="held-bills-list" class="held-grid"></div>
-      </section>
-
       <!-- ==================== INVOICES VIEW ==================== -->
       <section id="view-invoices" class="view-panel hidden">
         <div class="page-header">
@@ -296,7 +280,7 @@
             <input id="inv-search" class="input" style="width:200px;" placeholder="Invoice #, customer..." />
             <input id="inv-from" class="input" type="date" style="width:140px;" />
             <input id="inv-to" class="input" type="date" style="width:140px;" />
-            <button id="btn-inv-filter" type="button" class="btn">Filter</button>
+            <button id="btn-inv-filter" type="button" class="btn">Apply</button>
             <button id="btn-inv-csv" type="button" class="btn">Export CSV</button>
             <button id="btn-inv-backdate" type="button" class="btn btn-primary admin-only"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>Backdated Bill</button>
           </div>
@@ -404,7 +388,7 @@
             <input id="po-search" class="input" style="max-width:260px;" placeholder="Bill #, supplier, phone, GSTIN..." />
             <input id="po-from" class="input" type="date" style="width:135px;" />
             <input id="po-to" class="input" type="date" style="width:135px;" />
-            <button id="btn-po-filter" type="button" class="btn">Filter</button>
+            <button id="btn-po-filter" type="button" class="btn">Apply</button>
           </div>
           <div class="table-wrap">
             <table class="data-table">
@@ -803,7 +787,7 @@
             </select>
             <input id="exp-from" class="input" type="date" style="width:135px;" />
             <input id="exp-to" class="input" type="date" style="width:135px;" />
-            <button id="btn-exp-filter" type="button" class="btn">Filter</button>
+            <button id="btn-exp-filter" type="button" class="btn">Apply</button>
             <button id="btn-exp-csv" type="button" class="btn">Export CSV</button>
             <button id="btn-exp-add" type="button" class="btn btn-primary"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>Add Expense / Bill</button>
           </div>
@@ -1190,7 +1174,7 @@
                 </select>
                 <input id="act-from" class="input" type="date" style="width:135px;" />
                 <input id="act-to" class="input" type="date" style="width:135px;" />
-                <button id="btn-act-refresh" type="button" class="btn btn-sm btn-primary">Filter</button>
+                <button id="btn-act-refresh" type="button" class="btn btn-sm btn-primary">Apply</button>
               </div>
             </div>
             <div class="table-wrap">
@@ -1220,7 +1204,6 @@
                 <input id="err-issue-token" class="input mono" type="password" style="width:210px;" placeholder="Optional GitHub Issues token" />
                 <button id="btn-err-save-token" type="button" class="btn btn-sm">Save Token</button>
                 <button id="btn-err-clear-token" type="button" class="btn btn-sm btn-ghost">Clear</button>
-                <button id="btn-err-refresh" type="button" class="btn btn-sm btn-primary">Refresh</button>
               </div>
             </div>
             <div class="table-wrap">

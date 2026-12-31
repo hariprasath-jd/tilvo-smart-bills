@@ -2107,7 +2107,7 @@ impl PosService {
              JOIN products p ON p.id = m.product_id
              ORDER BY m.id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit.clamp(1, 500)], |r| {
+        let rows = stmt.query_map(params![limit.clamp(1, 50_000)], |r| {
             Ok(StockMovement {
                 id: r.get(0)?,
                 product_id: r.get(1)?,
@@ -8273,7 +8273,7 @@ impl PosService {
     pub fn list_shifts(&self, token: &str, limit: i64) -> PosResult<Vec<ShiftRecord>> {
         let conn = self.lock();
         let user = Self::require_user(&conn, token)?;
-        let lim = limit.clamp(1, 200);
+        let lim = limit.clamp(1, 5000);
         let bases: Vec<ShiftRecord> = if user.role.is_admin_or_above() {
             let mut stmt = conn.prepare(
                 "SELECT id, user_id, username, display_name, opening_float_paise, expected_cash_paise,
@@ -8543,7 +8543,7 @@ impl PosService {
                     refunds_paid_paise, expenses_paid_paise, notes
              FROM day_closes ORDER BY business_date DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit.clamp(1, 365)], |r| {
+        let rows = stmt.query_map(params![limit.clamp(1, 5000)], |r| {
             Ok(DayCloseRecord {
                 id: r.get(0)?,
                 business_date: r.get(1)?,
