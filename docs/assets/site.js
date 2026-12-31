@@ -1,6 +1,19 @@
 // Works in Chromium 109, the last one on Windows 7.
 (function () {
   'use strict';
+  var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Counts up to the number already written in the page.
+  function count(el) {
+    var text = el.textContent, m = /^[\d.]+/.exec(text), end = m ? Number(m[0]) : 0;
+    if (!end) return;
+    var places = (m[0].split('.')[1] || '').length, t0 = 0;
+    requestAnimationFrame(function step(t) {
+      t0 = t0 || t;
+      var p = Math.min((t - t0) / 1100, 1);
+      el.textContent = p < 1 ? (end * (1 - Math.pow(1 - p, 3))).toFixed(places) + text.slice(m[0].length) : text;
+      if (p < 1) requestAnimationFrame(step);
+    });
+  }
   // Sections come in as they are scrolled to.
   if ('IntersectionObserver' in window) {
     document.documentElement.className = 'js';
@@ -8,10 +21,12 @@
       entries.forEach(function (en) {
         if (!en.isIntersecting) return;
         en.target.classList.add('on');
+        var n = en.target.querySelector('dt');
+        if (n && !calm) count(n);
         seen.unobserve(en.target);
       });
     }, { rootMargin: '0px 0px -8% 0px' });
-    document.querySelectorAll('.facts li,.split>*,.three>*,.get>*,ol>li,main h2,.ways>*').forEach(function (el) {
+    document.querySelectorAll('.facts li,.split>*,.three>*,.get>*,.nums>*,ol>li,main h2,.ways>*').forEach(function (el) {
       if (el.closest('form') || (el.tagName === 'H2' && el.closest('.split'))) return;
       el.style.setProperty('--n', Array.prototype.indexOf.call(el.parentNode.children, el) % 3);
       el.classList.add('show');

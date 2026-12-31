@@ -109,3 +109,11 @@ details[open] p{animation:rise .3s both}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 .home{display:flex;align-items:center;gap:10px;color:#fff!important}nav [aria-current]{text-decoration:underline;text-underline-offset:6px}
 @media(max-width:560px){nav a[href^="https://github.com"]{display:none}}
+
+/* Test results */
+.dark{background:var(--deep,#10352b);color:#fff}
+.nums{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px clamp(28px,5vw,72px);margin:36px 0 0}
+.nums dt{font-size:clamp(38px,5.4vw,64px);line-height:1.05;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:#9fe3c8}
+.nums dd{margin:10px 0 0;max-width:42ch;color:#cfe2d9}
+.how{margin-top:34px;font-size:15px;color:#b4cfc4}
+@media(max-width:600px){.nums{grid-template-columns:minmax(0,1fr);gap:28px}}

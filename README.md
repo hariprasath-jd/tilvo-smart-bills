@@ -13,7 +13,7 @@
 [![Encryption](https://img.shields.io/badge/database-AES--256--GCM%20%2B%20DPAPI-0f172a?style=flat-square)](#security--encryption)
 [![Tests](https://img.shields.io/badge/tests-61%20passing-0d7a5f?style=flat-square)](#building--testing-from-source)
 
-[Website](https://hariprasath-jd.github.io/tilvo-smart-bills/) · [Download v2.0.3](#-download-latest-release-v203) · [Screenshots](#-screenshots) · [Features](#-key-features) · [Roles](#-role-based-access-control) · [Security](#-security--encryption) · [Build from Source](#-building--testing-from-source)
+[Website](https://hariprasath-jd.github.io/tilvo-smart-bills/) · [Download v3.0.0](#-download-latest-release-v300) · [Screenshots](#-screenshots) · [Features](#-key-features) · [Roles](#-role-based-access-control) · [Security](#-security--encryption) · [Build from Source](#-building--testing-from-source)
 
 </div>
 
@@ -30,16 +30,16 @@
 
 ---
 
-## Download Latest Release (`v2.0.3`)
+## Download Latest Release (`v3.0.0`)
 
 > All Windows executables are native static-CRT builds audited in CI for **zero `VCRUNTIME` / `MSVCP140` / `UCRT` imports** and an embedded app icon. Download the `.exe` directly (or `.zip` if your browser flags raw executables).
 
 | Edition | Architecture | Standalone `.exe` | Portable `.zip` | Pre-Loaded Data |
 | :--- | :--- | :--- | :--- | :--- |
-| **Main Retail** | Windows **64-bit (`x64`)** | [TilvoSmartBills.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills.exe) | [TilvoSmartBills-win7-x64.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-win7-x64.zip) | None — launches **Setup Wizard** |
-| **Main Retail** | Windows **32-bit (`x86`)** | [TilvoSmartBills-x86.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-x86.exe) | [TilvoSmartBills-win7-x86.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-win7-x86.zip) | None — launches **Setup Wizard** |
-| **Demo Sandbox** | Windows **64-bit (`x64`)** | [TilvoSmartBills-Demo.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-Demo.exe) | [TilvoSmartBills-Demo-win7-x64.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-Demo-win7-x64.zip) | 18 sample SKUs, 3 customers |
-| **Demo Sandbox** | Windows **32-bit (`x86`)** | [TilvoSmartBills-Demo-x86.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-Demo-x86.exe) | [TilvoSmartBills-Demo-win7-x86.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-Demo-win7-x86.zip) | 18 sample SKUs, 3 customers |
+| **Main Retail** | Windows **64-bit (`x64`)** | [TilvoSmartBills.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v3.0.0/TilvoSmartBills.exe) | [TilvoSmartBills-win7-x64.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v3.0.0/TilvoSmartBills-win7-x64.zip) | None — launches **Setup Wizard** |
+| **Main Retail** | Windows **32-bit (`x86`)** | [TilvoSmartBills-x86.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v3.0.0/TilvoSmartBills-x86.exe) | [TilvoSmartBills-win7-x86.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v3.0.0/TilvoSmartBills-win7-x86.zip) | None — launches **Setup Wizard** |
+| **Demo Sandbox** | Windows **64-bit (`x64`)** | [TilvoSmartBills-Demo.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v3.0.0/TilvoSmartBills-Demo.exe) | [TilvoSmartBills-Demo-win7-x64.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v3.0.0/TilvoSmartBills-Demo-win7-x64.zip) | 18 sample SKUs, 3 customers |
+| **Demo Sandbox** | Windows **32-bit (`x86`)** | [TilvoSmartBills-Demo-x86.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v3.0.0/TilvoSmartBills-Demo-x86.exe) | [TilvoSmartBills-Demo-win7-x86.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v3.0.0/TilvoSmartBills-Demo-win7-x86.zip) | 18 sample SKUs, 3 customers |
 
 On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Start Menu (Programs)** shortcuts and registers `App Paths` so you can find it directly from Windows Search on Windows 7, 8.1, 10, and 11.
 
