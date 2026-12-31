@@ -19,9 +19,14 @@ Builds made after that can send reports. A build without the secret keeps report
 
 After changing the script, use **Deploy > Manage deployments > Edit > New version**, so that the address stays the same.
 
+## Website contact form
+
+`docs/contact.html` can use the same script. Put the web address into `data-send` of its form. The form stays hidden
+while that is empty. Those mails start with `[Tilvo contact]`, and **Reply** goes to the visitor.
+
 ## Good to know
 
-- Subjects start with `[Tilvo crash]` or `[Tilvo feedback]`, so a Gmail filter can label them.
+- Subjects start with `[Tilvo crash]`, `[Tilvo feedback]` or `[Tilvo contact]`, so a Gmail filter can label them.
 - The address is inside the app, so someone could find it and send false reports. The script only ever mails its
   owner, stops before Google's daily mail limit, and marks the text that came from outside. If an assistant such as
   Gemini works on these mails, let it suggest, and check before it changes or sends anything.
