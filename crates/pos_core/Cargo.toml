@@ -29,3 +29,7 @@ sha2 = "0.10.8"
 [[test]]
 name = "business_cases"
 required-features = ["demo"]
+
+[[test]]
+name = "gap_checks"
+required-features = ["demo"]

@@ -10,6 +10,8 @@
 //!
 //! Older app versions wrote the whole database as one piece (`crypto::ENC_MAGIC`). That is still read,
 //! and still written for backups of normal size, so an older version can restore them.
+//!
+//! A backup with a password is either format behind a header that holds its key (`crypto::BK_MAGIC`).
 use crate::crypto::{self, KEY_LEN, NONCE_LEN};
 use crate::error::{PosError, PosResult};
 use crate::ramdb::{Store, BLOCK};
@@ -198,6 +200,10 @@ fn write_group(
 
 /// Writes the whole database to a new file and puts it in place of `path`.
 pub fn write_whole(key: &[u8; KEY_LEN], path: &Path, store: &Store) -> PosResult<Tail> {
+    write_whole_after(key, path, store, &[])
+}
+
+fn write_whole_after(key: &[u8; KEY_LEN], path: &Path, store: &Store, before: &[u8]) -> PosResult<Tail> {
     let aes = cipher(key)?;
     let id: [u8; ID_LEN] = random()?;
     let all: Vec<u32> = (0..store.block_count()).collect();
@@ -207,6 +213,7 @@ pub fn write_whole(key: &[u8; KEY_LEN], path: &Path, store: &Store) -> PosResult
         let mut head = [0u8; FILE_HEADER];
         head[..8].copy_from_slice(MAGIC);
         head[8..8 + ID_LEN].copy_from_slice(&id);
+        f.write_all(before)?;
         f.write_all(&head)?;
         end += write_group(f, &aes, &id, 0, &mut number, store, &all)?;
         Ok(())
@@ -333,7 +340,7 @@ fn has_later_group(r: &mut dyn Read, start: &[u8], id: &[u8; ID_LEN], group: u64
 /// `apply` gets `(database length, block numbers, blocks)`.
 fn read_records(
     key: &[u8; KEY_LEN],
-    f: File,
+    f: impl Read,
     limit: u64,
     on_damage: Damage,
     mut apply: impl FnMut(usize, &[u8], &[u8]) -> PosResult<()>,
@@ -437,24 +444,44 @@ fn read_records(
     Ok(Tail::new(id, whole, end, group, end_number))
 }
 
-fn magic_of(path: &Path) -> PosResult<[u8; 8]> {
+fn read_magic(r: &mut impl Read) -> PosResult<[u8; 8]> {
     let mut m = [0u8; 8];
-    File::open(path)?.read_exact(&mut m).map_err(|_| damaged("the file is cut off"))?;
+    r.read_exact(&mut m).map_err(|_| damaged("the file is cut off"))?;
     Ok(m)
 }
 
-/// Reads a data file or backup of either format. `limit` ignores what comes after that point.
-pub fn load(key: &[u8; KEY_LEN], path: &Path, limit: Option<u64>, on_damage: Damage) -> PosResult<Loaded> {
+/// Is this a backup with a password?
+pub fn has_backup_header(path: &Path) -> PosResult<bool> {
+    Ok(&read_magic(&mut File::open(path)?)? == crypto::BK_MAGIC)
+}
+
+/// Reads either format into `store`, or only checks it. `size` is about how much `src` holds.
+fn read_any(
+    key: &[u8; KEY_LEN],
+    mut src: impl Read,
+    size: u64,
+    limit: u64,
+    on_damage: Damage,
+    mut store: Option<&mut Store>,
+) -> PosResult<Option<Tail>> {
     let no_ram = || PosError::Validation("Not enough memory to open the database".into());
-    let mut store = Store::default();
-    if &magic_of(path)? == crypto::ENC_MAGIC {
-        let plain = crypto::decrypt_owned(key, std::fs::read(path)?).map_err(|e| damaged(&e.to_string()))?;
-        if !store.write(0, plain.bytes()) {
-            return Err(no_ram());
-        }
-        return Ok(Loaded { store, tail: None });
+    let magic = read_magic(&mut src)?;
+    if &magic == crypto::ENC_MAGIC {
+        let mut sealed = Vec::new();
+        // One spare byte, or reading to the end would double the buffer just to see that nothing follows.
+        sealed.try_reserve_exact(size as usize + 1).map_err(|_| no_ram())?;
+        sealed.extend_from_slice(&magic);
+        src.read_to_end(&mut sealed)?;
+        let plain = crypto::decrypt_owned(key, sealed).map_err(|e| damaged(&e.to_string()))?;
+        return match store {
+            Some(s) => s.write(0, plain.bytes()).then_some(None).ok_or_else(no_ram),
+            None => Ok(None),
+        };
     }
-    let mut tail = read_records(key, File::open(path)?, limit.unwrap_or(u64::MAX), on_damage, |len, nos, blocks| {
+    let tail = read_records(key, magic.chain(src), limit, on_damage, |len, nos, blocks| {
+        let Some(store) = store.as_deref_mut() else {
+            return Ok(());
+        };
         if len != store.len() && !store.resize(len) {
             return Err(no_ram());
         }
@@ -467,26 +494,93 @@ pub fn load(key: &[u8; KEY_LEN], path: &Path, limit: Option<u64>, on_damage: Dam
         }
         Ok(())
     })?;
-    store.mark_saved();
-    tail.copy_ok = File::open(crypto::previous_copy_path(path)).map_or(false, |mut copy| {
-        copy.metadata().map_or(false, |m| m.len() == tail.end) && is_same_file(&mut copy, &tail).unwrap_or(false)
-    });
-    Ok(Loaded { store, tail: Some(tail) })
+    if let Some(store) = store {
+        store.mark_saved();
+    }
+    Ok(Some(tail))
 }
 
-/// Can this file be read in full?
-pub fn is_readable(key: &[u8; KEY_LEN], path: &Path) -> bool {
-    match magic_of(path) {
-        Ok(m) if &m == MAGIC => {
-            File::open(path).map_or(false, |f| read_records(key, f, u64::MAX, Damage::Refuse, |_, _, _| Ok(())).is_ok())
-        }
-        Ok(_) => std::fs::read(path).map_or(false, |b| crypto::decrypt_owned(key, b).is_ok()),
-        Err(_) => false,
+/// Reads a data file of either format. `limit` ignores what comes after that point.
+pub fn load(key: &[u8; KEY_LEN], path: &Path, limit: Option<u64>, on_damage: Damage) -> PosResult<Loaded> {
+    let mut store = Store::default();
+    let file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut tail = read_any(key, file, size, limit.unwrap_or(u64::MAX), on_damage, Some(&mut store))?;
+    if let Some(tail) = tail.as_mut() {
+        tail.copy_ok = File::open(crypto::previous_copy_path(path)).map_or(false, |mut copy| {
+            copy.metadata().map_or(false, |m| m.len() == tail.end) && is_same_file(&mut copy, tail).unwrap_or(false)
+        });
+    }
+    Ok(Loaded { store, tail })
+}
+
+/// Reads a backup of any kind into `store`, or only checks it. Also returns the header under which this
+/// computer can go on using the backup's password, if it has one.
+fn read_backup(
+    key: &[u8; KEY_LEN],
+    mut src: impl Read,
+    size: u64,
+    password: Option<&str>,
+    store: Option<&mut Store>,
+) -> PosResult<Option<Vec<u8>>> {
+    let magic = read_magic(&mut src)?;
+    if &magic != crypto::BK_MAGIC {
+        return match read_any(key, magic.chain(src), size, u64::MAX, Damage::Refuse, store) {
+            Ok(_) => Ok(None),
+            Err(PosError::DataFileDamaged(_)) => Err(PosError::Validation(
+                "This backup does not open here. It was made on another computer (or another Windows user) without a backup password, or the file is damaged".into(),
+            )),
+            Err(e) => Err(e),
+        };
+    }
+    let unreadable = || PosError::Validation("This backup file is damaged".into());
+    let mut header = [0u8; crypto::BACKUP_HEADER_LEN];
+    header[..8].copy_from_slice(&magic);
+    src.read_exact(&mut header[8..]).map_err(|_| unreadable())?;
+    let (backup_key, header) = crypto::open_backup_header(key, &header, password)?;
+    match read_any(&backup_key, src, size, u64::MAX, Damage::Refuse, store) {
+        Ok(_) => Ok(Some(header)),
+        Err(PosError::DataFileDamaged(_)) => Err(unreadable()),
+        Err(e) => Err(e),
     }
 }
 
-/// Writes a backup and reads it back to be sure.
-pub fn write_backup(key: &[u8; KEY_LEN], path: &Path, store: &Store) -> PosResult<()> {
+/// Opens a backup of `size` bytes with this computer's key, or else with its backup password.
+pub fn open_backup(
+    key: &[u8; KEY_LEN],
+    src: impl Read,
+    size: u64,
+    password: Option<&str>,
+) -> PosResult<(Store, Option<Vec<u8>>)> {
+    let mut store = Store::default();
+    let header = read_backup(key, src, size, password, Some(&mut store))?;
+    // Whatever takes this database over has to write its file whole.
+    store.synced = false;
+    Ok((store, header))
+}
+
+/// `open_backup` for a file that needs no password here.
+pub fn open_own_backup(key: &[u8; KEY_LEN], path: &Path) -> PosResult<Store> {
+    let file = File::open(path)?;
+    let size = file.metadata()?.len();
+    open_backup(key, file, size, None).map(|(store, _)| store)
+}
+
+/// Can this backup be read in full on this computer?
+pub fn is_readable(key: &[u8; KEY_LEN], path: &Path) -> bool {
+    File::open(path).map_or(false, |f| {
+        let size = f.metadata().map_or(0, |m| m.len());
+        read_backup(key, f, size, None, None).is_ok()
+    })
+}
+
+/// Writes a backup and reads it back to be sure. With `header` it also opens with a password.
+pub fn write_backup(key: &[u8; KEY_LEN], header: Option<&[u8]>, path: &Path, store: &Store) -> PosResult<()> {
+    let backup_key = match header {
+        Some(h) => crypto::backup_key(key, h)?,
+        None => *key,
+    };
+    let (key, header) = (&backup_key, header.unwrap_or(&[]));
     let same = if store.len() <= OLD_STYLE_BACKUP_MAX {
         let sealed = crypto::encrypt_from(key, store.len(), |out| {
             for no in 0..store.block_count() {
@@ -494,13 +588,18 @@ pub fn write_backup(key: &[u8; KEY_LEN], path: &Path, store: &Store) -> PosResul
                 out.extend_from_slice(store.block(no).map_or(&[][..], |b| &b[..n]));
             }
         })?;
-        crypto::atomic_write(path, &sealed)?;
-        crypto::file_equals(path, &sealed)?
+        crypto::atomic_write_with(path, |f| {
+            f.write_all(header)?;
+            Ok(f.write_all(&sealed)?)
+        })?;
+        crypto::file_equals(path, header.len() as u64, &sealed)?
     } else {
-        write_whole(key, path, store)?;
+        write_whole_after(key, path, store, header)?;
+        let mut written = File::open(path)?;
+        written.seek(SeekFrom::Start(header.len() as u64))?;
         let mut seen = 0u32;
         let mut same = true;
-        read_records(key, File::open(path)?, u64::MAX, Damage::Refuse, |len, nos, blocks| {
+        read_records(key, written, u64::MAX, Damage::Refuse, |len, nos, blocks| {
             same = same && len == store.len();
             for (no, block) in nos.chunks_exact(4).zip(blocks.chunks_exact(BLOCK)) {
                 same = same && store.block(le32(no, 0)) == Some(block);

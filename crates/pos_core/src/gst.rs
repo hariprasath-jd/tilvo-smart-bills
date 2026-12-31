@@ -54,6 +54,9 @@ fn split_tax(total_tax_paise: i64, supply_type: &SupplyType) -> (i64, i64, i64) 
 }
 
 /// Compute a full GST-compliant retail quote in exact integer paise (using i128 intermediate math).
+/// 40% is the top GST rate since 22 September 2025.
+pub const MAX_GST_RATE_BPS: i32 = 4000;
+
 pub fn compute_quote(
     lines: &[PricingLine<'_>],
     supply_type: &SupplyType,
@@ -116,9 +119,9 @@ pub fn compute_quote(
                 l.product.name
             )));
         }
-        if l.product.gst_rate_bps < 0 || l.product.gst_rate_bps > 2800 {
+        if !(0..=MAX_GST_RATE_BPS).contains(&l.product.gst_rate_bps) {
             return Err(PosError::Validation(format!(
-                "Invalid GST rate ({:.2}%) for {}. Must be between 0% and 28%.",
+                "Invalid GST rate ({:.2}%) for {}. Must be between 0% and 40%.",
                 l.product.gst_rate_bps as f64 / 100.0,
                 l.product.name
             )));

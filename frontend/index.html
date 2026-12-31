@@ -11,7 +11,7 @@
 <body>
   <!-- LOGIN / FIRST-RUN SETUP SCREEN -->
   <section id="login-screen" class="login-screen">
-    <div class="login-card" id="login-card-box">
+    <div class="login-card checking" id="login-card-box">
       <div class="login-brand">
         <div class="brand-mark">TS</div>
         <div>
@@ -47,7 +47,7 @@
           </div>
           <div class="field">
             <label for="su-prefix">Invoice Prefix</label>
-            <input id="su-prefix" class="input" type="text" value="INV" maxlength="8" />
+            <input id="su-prefix" class="input" type="text" value="INV" maxlength="7" />
           </div>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
@@ -80,10 +80,52 @@
             <input id="su-pass2" class="input" type="password" placeholder="Re-enter password" autocomplete="off" data-lpignore="true" required />
           </div>
         </div>
+        <div class="field">
+          <label for="su-backup-pass">Backup Password (recommended)</label>
+          <input id="su-backup-pass" class="input" type="text" placeholder="min 8 chars" autocomplete="off" data-lpignore="true" />
+          <div class="small muted">Write it down and keep it safe. If this computer breaks, your backups open on a new one only with this password.</div>
+        </div>
         <button id="setup-submit" class="btn btn-primary btn-lg btn-block" type="submit">Create Store &amp; Start Billing</button>
+        <button id="btn-setup-restore" class="btn btn-ghost btn-block" type="button">Moving from another computer? Restore a backup</button>
+      </form>
+
+      <form id="restore-form" class="login-form hidden" autocomplete="off">
+        <div id="restore-error" class="login-error hidden"></div>
+        <p class="small muted" style="margin:0 0 6px;">Brings your whole shop to this computer: products, bills, customers, users and settings. Copy the backup file here first, for example with a USB drive.</p>
+        <div class="field">
+          <label for="rs-file">Backup File (.db.enc) *</label>
+          <input id="rs-file" class="input" type="file" accept=".enc" required />
+        </div>
+        <div class="field">
+          <label for="rs-pass">Backup Password *</label>
+          <input id="rs-pass" class="input" type="password" autocomplete="off" data-lpignore="true" required />
+          <div class="small muted">The backup password set on the old computer, not your sign-in password.</div>
+        </div>
+        <button id="restore-submit" class="btn btn-primary btn-lg btn-block" type="submit">Restore My Shop</button>
+        <button id="btn-restore-back" class="btn btn-ghost btn-block" type="button">Back to new store setup</button>
       </form>
     </div>
   </section>
+
+  <!-- Shown after the time set in Store Settings. Kept over the open screen, so no work is lost. -->
+  <dialog id="lock-screen" class="lock-screen" aria-labelledby="lock-title">
+    <form id="lock-form" class="login-card login-form" autocomplete="off">
+      <div class="login-brand" style="margin-bottom:0;">
+        <div class="brand-mark"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+        <div>
+          <h1 id="lock-title">Screen Locked</h1>
+          <p>Signed in as <strong id="lock-user"></strong></p>
+        </div>
+      </div>
+      <div id="lock-error" class="login-error hidden" role="alert"></div>
+      <div class="field">
+        <label for="lock-password">Password</label>
+        <input id="lock-password" class="input" type="password" autocomplete="off" data-lpignore="true" required />
+      </div>
+      <button id="lock-submit" class="btn btn-primary btn-lg btn-block" type="submit">Unlock</button>
+      <button id="btn-lock-switch" class="btn btn-ghost btn-block" type="button">Sign in as someone else</button>
+    </form>
+  </dialog>
 
   <!-- MAIN APPLICATION SHELL -->
   <div id="app-shell" class="app-shell hidden">
@@ -203,7 +245,7 @@
           <div class="pos-topbar">
             <div class="search-box">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
-              <input id="pos-search" class="input" type="text" placeholder="Scan barcode or search SKU, name..." />
+              <input id="pos-search" aria-label="Scan barcode or search products" class="input" type="text" placeholder="Scan barcode or search SKU, name..." />
               <span class="kbd-hint">F2 / Enter</span>
             </div>
             <div class="pos-stat-strip">
@@ -227,13 +269,17 @@
               <select id="cart-customer" class="select" style="flex:1;min-width:0;" aria-label="Select customer">
                 <option value="">Walk-in Customer (Intra-State)</option>
               </select>
-              <button id="btn-cart-add-cust" type="button" class="btn btn-sm" style="height:34px;flex-shrink:0;" title="Add new customer while billing"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>New</button>
+              <button id="btn-cart-add-cust" type="button" class="btn btn-sm" style="flex-shrink:0;" title="Add new customer while billing"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>New</button>
             </div>
             <div class="cart-toggles">
-              <button type="button" id="toggle-supply-intra" class="toggle-seg active">CGST + SGST</button>
-              <button type="button" id="toggle-supply-inter" class="toggle-seg">IGST (Inter)</button>
-              <button type="button" id="toggle-tax-mode" class="toggle-seg active">Incl. GST</button>
-              <button type="button" id="toggle-no-gst" class="toggle-seg">No GST</button>
+              <div class="gst-type" role="group" aria-label="GST type">
+                <button type="button" id="toggle-supply-intra" class="toggle-seg active">CGST + SGST</button>
+                <button type="button" id="toggle-supply-inter" class="toggle-seg">IGST</button>
+              </div>
+              <div class="gst-opts" role="group" aria-label="GST options">
+                <button type="button" id="toggle-tax-mode" class="toggle-seg active" title="Are the prices with or without GST?">Incl. GST</button>
+                <button type="button" id="toggle-no-gst" class="toggle-seg" title="Bill without any GST">No GST</button>
+              </div>
             </div>
           </div>
 
@@ -248,7 +294,7 @@
                 <option value="flat">Flat (Rs.)</option>
                 <option value="percent">Percent (%)</option>
               </select>
-              <input id="cart-disc-value" class="input" type="number" min="0" step="any" value="0" placeholder="0" disabled />
+              <input id="cart-disc-value" aria-label="Bill discount amount" class="input" type="number" min="0" step="any" value="0" placeholder="0" disabled />
             </div>
 
             <div class="sum-row"><span>Subtotal</span><span id="sum-subtotal">Rs. 0.00</span></div>
@@ -277,9 +323,9 @@
             <p>View past bills, reprint 58mm / 80mm / A4 GST invoices, export CSV, void, return, or review staff refund requests.</p>
           </div>
           <div class="toolbar">
-            <input id="inv-search" class="input" style="width:200px;" placeholder="Invoice #, customer..." />
-            <input id="inv-from" class="input" type="date" style="width:140px;" />
-            <input id="inv-to" class="input" type="date" style="width:140px;" />
+            <input id="inv-search" aria-label="Search invoices" class="input" style="width:200px;" placeholder="Invoice #, customer..." />
+            <input id="inv-from" aria-label="From date" class="input" type="date" style="width:140px;" />
+            <input id="inv-to" aria-label="To date" class="input" type="date" style="width:140px;" />
             <button id="btn-inv-filter" type="button" class="btn">Apply</button>
             <button id="btn-inv-csv" type="button" class="btn">Export CSV</button>
             <button id="btn-inv-backdate" type="button" class="btn btn-primary admin-only"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>Backdated Bill</button>
@@ -308,10 +354,10 @@
           </table>
         </div>
         <div id="inv-refund-reqs-wrap" class="table-wrap hidden">
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface-alt);gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;gap:8px;flex-wrap:wrap;">
             <strong id="ref-reqs-heading">Staff Refund Requests</strong>
             <div style="display:flex;gap:8px;align-items:center;">
-              <select id="ref-req-status-filter" class="select" style="width:140px;">
+              <select id="ref-req-status-filter" aria-label="Request status" class="select" style="width:140px;">
                 <option value="all">All Statuses</option>
                 <option value="pending">Pending Only</option>
                 <option value="approved">Approved</option>
@@ -359,8 +405,8 @@
         </div>
 
         <div id="inv-toolbar-search" class="toolbar" style="margin-bottom:12px;">
-          <input id="prod-search" class="input" style="max-width:300px;" placeholder="Search SKU, barcode, name, HSN..." />
-          <select id="prod-cat-filter" class="select" style="max-width:190px;"><option value="">All Categories</option></select>
+          <input id="prod-search" aria-label="Search products" class="input" style="max-width:300px;" placeholder="Search SKU, barcode, name, HSN..." />
+          <select id="prod-cat-filter" aria-label="Category" class="select" style="max-width:190px;"><option value="">All Categories</option></select>
         </div>
 
         <div id="inv-products-wrap" class="table-wrap">
@@ -385,9 +431,9 @@
         <div id="inv-purchases-wrap" class="hidden">
           <div id="po-kpis" class="kpi-grid" style="margin-bottom:14px;"></div>
           <div class="toolbar" style="margin-bottom:12px;">
-            <input id="po-search" class="input" style="max-width:260px;" placeholder="Bill #, supplier, phone, GSTIN..." />
-            <input id="po-from" class="input" type="date" style="width:135px;" />
-            <input id="po-to" class="input" type="date" style="width:135px;" />
+            <input id="po-search" aria-label="Search stock-in bills" class="input" style="max-width:260px;" placeholder="Bill #, supplier, phone, GSTIN..." />
+            <input id="po-from" aria-label="From date" class="input" type="date" style="width:135px;" />
+            <input id="po-to" aria-label="To date" class="input" type="date" style="width:135px;" />
             <button id="btn-po-filter" type="button" class="btn">Apply</button>
           </div>
           <div class="table-wrap">
@@ -436,7 +482,7 @@
             <p>Click any customer to view all purchases, unpaid credit balances, and installment payments.</p>
           </div>
           <div class="toolbar">
-            <input id="cust-search" class="input" style="width:230px;" placeholder="Search name, phone, GSTIN..." />
+            <input id="cust-search" aria-label="Search customers" class="input" style="width:230px;" placeholder="Search name, phone, GSTIN..." />
             <button id="btn-cust-add" type="button" class="btn btn-primary"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>Add Customer</button>
           </div>
         </div>
@@ -525,7 +571,7 @@
             <p>Manage suppliers, linked products (many-to-many), stock-in bills, and pending dues.</p>
           </div>
           <div class="toolbar">
-            <input id="sup-page-search" class="input" style="width:230px;" placeholder="Search name, phone, GSTIN..." />
+            <input id="sup-page-search" aria-label="Search suppliers" class="input" style="width:230px;" placeholder="Search name, phone, GSTIN..." />
             <button id="btn-sup-page-add" type="button" class="btn btn-primary"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>Add Supplier</button>
           </div>
         </div>
@@ -632,8 +678,8 @@
             <p>GSTR-1 friendly slab &amp; HSN breakdown, payment split, and top-selling products.</p>
           </div>
           <div class="toolbar">
-            <input id="rep-from" class="input" type="date" style="width:140px;" />
-            <input id="rep-to" class="input" type="date" style="width:140px;" />
+            <input id="rep-from" aria-label="From date" class="input" type="date" style="width:140px;" />
+            <input id="rep-to" aria-label="To date" class="input" type="date" style="width:140px;" />
             <button id="btn-rep-run" type="button" class="btn btn-primary">Run Report</button>
             <button id="btn-rep-today" type="button" class="btn">Today</button>
             <button id="btn-rep-csv" type="button" class="btn">Export CSV</button>
@@ -715,14 +761,14 @@
                 <div class="small muted">Finalize the business day to lock invoice creation, edits, voids, and returns for that date.</div>
               </div>
               <div style="display:flex;gap:8px;align-items:center;">
-                <input id="dayend-date" class="input" type="date" style="width:145px;" />
+                <input id="dayend-date" aria-label="Business date" class="input" type="date" style="width:145px;" />
                 <button id="btn-dayend-preview" type="button" class="btn">Preview</button>
               </div>
             </div>
             <div id="dayend-preview-body"></div>
           </div>
           <div class="table-wrap">
-            <div style="padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface-alt);"><strong>Closed Days History</strong></div>
+            <div style="padding:9px 12px;"><strong>Closed Days History</strong></div>
             <table class="data-table">
               <thead>
                 <tr>
@@ -743,7 +789,7 @@
         </div>
 
         <div id="rep-shifts-wrap" class="table-wrap hidden">
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface-alt);">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;">
             <strong>Cash Drawer Shift History</strong>
           </div>
           <table class="data-table">
@@ -773,8 +819,8 @@
             <p>Track shop bills paid in full or across installments, monitor remaining dues, and view payment history.</p>
           </div>
           <div class="toolbar">
-            <input id="exp-search" class="input" style="width:170px;" placeholder="Description, vendor..." />
-            <select id="exp-cat-filter" class="select" style="width:155px;">
+            <input id="exp-search" aria-label="Search expenses" class="input" style="width:170px;" placeholder="Description, vendor..." />
+            <select id="exp-cat-filter" aria-label="Category" class="select" style="width:155px;">
               <option value="">All Categories</option>
               <option value="Rent">Rent</option>
               <option value="Electricity & Utilities">Electricity &amp; Utilities</option>
@@ -785,8 +831,8 @@
               <option value="Tea & Snacks">Tea &amp; Snacks</option>
               <option value="Miscellaneous">Miscellaneous</option>
             </select>
-            <input id="exp-from" class="input" type="date" style="width:135px;" />
-            <input id="exp-to" class="input" type="date" style="width:135px;" />
+            <input id="exp-from" aria-label="From date" class="input" type="date" style="width:135px;" />
+            <input id="exp-to" aria-label="To date" class="input" type="date" style="width:135px;" />
             <button id="btn-exp-filter" type="button" class="btn">Apply</button>
             <button id="btn-exp-csv" type="button" class="btn">Export CSV</button>
             <button id="btn-exp-add" type="button" class="btn btn-primary"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>Add Expense / Bill</button>
@@ -827,6 +873,7 @@
         <div class="sub-tabs" role="tablist" aria-label="Settings sections">
           <button type="button" class="sub-tab admin-only active" data-set-tab="store">Store &amp; GST</button>
           <button type="button" class="sub-tab" data-set-tab="appearance">Appearance</button>
+          <button type="button" class="sub-tab" data-set-tab="account">My Account</button>
           <button type="button" class="sub-tab" data-set-tab="feedback">Feedback</button>
           <button type="button" class="sub-tab admin-only" data-set-tab="categories">Categories</button>
           <button type="button" class="sub-tab admin-only" data-set-tab="updates">Updates <span id="tab-badge-update" class="badge badge-amber hidden" style="margin-left:4px;">New</span></button>
@@ -884,10 +931,52 @@
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
             <div>
               <h3 style="margin:0 0 4px;">Appearance &amp; Display</h3>
-              <p class="muted small" style="margin:0;">Adjust text readability and overall app scale for your screen. Changes apply immediately.</p>
+              <p class="muted small" style="margin:0;">Colours, text and layout for your own login on this PC. Changes apply immediately.</p>
             </div>
             <button id="btn-appearance-reset" type="button" class="btn btn-sm">Reset Defaults</button>
           </div>
+
+          <div class="appearance-section">
+            <div>
+              <div class="appearance-title">Theme</div>
+              <div class="small muted">Printed bills stay black on white in every theme.</div>
+            </div>
+            <div class="option-card-grid themes" role="group" aria-label="Theme options">
+              <button type="button" class="option-card active" data-look="theme" data-look-val="light">
+                <span class="theme-mini light" aria-hidden="true"></span>
+                <span class="option-card-label">Light</span>
+                <span class="option-card-sub">Bright shop</span>
+              </button>
+              <button type="button" class="option-card" data-look="theme" data-look-val="dark">
+                <span class="theme-mini dark" aria-hidden="true"></span>
+                <span class="option-card-label">Dark</span>
+                <span class="option-card-sub">Easy on the eyes</span>
+              </button>
+              <button type="button" class="option-card" data-look="theme" data-look-val="auto">
+                <span class="theme-mini auto" aria-hidden="true"></span>
+                <span class="option-card-label">Auto</span>
+                <span class="option-card-sub">Same as Windows</span>
+              </button>
+            </div>
+          </div>
+
+          <hr class="appearance-divider" />
+
+          <div class="appearance-section">
+            <div>
+              <div class="appearance-title">Colour</div>
+              <div class="small muted">Used for buttons, highlights and the sidebar.</div>
+            </div>
+            <div class="swatches" role="group" aria-label="Colour options">
+              <button type="button" class="swatch active" data-look="accent" data-look-val="green"><i style="background:#0a7f5f;" aria-hidden="true"></i>Green</button>
+              <button type="button" class="swatch" data-look="accent" data-look-val="blue"><i style="background:#2563eb;" aria-hidden="true"></i>Blue</button>
+              <button type="button" class="swatch" data-look="accent" data-look-val="violet"><i style="background:#7440d9;" aria-hidden="true"></i>Violet</button>
+              <button type="button" class="swatch" data-look="accent" data-look-val="pink"><i style="background:#b0217f;" aria-hidden="true"></i>Pink</button>
+              <button type="button" class="swatch" data-look="accent" data-look-val="graphite"><i style="background:#4b4b57;" aria-hidden="true"></i>Graphite</button>
+            </div>
+          </div>
+
+          <hr class="appearance-divider" />
 
           <div class="appearance-section">
             <div class="appearance-head">
@@ -953,6 +1042,51 @@
             </div>
           </div>
 
+          <hr class="appearance-divider" />
+
+          <div class="appearance-section" style="gap:14px;">
+            <div class="look-row">
+              <div>
+                <div class="appearance-title">Sidebar</div>
+                <div class="small muted">Filled with your colour, or plain.</div>
+              </div>
+              <div class="gst-type" role="group" aria-label="Sidebar">
+                <button type="button" class="toggle-seg active" data-look="sidebar" data-look-val="color">Coloured</button>
+                <button type="button" class="toggle-seg" data-look="sidebar" data-look-val="plain">Plain</button>
+              </div>
+            </div>
+            <div class="look-row">
+              <div>
+                <div class="appearance-title">Bill Position</div>
+                <div class="small muted">Which side of the Billing screen the bill is on.</div>
+              </div>
+              <div class="gst-type" role="group" aria-label="Bill Position">
+                <button type="button" class="toggle-seg" data-look="cart" data-look-val="left">Left</button>
+                <button type="button" class="toggle-seg" data-look="cart" data-look-val="right">Right</button>
+              </div>
+            </div>
+            <div class="look-row">
+              <div>
+                <div class="appearance-title">List Rows</div>
+                <div class="small muted">Compact shows more rows on the screen.</div>
+              </div>
+              <div class="gst-type" role="group" aria-label="List Rows">
+                <button type="button" class="toggle-seg active" data-look="rows" data-look-val="normal">Normal</button>
+                <button type="button" class="toggle-seg" data-look="rows" data-look-val="compact">Compact</button>
+              </div>
+            </div>
+            <div class="look-row">
+              <div>
+                <div class="appearance-title">Animations</div>
+                <div class="small muted">Turn off on a slow PC.</div>
+              </div>
+              <div class="gst-type" role="group" aria-label="Animations">
+                <button type="button" class="toggle-seg active" data-look="motion" data-look-val="on">On</button>
+                <button type="button" class="toggle-seg" data-look="motion" data-look-val="off">Off</button>
+              </div>
+            </div>
+          </div>
+
           <div class="appearance-preview">
             <div class="appearance-preview-label">Live Preview</div>
             <div class="appearance-preview-row">
@@ -969,6 +1103,17 @@
           </div>
         </div>
 
+        <div id="set-account-wrap" class="card hidden" style="max-width:740px;">
+          <h3 style="margin-top:0;">Change My Password</h3>
+          <p class="muted small">You stay signed in here. Any other place where you are signed in is signed out.</p>
+          <form id="my-password-form" class="form-grid" autocomplete="off">
+            <div class="field span-2"><label for="my-pw-old">Current Password</label><input id="my-pw-old" class="input" type="password" autocomplete="off" data-lpignore="true" required /></div>
+            <div class="field"><label for="my-pw-new">New Password (min 6 characters)</label><input id="my-pw-new" class="input" type="password" autocomplete="off" data-lpignore="true" minlength="6" required /></div>
+            <div class="field"><label for="my-pw-new2">New Password Again</label><input id="my-pw-new2" class="input" type="password" autocomplete="off" data-lpignore="true" required /></div>
+            <div class="span-2" style="display:flex;justify-content:flex-end;"><button id="btn-my-password" type="submit" class="btn btn-primary">Change Password</button></div>
+          </form>
+        </div>
+
         <div id="set-store-wrap" class="card" style="max-width:740px;">
           <form id="settings-form" class="form-grid" autocomplete="off">
             <div class="field"><label for="set-name">Store Name</label><input id="set-name" class="input" required /></div>
@@ -978,7 +1123,7 @@
             <div class="field"><label for="set-upi">Store UPI ID</label><input id="set-upi" class="input" /></div>
             <div class="field"><label for="set-state-code">State Code (e.g. 29, 27, 07)</label><input id="set-state-code" class="input" maxlength="2" /></div>
             <div class="field"><label for="set-state-name">State Name</label><input id="set-state-name" class="input" /></div>
-            <div class="field"><label for="set-prefix">Invoice Prefix</label><input id="set-prefix" class="input" /></div>
+            <div class="field"><label for="set-prefix">Invoice Prefix</label><input id="set-prefix" class="input" maxlength="7" /></div>
             <div class="field"><label for="set-paper">Default Paper Size</label>
               <select id="set-paper" class="select">
                 <option value="80mm">80mm Thermal</option>
@@ -988,13 +1133,18 @@
             </div>
             <div class="field"><label for="set-currency">Currency Symbol</label><input id="set-currency" class="input" maxlength="4" /></div>
             <div class="field" style="flex-direction:row;align-items:center;gap:18px;padding-top:18px;">
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-inclusive" type="checkbox" /> Prices Include GST</label>
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-roundoff" type="checkbox" /> Round Off Rs. 1</label>
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-inclusive" class="switch" role="switch" type="checkbox" /> Prices Include GST</label>
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-roundoff" class="switch" role="switch" type="checkbox" /> Round Off Rs. 1</label>
             </div>
-            <div class="field span-2" style="flex-direction:row;flex-wrap:wrap;align-items:center;gap:22px;padding:10px 12px;background:var(--surface-alt);border:1px solid var(--border);border-radius:var(--radius-sm);">
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-show-preview" type="checkbox" /> Show Bill Preview Before Payment</label>
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-refund-pw" type="checkbox" /> Require Admin Password for Refunds</label>
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="set-allow-neg-stock" type="checkbox" /> Allow Negative Stock Sales</label>
+            <div class="field span-2" style="flex-direction:row;flex-wrap:wrap;align-items:center;gap:22px;padding:10px 12px;background:var(--bg);border-radius:14px;">
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-show-preview" class="switch" role="switch" type="checkbox" /> Show Bill Preview Before Payment</label>
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-refund-pw" class="switch" role="switch" type="checkbox" /> Require Admin Password for Refunds</label>
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-allow-neg-stock" class="switch" role="switch" type="checkbox" /> Allow Negative Stock Sales</label>
+            </div>
+            <div class="field"><label for="set-cash-disc">Largest Discount a Cashier Can Give (%)</label><input id="set-cash-disc" class="input tabular" type="number" min="0" max="100" step="any" required /><div class="small muted">100 = no limit. Admins are never limited.</div></div>
+            <div class="field"><label for="set-auto-lock">Lock Screen After (minutes without use)</label><input id="set-auto-lock" class="input tabular" type="number" min="0" max="240" step="1" required /><div class="small muted">0 = never. The open bill is kept.</div></div>
+            <div class="field span-2">
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;"><input id="set-cash-gst" class="switch" role="switch" type="checkbox" /> Cashiers Can Change GST Options (No GST, Incl. / Excl. GST)</label>
             </div>
             <div class="field span-2"><label for="set-footer">Receipt Footer Message</label><textarea id="set-footer" class="textarea"></textarea></div>
             <div class="span-2" style="display:flex;justify-content:flex-end;">
@@ -1053,8 +1203,8 @@
                 <input id="backup-retention" class="input" type="number" min="1" max="365" value="30" />
               </div>
               <div class="field" style="justify-content:center;padding-top:18px;">
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-                  <input id="backup-auto-enabled" type="checkbox" checked /> Enable scheduled daily backup
+                <label style="display:flex;align-items:center;gap:9px;cursor:pointer;">
+                  <input id="backup-auto-enabled" class="switch" role="switch" type="checkbox" checked /> Enable scheduled daily backup
                 </label>
               </div>
               <div class="span-2 small muted" id="backup-schedule-status">Effective folder: -</div>
@@ -1066,8 +1216,18 @@
             <div id="backup-result" class="small muted" style="margin-top:10px;"></div>
           </div>
 
+          <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin-top:0;">Backup Password <span id="backup-pw-badge" class="badge badge-gray"></span></h3>
+            <p id="backup-pw-note" class="small muted"></p>
+            <form id="backup-pw-form" class="form-grid" autocomplete="off">
+              <div class="field"><label for="bk-pw-new">New Backup Password (min 8 characters)</label><input id="bk-pw-new" class="input" type="text" autocomplete="off" data-lpignore="true" minlength="8" required /></div>
+              <div class="field"><label for="bk-pw-own">Your Super Admin Password</label><input id="bk-pw-own" class="input" type="password" autocomplete="off" data-lpignore="true" required /></div>
+              <div class="span-2"><button id="btn-backup-pw" type="submit" class="btn">Set Backup Password</button></div>
+            </form>
+          </div>
+
           <div class="table-wrap">
-            <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface-alt);">
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;">
               <strong>Available Database Backups</strong>
               <span class="small muted">Restore requires Super Admin password</span>
             </div>
@@ -1094,13 +1254,13 @@
                 <div id="logs-meta" class="small muted">Loading...</div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                <select id="logs-level" class="select" style="width:120px;">
+                <select id="logs-level" aria-label="Log level" class="select" style="width:120px;">
                   <option value="all" selected>All Levels</option>
                   <option value="ERROR">Errors</option>
                   <option value="WARN">Warnings</option>
                   <option value="INFO">Info</option>
                 </select>
-                <select id="logs-cat" class="select" style="width:130px;">
+                <select id="logs-cat" aria-label="Log module" class="select" style="width:130px;">
                   <option value="all" selected>All Modules</option>
                   <option value="UPDATE">UPDATE</option>
                   <option value="SYSTEM">SYSTEM</option>
@@ -1112,8 +1272,8 @@
                   <option value="PANIC">PANIC</option>
                   <option value="LOGS">LOGS</option>
                 </select>
-                <input id="logs-filter" class="input" placeholder="Search logs..." style="width:160px;" />
-                <select id="logs-lines" class="select" style="width:105px;">
+                <input id="logs-filter" aria-label="Search logs" class="input" placeholder="Search logs..." style="width:160px;" />
+                <select id="logs-lines" aria-label="Number of lines" class="select" style="width:105px;">
                   <option value="100">Last 100</option>
                   <option value="300" selected>Last 300</option>
                   <option value="600">Last 600</option>
@@ -1136,10 +1296,10 @@
                 <div class="small muted">Audit trail of user actions. Exported to the DB backup folder automatically with every backup.</div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                <select id="act-user-filter" class="select" style="width:140px;">
+                <select id="act-user-filter" aria-label="User" class="select" style="width:140px;">
                   <option value="all">All Users</option>
                 </select>
-                <select id="act-action-filter" class="select" style="width:160px;">
+                <select id="act-action-filter" aria-label="Action" class="select" style="width:160px;">
                   <option value="all">All Actions</option>
                   <option value="LOGIN">LOGIN</option>
                   <option value="LOGOUT">LOGOUT</option>
@@ -1172,8 +1332,8 @@
                   <option value="USER_UPDATE">USER_UPDATE</option>
                   <option value="USER_DELETE">USER_DELETE</option>
                 </select>
-                <input id="act-from" class="input" type="date" style="width:135px;" />
-                <input id="act-to" class="input" type="date" style="width:135px;" />
+                <input id="act-from" aria-label="From date" class="input" type="date" style="width:135px;" />
+                <input id="act-to" aria-label="To date" class="input" type="date" style="width:135px;" />
                 <button id="btn-act-refresh" type="button" class="btn btn-sm btn-primary">Apply</button>
               </div>
             </div>
@@ -1277,8 +1437,8 @@
 
           <form id="update-settings-form" class="form-grid" autocomplete="off">
             <div class="field span-2">
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-                <input id="upd-auto-check" type="checkbox" checked /> Automatically check for updates on app startup
+              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;">
+                <input id="upd-auto-check" class="switch" role="switch" type="checkbox" checked /> Automatically check for updates on app startup
               </label>
             </div>
             <div class="span-2" style="display:flex;justify-content:flex-end;">
@@ -1309,13 +1469,14 @@
   <div id="modal-root" class="modal-backdrop hidden"></div>
 
   <!-- TOAST CONTAINER -->
-  <div id="toast-container" class="toast-container"></div>
+  <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
 
   <!-- DEDICATED PRINT ZONE -->
   <div id="print-zone"></div>
 
   <script src="api.js"></script>
   <script src="print.js"></script>
+  <script src="ui.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

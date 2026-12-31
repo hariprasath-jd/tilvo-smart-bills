@@ -47,7 +47,7 @@ exports.test = base.test.extend({
   page: async ({ page }, use) => {
     await page.route('**/*', async (route) => {
       const name = new URL(route.request().url()).pathname.slice(1);
-      if (/^((app|api|print)\.js|styles\.css)$/.test(name)) {
+      if (/^((app|api|print|ui)\.js|styles\.css)$/.test(name)) {
         return route.fulfill({ path: path.resolve(__dirname, '../../frontend', name) });
       }
       try {

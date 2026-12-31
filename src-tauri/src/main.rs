@@ -10,7 +10,10 @@ use pos_core::{
     SaleQuote, SaleRecord, SaleReturnRecord, SaleSummary, SalesReport, ShiftCashMovementRequest,
     ShiftRecord, StockAdjustmentRequest, StockMovement, StoreSettings, UpdateSaleRequest,
     UpdateUserRequest, UpsertCategoryRequest, UpsertCustomerRequest, UpsertExpenseRequest,
-    UpsertProductRequest, User, UserRole, VoidSaleRequest,
+    UpsertProductRequest, User, UserRole, VoidSaleRequest, CreateStockPurchaseRequest,
+    LinkSupplierProductRequest, RecordStockPurchasePaymentRequest, StockPurchasePaymentRecord,
+    StockPurchaseRecord, SupplierDetailRecord, SupplierProductRecord, SupplierRecord,
+    UpsertSupplierRequest,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -59,6 +62,16 @@ fn api_login(state: State<'_, AppState>, username: String, password: String) -> 
 #[tauri::command]
 fn api_logout(state: State<'_, AppState>, token: String) -> Result<(), String> {
     state.svc.logout(&token).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_change_my_password(
+    state: State<'_, AppState>,
+    token: String,
+    current_password: String,
+    new_password: String,
+) -> Result<(), String> {
+    state.svc.change_my_password(&token, &current_password, &new_password).map_err(map_err)
 }
 
 #[tauri::command]
@@ -698,6 +711,7 @@ fn main() {
             api_setup,
             api_login,
             api_logout,
+            api_change_my_password,
             api_session,
             api_list_users,
             api_create_user,

@@ -83,6 +83,71 @@ pub fn decrypt_owned(key: &[u8; KEY_LEN], mut blob: Vec<u8>) -> PosResult<Plain>
     Ok(Plain { buf: blob, end })
 }
 
+/// A backup that also opens with a password, so it is not lost with the computer that made it.
+/// `[BK_MAGIC (8)][PBKDF2 rounds (4, LE)][salt (16)][backup key, wrapped by the password]
+/// [backup key, wrapped by this computer's database key][a data file of either format, under the backup key]`
+pub const BK_MAGIC: &[u8; 8] = b"BPOSBAK1";
+const BK_SALT_LEN: usize = 16;
+const WRAPPED_KEY_LEN: usize = 8 + NONCE_LEN + KEY_LEN + 16;
+/// Everything before the encrypted database.
+pub const BACKUP_HEADER_LEN: usize = 8 + 4 + BK_SALT_LEN + 2 * WRAPPED_KEY_LEN;
+
+fn password_key(password: &str, salt: &[u8], rounds: u32) -> [u8; KEY_LEN] {
+    crate::security::pbkdf2_hmac_sha256(password.as_bytes(), salt, rounds)
+}
+
+fn unwrap_key(key: &[u8; KEY_LEN], wrapped: &[u8]) -> Option<[u8; KEY_LEN]> {
+    decrypt_bytes(key, wrapped).ok()?.try_into().ok()
+}
+
+/// Makes a fresh backup key that opens with `password` or with this computer's database key.
+pub fn new_backup_header(db_key: &[u8; KEY_LEN], password: &str) -> PosResult<Vec<u8>> {
+    let mut random = [0u8; KEY_LEN + BK_SALT_LEN];
+    getrandom::getrandom(&mut random).map_err(|e| PosError::Validation(format!("CSPRNG failed: {}", e)))?;
+    let (backup_key, salt) = random.split_at(KEY_LEN);
+    let rounds = crate::security::PBKDF2_ITERATIONS;
+    let mut out = Vec::with_capacity(BACKUP_HEADER_LEN);
+    out.extend_from_slice(BK_MAGIC);
+    out.extend_from_slice(&rounds.to_le_bytes());
+    out.extend_from_slice(salt);
+    out.extend_from_slice(&encrypt_bytes(&password_key(password, salt, rounds), backup_key)?);
+    out.extend_from_slice(&encrypt_bytes(db_key, backup_key)?);
+    Ok(out)
+}
+
+/// The key of a backup header that was wrapped for this computer.
+pub fn backup_key(db_key: &[u8; KEY_LEN], header: &[u8]) -> PosResult<[u8; KEY_LEN]> {
+    header
+        .get(BACKUP_HEADER_LEN - WRAPPED_KEY_LEN..BACKUP_HEADER_LEN)
+        .and_then(|wrapped| unwrap_key(db_key, wrapped))
+        .ok_or_else(|| PosError::Validation("The backup password must be set again on this computer".into()))
+}
+
+/// Opens a backup header with this computer's key, or else with the backup password.
+/// Returns the backup's key and the header wrapped for this computer.
+pub fn open_backup_header(
+    db_key: &[u8; KEY_LEN],
+    header: &[u8; BACKUP_HEADER_LEN],
+    password: Option<&str>,
+) -> PosResult<([u8; KEY_LEN], Vec<u8>)> {
+    if let Ok(key) = backup_key(db_key, header) {
+        return Ok((key, header.to_vec()));
+    }
+    let Some(password) = password else {
+        return Err(PosError::Validation("This backup was made on another computer. Enter its backup password".into()));
+    };
+    let rounds = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+    if rounds == 0 || rounds > crate::security::MAX_PBKDF2_ITERATIONS {
+        return Err(PosError::Validation("This backup file is damaged".into()));
+    }
+    let by_password = &header[12 + BK_SALT_LEN..BACKUP_HEADER_LEN - WRAPPED_KEY_LEN];
+    let key = unwrap_key(&password_key(password, &header[12..12 + BK_SALT_LEN], rounds), by_password)
+        .ok_or_else(|| PosError::Validation("The backup password is not correct".into()))?;
+    let mut here = header[..BACKUP_HEADER_LEN - WRAPPED_KEY_LEN].to_vec();
+    here.extend_from_slice(&encrypt_bytes(db_key, &key)?);
+    Ok((key, here))
+}
+
 /// Antivirus and indexing tools on Windows briefly lock files they are scanning.
 pub fn retry_if_busy<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     const ATTEMPTS: u32 = 10;
@@ -205,9 +270,11 @@ pub fn remove_leftovers(dir: &Path, prefix: &str, age: std::time::Duration) {
     }
 }
 
-pub fn file_equals(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
-    use std::io::Read;
+/// Does the file hold `bytes` after its first `skip` bytes?
+pub fn file_equals(path: &Path, skip: u64, bytes: &[u8]) -> std::io::Result<bool> {
+    use std::io::{Read, Seek};
     let mut f = fs::File::open(path)?;
+    f.seek(std::io::SeekFrom::Start(skip))?;
     let mut buf = vec![0u8; 1 << 20];
     let mut left = bytes;
     loop {

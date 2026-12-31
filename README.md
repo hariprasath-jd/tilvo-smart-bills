@@ -13,7 +13,7 @@
 [![Encryption](https://img.shields.io/badge/database-AES--256--GCM%20%2B%20DPAPI-0f172a?style=flat-square)](#security--encryption)
 [![Tests](https://img.shields.io/badge/tests-61%20passing-0d7a5f?style=flat-square)](#building--testing-from-source)
 
-[Download v2.0.0](#-download-latest-release-v200) · [Screenshots](#-screenshots) · [Features](#-key-features) · [Roles](#-role-based-access-control) · [Security](#-security--encryption) · [Build from Source](#-building--testing-from-source)
+[Download v2.0.3](#-download-latest-release-v203) · [Screenshots](#-screenshots) · [Features](#-key-features) · [Roles](#-role-based-access-control) · [Security](#-security--encryption) · [Build from Source](#-building--testing-from-source)
 
 </div>
 
@@ -30,16 +30,16 @@
 
 ---
 
-## Download Latest Release (`v2.0.0`)
+## Download Latest Release (`v2.0.3`)
 
 > All Windows executables are native static-CRT builds audited in CI for **zero `VCRUNTIME` / `MSVCP140` / `UCRT` imports** and an embedded app icon. Download the `.exe` directly (or `.zip` if your browser flags raw executables).
 
 | Edition | Architecture | Standalone `.exe` | Portable `.zip` | Pre-Loaded Data |
 | :--- | :--- | :--- | :--- | :--- |
-| **Main Retail** | Windows **64-bit (`x64`)** | [TilvoSmartBills.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.0/TilvoSmartBills.exe) | [TilvoSmartBills-win7-x64.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.0/TilvoSmartBills-win7-x64.zip) | None — launches **Setup Wizard** |
-| **Main Retail** | Windows **32-bit (`x86`)** | [TilvoSmartBills-x86.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.0/TilvoSmartBills-x86.exe) | [TilvoSmartBills-win7-x86.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.0/TilvoSmartBills-win7-x86.zip) | None — launches **Setup Wizard** |
-| **Demo Sandbox** | Windows **64-bit (`x64`)** | [TilvoSmartBills-Demo.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.0/TilvoSmartBills-Demo.exe) | [TilvoSmartBills-Demo-win7-x64.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.0/TilvoSmartBills-Demo-win7-x64.zip) | 18 sample SKUs, 3 customers |
-| **Demo Sandbox** | Windows **32-bit (`x86`)** | [TilvoSmartBills-Demo-x86.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.0/TilvoSmartBills-Demo-x86.exe) | [TilvoSmartBills-Demo-win7-x86.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.0/TilvoSmartBills-Demo-win7-x86.zip) | 18 sample SKUs, 3 customers |
+| **Main Retail** | Windows **64-bit (`x64`)** | [TilvoSmartBills.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills.exe) | [TilvoSmartBills-win7-x64.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-win7-x64.zip) | None — launches **Setup Wizard** |
+| **Main Retail** | Windows **32-bit (`x86`)** | [TilvoSmartBills-x86.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-x86.exe) | [TilvoSmartBills-win7-x86.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-win7-x86.zip) | None — launches **Setup Wizard** |
+| **Demo Sandbox** | Windows **64-bit (`x64`)** | [TilvoSmartBills-Demo.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-Demo.exe) | [TilvoSmartBills-Demo-win7-x64.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-Demo-win7-x64.zip) | 18 sample SKUs, 3 customers |
+| **Demo Sandbox** | Windows **32-bit (`x86`)** | [TilvoSmartBills-Demo-x86.exe](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-Demo-x86.exe) | [TilvoSmartBills-Demo-win7-x86.zip](https://github.com/hariprasath-jd/tilvo-smart-bills/releases/download/v2.0.3/TilvoSmartBills-Demo-win7-x86.zip) | 18 sample SKUs, 3 customers |
 
 On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Start Menu (Programs)** shortcuts and registers `App Paths` so you can find it directly from Windows Search on Windows 7, 8.1, 10, and 11.
 
@@ -76,7 +76,7 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/09-appearance.png" alt="Settings Appearance Tab" />
-      <br /><sub><b>Appearance & Display</b> (per-user Text Size & 90%–120% App Size + Live Preview)</sub>
+      <br /><sub><b>Appearance & Display</b> (theme, colour, text size, app size and layout, per user)</sub>
     </td>
   </tr>
 </table>
@@ -151,26 +151,27 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 
 ### Exact Indian GST Engine (`crates/pos_core/src/gst.rs`)
 - Integer **paise (`i64`)** and exact **`i128` rational arithmetic** with checked overflow guards — zero floating-point rounding drift.
-- Supports **0%, 5%, 12%, 18%, 28%** slabs (plus fractional rates displayed cleanly to 2 decimals) and HSN codes, with `± Rs. 1` round-off.
+- Supports **0%, 3%, 5%, 18%, 40%** and the older **12%, 28%** slabs (any rate up to 40% through CSV import) and HSN codes, with `± Rs. 1` round-off.
 - Auto-switches **Intra-State (`CGST + SGST`)** vs **Inter-State (`IGST`)** from customer state code; resets cleanly back to Intra-State on Walk-in.
 - Instant **Tax-Inclusive (MRP)** vs **Tax-Exclusive** billing toggle persisted per held bill.
-- Sequential **Invoice (`INV-YYYY-NNNN`)** rollover past `9999` and sequential **Credit Notes (`CN-YYYY-NNNN`)** on returns/refunds.
-- Strict validation for GSTIN/state code match, invoice prefix, `NaN`/`Infinity`, negative quantities, and `>100%` discounts.
+- Sequential **Invoice (`INV-YYYY-NNNN`)** rollover past `9999`, never longer than the **16 characters** GST allows (a long prefix switches to a 2-digit year), and sequential **Credit Notes (`CN-YYYY-NNNN`)** on returns/refunds.
+- Strict validation for GSTIN (including its **check digit**) and state code match, invoice prefix, `NaN`/`Infinity`, negative quantities, and `>100%` discounts.
 
 ### Inventory, Categories & Stock Protection
 - Category dropdown with inline **`+ Add New Category...`** creation and full **Settings → Categories** manager (rename propagates to all products; delete blocked while in use).
 - Overselling / negative stock blocked by default (configurable via **Allow Negative Stock Sales**).
+- **One Product per Name:** `Egg`, `egg` and ` EGG ` count as the same product, in the product form and in CSV import. Archived products free their name.
 - **Partial CSV Import & Export:** Updates existing SKUs while preserving omitted columns (`barcode`, `category`, `hsn_code`, `cost`, `gst`, `stock_qty`), rejects invalid GST values (e.g. `"18%"`) with a detailed error summary modal, and neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`).
 - Full **Stock Movements** audit trail (sales, edits, voids, partial returns, full refunds with credit note reference, manual inward/outward adjustments).
 
 ### Shifts, Day-End Close, Reports, Expenses & Updates
-- **Cash Drawer Shifts (X-Report):** Open shifts with a starting float, record **Pay-In** / **Safe Drop** movements, and close shifts with counted cash vs expected cash variance tracking.
+- **Cash Drawer Shifts (X-Report):** Open shifts with a starting float, record **Pay-In** / **Safe Drop** movements, and close shifts with counted cash vs expected cash variance tracking. Cash paid to suppliers and for expenses leaves the expected cash; editing a bill never moves its cash to another shift.
 - **Day-End Close (Z-Report):** Preview daily totals and close/lock a business date to prevent new bills, edits, voids, or returns on closed days.
-- **Daily Sales & GST Reports:** Gross Sales, GST Collected, Average Bill, Voids, Refunds & Returns (with cash refunded), **Total Expenses**, **Net Cash Flow (Sales − Expenses)**, Payment Split bar (`Cash`, `UPI`, `Card`, `Bank`), GST Slab Summary, HSN Summary, and Top Selling Products.
+- **Daily Sales & GST Reports:** Gross Sales, GST Collected, Average Bill, Voids, Refunds & Returns (with cash refunded), **Total Expenses**, **Net Cash Flow (Sales − Expenses)**, Payment Split bar (`Cash`, `UPI`, `Card`, `Bank`), GST Slab Summary, HSN Summary, and Top Selling Products. A refund counts on the day it is given, so a month already filed never changes.
 - **Shop Expenses Tracker:** Track rent, utilities, salaries, packaging, maintenance, and custom categories with **installment payments**, due tracking, cash vs digital KPIs, and CSV export.
-- **Responsive UI & Appearance:** Per-user **Text Size** (`Small`, `Normal`, `Large`, `X-Large` saved in DB), per-user **App Size** (`90%`, `100%`, `110%`, `120%`), collapsible sidebar with floating **profile hover card**, and responsive breakpoints down to `1024×600` / narrow screens.
+- **Responsive UI & Appearance:** Per-user **Theme** (`Light`, `Dark`, `Auto`), **Colour**, **Sidebar** style, **Bill Position** (left / right), **List Rows** spacing and **Animations** (kept on that PC), **Text Size** (`Small`, `Normal`, `Large`, `X-Large` saved in DB), **App Size** (`90%`, `100%`, `110%`, `120%`), collapsible sidebar with floating **profile hover card**, and responsive breakpoints down to `1024×600` / narrow screens.
 - **Built-in Bug Report, Feedback & Crash Queue:** Cashiers and Admins submit feedback inside **Settings → Feedback**. Unhandled exceptions prompt the user to send a scrubbed diagnostic report (stripping local usernames and home paths) to GitHub Issues with offline DB queueing and automatic retry.
-- **Automatic Data Upgrade:** Opening a data file from any earlier release (v1.0.0 onwards) moves it to the new structure in memory, checks that no records or money totals changed, and only then saves. The original stays beside it as `*.db.enc.before_upgrade`. Versions 2.0.x cannot open the new data file; to go back, restore a backup made by this version (backups up to 128 MB keep the old format) or use the `before_upgrade` file.
+- **Automatic Data Upgrade:** Opening a data file from any earlier release (v1.0.0 onwards) moves it to the new structure in memory, checks that no records or money totals changed, and only then saves. The original stays beside it as `*.db.enc.before_upgrade`. Versions 2.0.x cannot open the new data file; to go back, restore a backup made by this version (backups without a password, up to 128 MB, keep the old format) or use the `before_upgrade` file.
 - **Auto-Update System:** Checks GitHub Releases for matching edition (`retail`/`demo`) and architecture (`x64`/`x86`), fails closed without a valid `sha256:` digest, streams with a 100 MB cap, verifies exact file size, **SHA-256 digest**, and PE header (`MZ`), drains active HTTP requests before restart, and runs a hardened Windows self-update script with PID wait, `.bak` rollback, and full log tracing.
 
 ---
@@ -179,12 +180,12 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 
 | Capability | Cashier | Admin (Store Owner) | Super Admin |
 | :--- | :---: | :---: | :---: |
-| Billing, Discounts, Held Tabs, Barcode Search, Print Receipts | Yes *(no discount limit; price overrides blocked)* | Yes | Yes |
+| Billing, Discounts, Held Tabs, Barcode Search, Print Receipts | Yes *(discount limit and GST options set by the owner; price overrides blocked)* | Yes | Yes |
 | Cash Drawer Shift *(Open, Pay-In/Drop, Close X-Report)* | Yes | Yes | Yes |
-| Customers, Purchase History & **Installment Collection** | Yes *(even bills >1 hr old)* | Yes | Yes |
+| Customers, Purchase History & **Installment Collection** | Yes *(even bills >1 hr old; dated today only)* | Yes | Yes |
 | Edit Own Paid Bills within **1-Hour Window** | Yes | Any bill | Any bill |
 | Submit **Refund Requests** *(full or partial)* | Yes *(own / customer-linked bills)* | Direct refund | Direct refund |
-| Personal Appearance (Text Size & App Size) | Yes | Yes | Yes |
+| Personal Appearance (Theme, Colour, Sizes & Layout), **Change Own Password** | Yes | Yes | Yes |
 | Submit Feedback / Bug Reports (view own) | Yes | Yes | Yes (view & triage all) |
 | Inventory CRUD, Stock Adjustments, CSV Import/Export | View only *(costs masked)* | Yes | Yes |
 | Stock Movements, Categories, Store & GST Settings | — | Yes | Yes |
@@ -206,8 +207,9 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 | :--- | :--- |
 | **Database Encryption** | **AES-256-GCM** encrypted on disk (`retail_pos.db.enc`). SQLite runs in RAM through a small VFS (`ramdb.rs`) — zero plaintext DB files written to disk. Each save adds only the changed blocks to the encrypted file and flushes it before the bill is confirmed (`datafile.rs`); a second copy (`*.db.enc.prev`) gets every save too. A failed save goes back to the last saved state. |
 | **Key Protection** | Random 256-bit key wrapped by **Windows DPAPI** (`.dbkey.dpapi`) per Windows user account (`0600` `.dbkey` and temp files on Unix). Refuses to overwrite if key file is missing beside an existing DB. |
-| **Password Hashing** | **PBKDF2-HMAC-SHA256** (`100,000` rounds) with per-user salt, volatile memory zeroing, constant-time comparison, dummy-hash login verification against user enumeration, and transparent rehash for legacy accounts. |
-| **Sessions & Restore** | 30-day session TTL; password change revokes other sessions. DB restore verifies password outside the DB lock, validates schema version & edition (`retail` vs `demo`), saves a pre-restore safety backup, and invalidates all pre-backup sessions. |
+| **Password Hashing** | **PBKDF2-HMAC-SHA256** (`300,000` rounds) with per-user salt, volatile memory zeroing, constant-time comparison, dummy-hash login verification against user enumeration, and transparent rehash for legacy accounts. |
+| **Sessions & Restore** | 30-day session TTL; optional **auto-lock** after a set time without use (ends the session, keeps the open bill); password change revokes other sessions; repeated wrong passwords must wait, also for refunds and restores. DB restore verifies password outside the DB lock, validates schema version & edition (`retail` vs `demo`), saves a pre-restore safety backup, and invalidates all pre-backup sessions. |
+| **Backup Password** | Optional. Each backup carries its own random key, wrapped once by this PC's key and once by the password (PBKDF2), so it opens here without asking and on another PC with the password. Without one, backups open only on the PC and Windows user that made them. |
 | **Local HTTP Hardening** | Binds `127.0.0.1:0` only; per-launch `HttpOnly; SameSite=Strict` app cookie; `Host` & `Origin: null` rejection; `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy`; concurrency cap (`64`); rate-limited error reporting; verified `/api/health` single-instance handoff. |
 | **Safe Logging & Files** | Atomic unique temp writes (`sync_all` + rename), mutex-locked CRLF-sanitized logs (`2 MB` rotation), lock-free panic crash log ingested on next startup, scrubbed issue payloads (usernames/home paths stripped), path-traversal guards on static serving & backups, and CSV formula neutralization. |
 
@@ -228,7 +230,7 @@ flowchart LR
 ```text
 tilvo-smart-bills/
 ├── crates/
-│   ├── pos_core/           # Pure Rust + bundled SQLite (schema v4), GST engine, crypto, RBAC, 41 tests
+│   ├── pos_core/           # Pure Rust + bundled SQLite (schema v8), GST engine, crypto, RBAC, 78 tests
 │   └── pos_server/         # Embedded frontend HTTP server, auto-updater, Win7-11 shortcuts, 10 tests
 ├── src-tauri/              # Tauri v1.6 desktop shell pinned for Windows 7 SP1 WebView2 109
 ├── frontend/               # Zero-dependency ES2019 UI + 58mm / 80mm / A4 offline print engine
@@ -273,14 +275,15 @@ Browser navigation, reload (`F5`, `Ctrl+R`), zoom, print (`Ctrl+P`), and DevTool
 > **Rust `1.77.2`** (`rust-toolchain.win7.toml`) is the final official Rust release with Tier-1 Windows 7 SP1 support.
 
 ```bash
-# 1. Run all 61 automated tests
-cargo test --workspace                                        # 13 pos_core unit + 10 pos_server retail
-cargo test -p pos_core --features demo --test business_cases  # 28 business integration tests
-cargo test -p pos_server --features demo                      # 10 pos_server demo tests
+# 1. Run the automated tests
+cargo test --workspace                    # pos_core unit + pos_server retail
+cargo test -p pos_core --features demo    # business cases and gap checks
+cargo test -p pos_server --features demo  # pos_server demo
+# Browser tests: see tests/ui/README.md
 
 # 2. Lint & check frontend JS syntax
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-node --check frontend/app.js && node --check frontend/print.js && node --check frontend/api.js
+node --check frontend/app.js && node --check frontend/ui.js && node --check frontend/print.js && node --check frontend/api.js
 
 # 3. Build local standalone binaries (Linux or native Windows)
 cargo build --release -p pos_server                  # Main Retail (empty, Setup Wizard)
@@ -306,7 +309,7 @@ cargo +1.77.2 check -p pos_server --target i686-pc-windows-gnu --features demo
 <summary><b>Troubleshooting & FAQ</b></summary>
 
 - **Windows SmartScreen warning on first launch:** Click *More info* -> *Run anyway* (unsigned open-source binary).
-- **Can I copy just `retail_pos.db.enc` to another PC?** No — Windows DPAPI ties `.dbkey.dpapi` to the Windows user account that created it. Use **Super Admin → Backup & Restore** or provide the matching `POS_DB_KEY` env var (64 hex chars).
+- **Can I copy just `retail_pos.db.enc` to another PC?** No — Windows DPAPI ties `.dbkey.dpapi` to the Windows user account that created it. Set a **Backup Password** first (setup screen, or **Super Admin → Backup & Restore**), copy a backup file to the new PC, and choose **Restore a backup** on its setup screen. A backup made without a backup password only opens on the PC that made it, unless you have the matching `POS_DB_KEY` (64 hex chars).
 - **Where are the update / startup logs?** Sign in as **Super Admin** and open **Settings → Logs**, or read `tilvosmartbills.log` next to the database.
 - **Shortcut missing after moving the `.exe`?** Run once from the new location (or pass `--refresh-shortcut`) and both Desktop and Start Menu shortcuts update automatically.
 - **Does Demo touch live shop data?** Never — Demo uses a separate `TilvoSmartBillsDemo` folder and rejects cross-edition backup restores.

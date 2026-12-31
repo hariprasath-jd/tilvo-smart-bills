@@ -62,14 +62,12 @@ test('unfinished bill survives a reload', async ({ page, login }) => {
 });
 
 test('dialogs are announced as dialogs', async ({ page, login }) => {
-  test.fail();
   await login();
   await openCheckout(page);
   await expect(page.getByRole('dialog')).toBeVisible({ timeout: 2000 });
 });
 
 test('search boxes and discount field have accessible labels', async ({ page, login }) => {
-  test.fail();
   await login();
   for (const id of ['pos-search', 'cart-disc-value']) {
     expect(await page.locator(`#${id}`).evaluate((e) => e.labels.length > 0 || e.hasAttribute('aria-label'))).toBe(true);

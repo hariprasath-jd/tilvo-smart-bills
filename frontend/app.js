@@ -7,6 +7,7 @@
 
   var api = window.PosApi;
   var printer = window.PosPrint;
+  var ui = window.PosUi;
 
   var SIDEBAR_KEY = 'tilvosmartbills_sidebar_collapsed';
   var UPDATE_DIALOG_KEY = 'tilvosmartbills_update_dialog_boot';
@@ -180,6 +181,14 @@
     return allowed[val] ? val : 'normal';
   }
 
+  function showLook(look) {
+    document.querySelectorAll('[data-look]').forEach(function (btn) {
+      var active = look[btn.getAttribute('data-look')] === btn.getAttribute('data-look-val');
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
   function applyFontSize(fs) {
     var allowed = { small: 1, normal: 1, large: 1, xlarge: 1 };
     var val = allowed[fs] ? fs : 'normal';
@@ -276,7 +285,7 @@
     var box = $('toast-container');
     // One failure often breaks several requests; say it once.
     for (var i = 0; i < box.children.length; i += 1) {
-      if (box.children[i].firstChild.textContent === String(msg)) return;
+      if (!box.children[i].classList.contains('leaving') && box.children[i].firstChild.textContent === String(msg)) return;
     }
     var el = document.createElement('div');
     el.className = 'toast ' + (kind || '');
@@ -287,19 +296,15 @@
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn-sm';
-      btn.style.marginLeft = '10px';
-      btn.style.padding = '2px 8px';
       btn.textContent = action.label;
       btn.addEventListener('click', function () {
-        if (el.parentNode) el.parentNode.removeChild(el);
+        ui.removeToast(el);
         action.onClick();
       });
       el.appendChild(btn);
     }
     box.appendChild(el);
-    setTimeout(function () {
-      if (el.parentNode) el.parentNode.removeChild(el);
-    }, action ? 12000 : (kind === 'err' ? 6000 : 3200));
+    setTimeout(function () { ui.removeToast(el); }, action ? 12000 : (kind === 'err' ? 6000 : 3200));
   }
 
   function confirmDialog(message, onOk, opts) {
@@ -309,14 +314,14 @@
     if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
     var ov = document.createElement('div');
     ov.id = 'tilvo-confirm-overlay';
-    ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.48);display:flex;align-items:center;justify-content:center;z-index:9999;padding:16px;';
+    ov.className = 'modal-backdrop confirm-overlay';
     var danger = opts.danger !== false;
     var okLabel = opts.okLabel || 'Confirm';
     var title = opts.title || 'Please Confirm';
     ov.innerHTML =
-      '<div class="modal-card" style="width:100%;max-width:420px;box-shadow:0 20px 50px rgba(0,0,0,0.28);">' +
-        '<div class="modal-head"><h3>' + esc(title) + '</h3><button type="button" class="btn btn-ghost btn-sm" id="tcf-close">' + ICONS.close + '</button></div>' +
-        '<div class="modal-body"><p style="margin:0;line-height:1.45;">' + esc(message) + '</p></div>' +
+      '<div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="tcf-title" aria-describedby="tcf-text">' +
+        '<div class="modal-head"><h3 id="tcf-title">' + esc(title) + '</h3><button type="button" class="btn btn-ghost btn-sm" id="tcf-close" aria-label="Close">' + ICONS.close + '</button></div>' +
+        '<div class="modal-body"><p id="tcf-text" style="margin:0;line-height:1.45;">' + esc(message) + '</p></div>' +
         '<div class="modal-foot">' +
           '<button type="button" class="btn" id="tcf-cancel">Cancel</button>' +
           '<button type="button" class="btn ' + (danger ? 'btn-danger' : 'btn-primary') + '" id="tcf-ok">' + esc(okLabel) + '</button>' +
@@ -326,7 +331,11 @@
     syncInert();
     function close() {
       document.removeEventListener('keydown', onKey, true);
-      if (ov.parentNode) ov.parentNode.removeChild(ov);
+      if (ov.parentNode) {
+        ui.closeList(false);
+        ui.ghost(ov);
+        ov.parentNode.removeChild(ov);
+      }
       syncInert();
       restoreFocus(returnFocus);
     }
@@ -352,6 +361,11 @@
     plus: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>',
     minus: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="3" y1="8" x2="13" y2="8"/></svg>',
     close: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>',
+    filter: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M2.5 4.5h11M4.5 8h7M6.5 11.5h3"/></svg>',
+    columns: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2.5"/><path d="M6 2.5v11M10 2.5v11"/></svg>',
+    refresh: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.7-4L13.5 5.5M13.5 2.3v3.2h-3.2"/></svg>',
+    prev: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 3.8L5.6 8l4.2 4.2"/></svg>',
+    next: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 3.8L10.4 8l-4.2 4.2"/></svg>',
     trash: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="2.5 4.5 13.5 4.5"/><path d="M5.5 4.5V3a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5"/><path d="M4 4.5l.8 9a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.8-9"/></svg>'
   };
 
@@ -360,6 +374,7 @@
 
   var tables = {};
   var TABLE_PAGE_SIZES = [25, 50, 100];
+  var UNSORTED_COLUMNS = ['Actions', 'Notes', 'Notes / CN', 'Details', 'Error & Details', 'Title & Details'];
 
   // How many records a loader should ask for. "Load older" raises it.
   function tableLimit(id) { return tables[id].limit; }
@@ -371,18 +386,37 @@
       var t = tables[id] = {
         id: id, body: body, table: body.closest('table'), load: load, filterNames: filters,
         limit: limits ? limits[0] : 0, maxLimit: limits ? limits[1] : 0,
-        page: 1, filters: {}, hidden: []
+        page: 1, filters: {}, hidden: [], sort: null
       };
       t.bar = document.createElement('div');
       t.bar.className = 'tt-bar';
       t.bar.innerHTML =
         '<span class="small muted tt-updated"></span>' +
-        (filters.length ? '<button type="button" class="btn btn-sm" data-tt="filter" aria-expanded="false">Filter</button>' : '') +
-        '<button type="button" class="btn btn-sm" data-tt="columns" aria-expanded="false">Columns</button>' +
-        '<button type="button" class="btn btn-sm" data-tt="refresh">Refresh</button>' +
+        (filters.length ? '<button type="button" class="btn btn-sm" data-tt="filter" aria-expanded="false">' + ICONS.filter + '<span>Filter</span></button>' : '') +
+        '<button type="button" class="btn btn-sm" data-tt="columns" aria-expanded="false">' + ICONS.columns + '<span>Columns</span></button>' +
+        '<button type="button" class="btn btn-sm" data-tt="refresh">' + ICONS.refresh + 'Refresh</button>' +
         '<div class="tt-menu hidden"></div>';
+      Array.prototype.forEach.call(t.table.tHead.rows[0].cells, function (th) {
+        if (UNSORTED_COLUMNS.indexOf(th.textContent.trim()) >= 0) return;
+        th.innerHTML = '<button type="button" class="tt-sort">' + th.innerHTML.trim() +
+          '<svg viewBox="0 0 8 12" aria-hidden="true"><path d="M4 1l3 4H1z"/><path d="M4 11l3-4H1z"/></svg></button>';
+      });
+      t.table.tHead.addEventListener('click', function (e) {
+        var btn = e.target.closest('.tt-sort');
+        if (btn) sortTable(t, btn.textContent.trim());
+      });
       t.foot = document.createElement('div');
       t.foot.className = 'tt-foot';
+      t.foot.innerHTML =
+        '<span class="small tt-info"></span><span class="tt-acts"></span>' +
+        '<div class="tt-pages hidden">' +
+          '<label class="small">Rows <select class="select">' + TABLE_PAGE_SIZES.map(function (n) { return '<option>' + n + '</option>'; }).join('') + '</select></label>' +
+          '<div class="tt-pager" role="group" aria-label="Pages">' +
+            '<button type="button" class="tt-num" data-tt="prev" aria-label="Previous page">' + ICONS.prev + '</button>' +
+            '<div class="tt-nums"></div>' +
+            '<button type="button" class="tt-num" data-tt="next" aria-label="Next page">' + ICONS.next + '</button>' +
+          '</div>' +
+        '</div>';
       wrap.parentNode.insertBefore(t.bar, wrap);
       wrap.parentNode.insertBefore(t.foot, wrap.nextSibling);
       t.menu = t.bar.querySelector('.tt-menu');
@@ -394,12 +428,13 @@
         t.page = 1;
         renderTable(t);
       });
-      new MutationObserver(function () {
+      t.observer = new MutationObserver(function () {
         t.bar.querySelector('[data-tt=refresh]').disabled = false;
         t.bar.querySelector('.tt-updated').textContent = body.rows.length
           ? 'Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
         renderTable(t);
-      }).observe(body, { childList: true });
+      });
+      t.observer.observe(body, { childList: true });
     }
     function customer() { loadCustomerDetailView(state.selectedCustomerId); }
     function supplier() { loadSupplierDetailView(state.selectedSupplierId); }
@@ -438,11 +473,19 @@
     }
     ['input', 'change', 'click'].forEach(function (type) { document.addEventListener(type, firstPage); });
     document.addEventListener('click', function (e) {
+      // Opening or using a select list inside the menu is not a click outside it
+      if (document.querySelector('.pop-list') || (e.target.closest && e.target.closest('.pop-list, .pop-catch'))) return;
       eachTable(function (t) { if (!t.bar.contains(e.target)) closeTableMenu(t); });
     });
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') eachTable(closeTableMenu);
+      if (e.key !== 'Escape') return;
+      eachTable(function (t) {
+        var opener = t.menu.contains(document.activeElement) && t.bar.querySelector('[aria-expanded=true]');
+        closeTableMenu(t);
+        if (opener) opener.focus();
+      });
     });
+    ui.watchGroups(document);
   }
 
   function eachTable(fn) {
@@ -455,6 +498,7 @@
       if (t.id.indexOf(prefix) !== 0) return;
       t.page = 1;
       t.filters = {};
+      t.sort = null;
       try { t.hidden = JSON.parse(storageGet(tableColumnsKey(t))) || []; } catch (_) { t.hidden = []; }
       if (!Array.isArray(t.hidden)) t.hidden = [];
       closeTableMenu(t);
@@ -503,7 +547,7 @@
       t.table.classList.add('tt-th-' + (c.th + 1), 'tt-td-' + (c.cell + 1));
     });
 
-    var rows = tableRows(t);
+    var rows = sortRows(t, cols, tableRows(t));
     var active = cols.filter(function (c) { return t.filters[c.name]; });
     var shown = !active.length ? rows : rows.filter(function (r) {
       return active.every(function (c) { return tableCellValue(c, r) === t.filters[c.name]; });
@@ -519,39 +563,97 @@
     } else {
       rows.forEach(function (r) { r.classList.remove('tt-off'); });
     }
+    var lastRow = shown[Math.min(from + size, shown.length) - 1];
+    rows.forEach(function (r) { r.classList.toggle('tt-last', r === lastRow); });
 
     var filterBtn = t.bar.querySelector('[data-tt=filter]');
     if (filterBtn) {
-      filterBtn.textContent = 'Filter' + (active.length ? ' (' + active.length + ')' : '');
-      filterBtn.classList.toggle('btn-amber', active.length > 0);
+      filterBtn.lastChild.textContent = 'Filter' + (active.length ? ' (' + active.length + ')' : '');
+      filterBtn.classList.toggle('is-on', active.length > 0);
     }
     var hiddenCount = cols.filter(function (c) { return t.hidden.indexOf(c.name) >= 0; }).length;
-    t.bar.querySelector('[data-tt=columns]').textContent = 'Columns' + (hiddenCount ? ' (' + (cols.length - hiddenCount) + '/' + cols.length + ')' : '');
+    t.bar.querySelector('[data-tt=columns]').lastChild.textContent = 'Columns' + (hiddenCount ? ' (' + (cols.length - hiddenCount) + '/' + cols.length + ')' : '');
 
     var more = t.limit && rows.length >= t.limit;
     var canLoad = more && t.limit < t.maxLimit;
-    var button = function (act, label, off) {
-      return '<button type="button" class="btn btn-sm" data-tt="' + act + '"' + (off ? ' disabled' : '') + '>' + label + '</button>';
+    var button = function (act, label) {
+      return '<button type="button" class="btn btn-sm" data-tt="' + act + '">' + label + '</button>';
     };
-    t.foot.innerHTML = !rows.length ? '' :
-      '<span class="small">' +
-        (shown.length
-          ? (from + 1) + '-' + Math.min(from + size, shown.length) + ' of ' + shown.length + (active.length ? ' matching' : '')
-          : 'Nothing matches the filter') +
-        (more ? ' <span class="muted">(latest ' + rows.length + ' records loaded)</span>' : '') +
-      '</span>' +
-      (active.length ? button('clear', 'Clear filter') : '') +
-      (canLoad ? button('older', 'Load older') : '') +
-      (rows.length > TABLE_PAGE_SIZES[0]
-        ? '<span class="tt-pages">' +
-            '<label class="small">Rows <select class="select">' + TABLE_PAGE_SIZES.map(function (n) {
-              return '<option' + (n === size ? ' selected' : '') + '>' + n + '</option>';
-            }).join('') + '</select></label>' +
-            button('prev', 'Previous', t.page <= 1) +
-            '<span class="small">Page ' + t.page + ' of ' + pages + '</span>' +
-            button('next', 'Next', t.page >= pages) +
-          '</span>'
-        : '');
+    t.foot.querySelector('.tt-info').innerHTML = !rows.length ? '' :
+      (shown.length
+        ? (from + 1) + '-' + Math.min(from + size, shown.length) + ' of ' + shown.length + (active.length ? ' matching' : '')
+        : 'Nothing matches the filter') +
+      (more ? ' <span class="muted">(latest ' + rows.length + ' records loaded)</span>' : '');
+    t.foot.querySelector('.tt-acts').innerHTML = !rows.length ? '' :
+      (active.length ? button('clear', 'Clear filter') : '') + (canLoad ? button('older', 'Load older') : '');
+    t.foot.querySelector('.tt-pages').classList.toggle('hidden', rows.length <= TABLE_PAGE_SIZES[0]);
+    t.foot.querySelector('select').value = String(size);
+    t.foot.querySelector('[data-tt=prev]').disabled = t.page <= 1;
+    t.foot.querySelector('[data-tt=next]').disabled = t.page >= pages;
+    // Drawn only when they change, so the highlight can slide from one to the next
+    var nums = t.page + '/' + pages;
+    if (t.nums !== nums) {
+      t.nums = nums;
+      t.foot.querySelector('.tt-nums').innerHTML = pageSlots(t.page, pages).map(function (n) {
+        if (!n) return '<span class="tt-gap" aria-hidden="true">...</span>';
+        var on = n === t.page;
+        return '<button type="button" class="tt-num' + (on ? ' active' : '') + '" data-tt="page" data-page="' + n + '" aria-label="Page ' + n + '"' + (on ? ' aria-current="page"' : '') + '>' + n + '</button>';
+      }).join('');
+    }
+  }
+
+  // First click: smallest first. Second: largest first. Third: the usual order again.
+  function sortTable(t, name) {
+    var dir = !t.sort || t.sort.name !== name ? 1 : (t.sort.dir === 1 ? -1 : 0);
+    t.sort = dir ? { name: name, dir: dir } : null;
+    t.page = 1;
+    renderTable(t);
+  }
+
+  // Puts the rows in the chosen order and returns them. Only what is loaded is sorted.
+  function sortRows(t, cols, rows) {
+    rows.forEach(function (r, i) { if (r.ttIndex === undefined) r.ttIndex = i; }); // the usual order
+    var col = t.sort && cols.filter(function (c) { return c.name === t.sort.name; })[0];
+    Array.prototype.forEach.call(t.table.tHead.rows[0].cells, function (th, i) {
+      if (col && col.th === i) th.setAttribute('aria-sort', t.sort.dir > 0 ? 'ascending' : 'descending');
+      else th.removeAttribute('aria-sort');
+    });
+    var collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    var sorted = rows.map(function (r) { return { row: r, key: col ? sortKey(r.cells[col.cell]) : null }; });
+    sorted.sort(function (a, b) {
+      var order = 0;
+      if (a.key === null || b.key === null) order = (a.key === null) - (b.key === null); // empty ones last, both ways
+      else order = t.sort.dir * (typeof a.key === 'number' ? a.key - b.key : collator.compare(a.key, b.key));
+      return order || a.row.ttIndex - b.row.ttIndex;
+    });
+    sorted = sorted.map(function (s) { return s.row; });
+    if (sorted.some(function (r, i) { return r !== rows[i]; })) {
+      var all = document.createDocumentFragment();
+      sorted.forEach(function (r) { all.appendChild(r); });
+      t.body.appendChild(all);
+      t.observer.takeRecords(); // moved, not reloaded
+    }
+    return sorted;
+  }
+
+  // Amounts and quantities are the right-aligned cells. Dates are year-first, so they sort as text.
+  function sortKey(td) {
+    var text = td ? td.textContent.trim() : '';
+    if (!text || text === '-') return null;
+    if (!td.classList.contains('text-right')) return text;
+    var m = /^([+-]?)\s*(\d[\d,]*\.?\d*)\s*(KB|MB)?/.exec(text.replace(/^Adv\s+/, '-').replace(sym(), ''));
+    if (!m) return null;
+    return (m[1] === '-' ? -1 : 1) * Number(m[2].replace(/,/g, '')) * (m[3] === 'MB' ? 1048576 : (m[3] === 'KB' ? 1024 : 1));
+  }
+
+  // Page numbers to show, 0 for a gap. Always 7 places on long lists, so the arrows stay put.
+  function pageSlots(page, pages) {
+    var all = [];
+    for (var n = 1; n <= pages; n++) all.push(n);
+    if (pages <= 7) return all;
+    if (page <= 4) return [1, 2, 3, 4, 5, 0, pages];
+    if (page >= pages - 3) return [1, 0].concat(all.slice(-5));
+    return [1, 0, page - 1, page, page + 1, 0, pages];
   }
 
   function closeTableMenu(t) {
@@ -567,6 +669,7 @@
     var act = btn.getAttribute('data-tt');
     if (act === 'refresh') {
       closeTableMenu(t);
+      ui.replay(btn.querySelector('.ico'), 'spin-once');
       btn.disabled = true; // until the new rows arrive, or for a while if they do not
       setTimeout(function () { btn.disabled = false; }, 5000);
       return t.load();
@@ -588,6 +691,7 @@
     if (wasOpen) return;
     btn.setAttribute('aria-expanded', 'true');
     t.menu.innerHTML = act === 'filter' ? tableFilterHtml(t) : tableColumnsHtml(t);
+    t.menu.style.right = Math.max(0, t.bar.clientWidth - btn.offsetLeft - btn.offsetWidth) + 'px';
     t.menu.classList.remove('hidden');
     var first = t.menu.querySelector('select, input');
     if (first) first.focus();
@@ -612,9 +716,9 @@
   }
 
   function tableColumnsHtml(t) {
-    return tableColumns(t).filter(function (c) { return c.name !== 'Actions'; }).map(function (c) {
-      return '<label class="tt-check"><input type="checkbox" data-tt-col="' + esc(c.name) + '"' + (t.hidden.indexOf(c.name) < 0 ? ' checked' : '') + ' /> ' + esc(c.name) + '</label>';
-    }).join('') + '<button type="button" class="btn btn-sm" data-tt="all-columns">Show all</button>';
+    return '<div class="tt-checks">' + tableColumns(t).filter(function (c) { return c.name !== 'Actions'; }).map(function (c) {
+      return '<label class="tt-check">' + esc(c.name) + '<input type="checkbox" class="switch" role="switch" data-tt-col="' + esc(c.name) + '"' + (t.hidden.indexOf(c.name) < 0 ? ' checked' : '') + ' /></label>';
+    }).join('') + '</div><button type="button" class="btn btn-sm" data-tt="all-columns">Show all</button>';
   }
 
   function onTableMenuChange(t, el) {
@@ -643,12 +747,15 @@
       t.limit = Math.min(t.limit * 4, t.maxLimit);
       return t.load();
     }
+    var was = t.page;
     if (act === 'clear') { t.filters = {}; t.page = 1; }
-    else t.page += act === 'next' ? 1 : -1;
+    else t.page = act === 'page' ? Number(btn.getAttribute('data-page')) : was + (act === 'next' ? 1 : -1);
     renderTable(t);
-    // The button was drawn again: keep the keyboard on it.
-    var again = t.foot.querySelector('[data-tt=' + act + ']');
-    if (again) again.focus();
+    if (act !== 'clear' && t.page !== was) ui.replay(t.body, t.page > was ? 'turn-next' : 'turn-prev');
+    // The numbers were drawn again, and the arrows stop at each end: keep the keyboard here.
+    var current = t.foot.querySelector('[aria-current=page]');
+    if (t.page !== was) ui.replay(current, 'num-on');
+    if (current && (act === 'page' || btn.disabled)) current.focus();
   }
 
   function isModalOpen() {
@@ -681,15 +788,29 @@
     if (el && el.offsetParent) el.focus();
   }
 
+  function setBusy(btn, busy) {
+    btn.disabled = busy;
+    btn.classList.toggle('is-loading', busy);
+  }
+
   var modalReturnFocus = null;
   var modalDirty = false; // the open dialog has unsaved input
 
   function openModal(html, size) {
     var root = $('modal-root');
-    if (!isModalOpen()) modalReturnFocus = document.activeElement;
+    var isStep = isModalOpen(); // replaces the open dialog, as preview -> payment does
+    ui.closeList(true);
+    if (!isStep) modalReturnFocus = document.activeElement;
     modalDirty = false;
     var cls = size === 'xl' ? ' modal-xl' : (size ? ' modal-lg' : '');
-    root.innerHTML = '<div class="modal' + cls + '" tabindex="-1">' + html + '</div>';
+    if (isStep) cls += ' is-step';
+    root.innerHTML = '<div class="modal' + cls + '" tabindex="-1" role="dialog" aria-modal="true">' + html + '</div>';
+    var heading = root.querySelector('.modal-head h3');
+    if (heading) {
+      heading.id = heading.id || 'modal-title';
+      root.firstElementChild.setAttribute('aria-labelledby', heading.id);
+    }
+    root.querySelectorAll('.modal-head [data-close-modal]').forEach(function (b) { b.setAttribute('aria-label', 'Close'); });
     root.classList.remove('hidden');
     syncInert();
     // Focus the dialog itself, not a button, so a scanner's Enter does nothing.
@@ -700,6 +821,8 @@
     var root = $('modal-root');
     var wasOpen = isModalOpen();
     modalDirty = false;
+    ui.closeList(false);
+    if (wasOpen) ui.ghost(root);
     root.classList.add('hidden');
     root.innerHTML = '';
     syncInert();
@@ -1074,6 +1197,13 @@
     }).catch(function () {});
   }
 
+  function showRestoreForm(on) {
+    $('setup-form').classList.toggle('hidden', on);
+    $('restore-form').classList.toggle('hidden', !on);
+    $('login-subtitle').textContent = on ? 'Restore From Backup' : 'Initial Store Setup';
+    $(on ? 'rs-file' : 'su-store').focus();
+  }
+
   function showSetup() {
     state.user = null;
     $('app-shell').classList.add('hidden');
@@ -1081,6 +1211,7 @@
     $('login-form').classList.add('hidden');
     $('setup-form').classList.remove('hidden');
     $('login-subtitle').textContent = 'Initial Store Setup';
+    $('login-card-box').classList.remove('checking');
     $('login-card-box').style.maxWidth = '500px';
     setTimeout(function () { if ($('su-store')) $('su-store').focus(); }, 60);
   }
@@ -1098,6 +1229,7 @@
     $('setup-form').classList.add('hidden');
     $('login-form').classList.remove('hidden');
     $('login-subtitle').textContent = 'Offline-First GST Retail Terminal';
+    $('login-card-box').classList.remove('checking');
     $('login-card-box').style.maxWidth = '';
     setTimeout(function () {
       // Someone may already be typing: a password must not end up in the username box.
@@ -1114,6 +1246,7 @@
     state.taxInclusive = resumeBill ? state.expiredTaxInclusive : Boolean(settings.tax_inclusive);
     if (demoMode !== undefined) applyDemoBadge(demoMode);
     if (meta) applyAppMeta(meta);
+    showLook(ui.loadLook(user && user.username));
     applyAppSize(loadSavedAppSize(user), false);
     applyFontSize(user && user.font_size ? user.font_size : 'normal');
     updateProfilePopover();
@@ -1177,6 +1310,7 @@
     document.querySelectorAll('.view-panel').forEach(function (panel) {
       panel.classList.toggle('hidden', panel.id !== 'view-pos');
     });
+    if (!state.allProducts.length) showGridLoading();
     loadCoreData().then(function () {
       switchView('pos');
       if (resumeBill) refreshCartQuote();
@@ -1198,6 +1332,10 @@
     }, 3000);
   }
 
+  function showGridLoading() {
+    $('pos-product-grid').innerHTML = new Array(13).join('<div class="prod-skeleton" aria-hidden="true"></div>');
+  }
+
   function loadCoreData() {
     return Promise.all([
       api.listProducts({}),
@@ -1213,11 +1351,17 @@
       state.heldBills = res[4] || [];
       renderDashboardBadges(res[3]);
       renderCategories();
+      var firstLoad = !$('pos-product-grid').querySelector('[data-add-id]');
       renderProductGrid();
+      if (firstLoad) ui.enter($('pos-product-grid'));
       renderCustomerDropdown();
       renderCartTabs();
       restoreCartDraft();
     }).catch(function (err) {
+      // Do not leave the loading placeholders running
+      if (!$('pos-product-grid').querySelector('[data-add-id]')) {
+        $('pos-product-grid').innerHTML = '<div class="grid-note">Products could not be loaded.<br /><button type="button" class="btn" data-retry-load>Try Again</button></div>';
+      }
       showError(err, 'Failed to load store data');
     });
   }
@@ -1236,8 +1380,8 @@
 
   function renderDashboardBadges(d) {
     if (!d) return;
-    $('pos-today-sales').textContent = money(d.today_sales_paise);
-    $('pos-today-bills').textContent = String(d.today_bills || 0);
+    ui.setText($('pos-today-sales'), money(d.today_sales_paise));
+    ui.setText($('pos-today-bills'), String(d.today_bills || 0));
 
     var held = $('badge-held');
     if (d.held_bill_count > 0) {
@@ -1314,7 +1458,7 @@
     } else if (view === 'expenses') {
       loadExpensesView();
     } else if (view === 'settings') {
-      if (!isAdmin() && state.setTab !== 'feedback' && state.setTab !== 'appearance') {
+      if (!isAdmin() && ['feedback', 'appearance', 'account'].indexOf(state.setTab) < 0) {
         state.setTab = 'appearance';
       } else if (!isSuperAdmin() && (state.setTab === 'users' || state.setTab === 'backup' || state.setTab === 'logs')) {
         state.setTab = 'store';
@@ -1322,7 +1466,7 @@
       if ($('settings-page-sub')) {
         $('settings-page-sub').textContent = isAdmin()
           ? 'Customize appearance, send feedback, and configure store GST details, categories, updates, and administration.'
-          : 'Customize your personal text size, display scale, and submit bug reports or feedback.';
+          : 'Customize your theme, text size and layout, change your password, and send feedback.';
       }
       applySettingsTabVisibility();
       applyAppSize(state.appSize || loadSavedAppSize(state.user), false);
@@ -1381,10 +1525,10 @@
     if (!list.length) {
       var msg = !state.allProducts.length
         ? (isAdmin()
-            ? 'No products added yet. Open <strong>Inventory -> + Add Product</strong> (or Import CSV) to start billing.'
+            ? 'No products added yet. Open <strong>Inventory -> New Stock-In</strong> (or Import CSV) to start billing.'
             : 'No products available yet. Ask your store administrator to add products in Inventory.')
         : 'No matching products found.';
-      grid.innerHTML = '<div class="muted" style="grid-column:1/-1;padding:30px;text-align:center;">' + msg + '</div>';
+      grid.innerHTML = '<div class="grid-note">' + msg + '</div>';
       return;
     }
     var allowNeg = allowNegativeStock();
@@ -1422,7 +1566,11 @@
     document.querySelectorAll('#pos-product-grid [data-add-id]').forEach(function (card) {
       var qty = qtyById[card.getAttribute('data-add-id')];
       card.classList.toggle('in-bill', Boolean(qty));
-      card.querySelector('.prod-top').setAttribute('data-qty', qty ? printer.fmtQty(qty) : '');
+      var top = card.querySelector('.prod-top');
+      var was = top.getAttribute('data-qty'); // null on a card that was just drawn
+      var now = qty ? printer.fmtQty(qty) : '';
+      top.setAttribute('data-qty', now);
+      if (now && was !== null && was !== now) ui.replay(top, 'qty-pop');
     });
   }
 
@@ -1438,6 +1586,20 @@
     sel.value = prev;
   }
 
+  function canChangeGst() {
+    return isAdmin() || !(state.settings && state.settings.cashier_can_change_gst === false);
+  }
+
+  // The server refuses it too. Said here first, before the customer is asked to pay.
+  function overDiscountLimit(quote) {
+    var limit = state.settings ? state.settings.cashier_max_discount_percent : 100;
+    if (isAdmin() || limit == null || limit >= 100) return false;
+    var list = quote.lines.reduce(function (sum, l) { return sum + l.gross_paise; }, 0);
+    if (quote.line_discount_total_paise + quote.bill_discount_paise <= list * limit / 100 + 50) return false;
+    toast('Cashiers can give up to ' + limit + '% discount. Ask an administrator to make this bill.', 'warn');
+    return true;
+  }
+
   function updateToggleButtons() {
     var ng = Boolean(state.noGst);
     $('toggle-supply-intra').classList.toggle('active', !ng && state.supplyType === 'intra');
@@ -1446,10 +1608,12 @@
     $('toggle-tax-mode').textContent = state.taxInclusive ? 'Incl. GST' : 'Excl. GST';
     $('toggle-supply-intra').disabled = ng;
     $('toggle-supply-inter').disabled = ng;
-    $('toggle-tax-mode').disabled = ng;
-    if ($('toggle-no-gst')) {
-      $('toggle-no-gst').classList.toggle('active', ng);
-    }
+    $('toggle-tax-mode').disabled = ng || !canChangeGst();
+    $('toggle-no-gst').disabled = !canChangeGst();
+    $('toggle-no-gst').classList.toggle('active', ng);
+    document.querySelectorAll('.cart-toggles .toggle-seg').forEach(function (b) {
+      b.setAttribute('aria-pressed', b.classList.contains('active') ? 'true' : 'false');
+    });
   }
 
   function addToCart(product) {
@@ -1871,7 +2035,7 @@
     saveCartDraft();
     markBilledProducts();
     var box = $('cart-items');
-    $('cart-item-count').textContent = String(state.cart.length);
+    ui.setText($('cart-item-count'), String(state.cart.length));
     var payBtn = $('btn-cart-pay');
     var showPreview = !(state.settings && state.settings.show_bill_preview === false);
     payBtn.disabled = state.cart.length === 0 || !state.lastQuote;
@@ -1896,11 +2060,11 @@
       box.innerHTML = '<div class="cart-empty">Click any product card or scan a barcode to add items to the bill.</div>';
       return;
     }
-    box.innerHTML = state.cart.map(function (line, idx) {
+    var linesHtml = state.cart.map(function (line, idx) {
       var p = line.product;
       var raw = Math.round(p.price_paise * line.qty) - (line.line_discount_paise || 0);
       return (
-        '<div class="cart-line">' +
+        '<div class="cart-line" data-key="' + p.id + '">' +
           '<div class="cart-line-top">' +
             '<div>' +
               '<div class="cart-line-name">' + esc(p.name) + '</div>' +
@@ -1916,11 +2080,12 @@
             '</div>' +
             '<button type="button" class="wt-btn" data-qwt="' + idx + '" title="Enter custom weight / qty">Wt</button>' +
             '<span class="disc-inline">Disc Rs. <input type="number" min="0" step="any" value="' + ((line.line_discount_paise || 0) / 100) + '" data-ldisc="' + idx + '" aria-label="Line discount in rupees" /></span>' +
-            '<button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);padding:3px 6px;" data-qdel="' + idx + '" title="Remove item">' + ICONS.trash + '</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);padding:3px 6px;" data-qdel="' + idx + '" title="Remove item" aria-label="Remove item">' + ICONS.trash + '</button>' +
           '</div>' +
         '</div>'
       );
     }).join('');
+    ui.animateList(box, '.cart-line', function () { box.innerHTML = linesHtml; });
   }
 
   function openWeightModal(idx) {
@@ -2038,7 +2203,7 @@
       $('sum-sgst').textContent = money(0);
       $('sum-igst').textContent = money(0);
       $('sum-round').textContent = money(0);
-      $('sum-grand').textContent = money(0);
+      ui.setText($('sum-grand'), money(0));
       $('sum-cgst-row').classList.toggle('hidden', ng || state.supplyType === 'inter');
       $('sum-sgst-row').classList.toggle('hidden', ng || state.supplyType === 'inter');
       $('sum-igst-row').classList.toggle('hidden', ng || state.supplyType !== 'inter');
@@ -2056,7 +2221,7 @@
     $('sum-igst-row').classList.toggle('hidden', ng || q.supply_type !== 'inter');
     $('sum-round').textContent = (q.round_off_paise > 0 ? '+' : '') + money(q.round_off_paise);
     $('sum-round-row').classList.toggle('hidden', q.round_off_paise === 0);
-    $('sum-grand').textContent = money(q.grand_total_paise);
+    ui.setText($('sum-grand'), money(q.grand_total_paise));
   }
 
   // ---------------------------------------------------------------------------
@@ -2115,6 +2280,7 @@
       return;
     }
     var quote = state.lastQuote;
+    if (overDiscountLimit(quote)) return;
     var customer = state.cartCustomerId
       ? state.customers.filter(function (x) { return x.id === state.cartCustomerId; })[0]
       : null;
@@ -2154,7 +2320,7 @@
           '<h3>' + (isEdit ? ('Step 1/2: Preview Edited Bill ' + esc(state.editingInvoiceNo)) : 'Step 1/2: Estimation / Bill Preview') + '</h3>' +
           '<div class="toolbar">' +
             '<button type="button" class="btn btn-sm' + (!noGst ? ' btn-primary' : '') + '" data-dgst="gst">GST</button>' +
-            '<button type="button" class="btn btn-sm' + (noGst ? ' btn-primary' : '') + '" data-dgst="nogst">No GST</button>' +
+            '<button type="button" class="btn btn-sm' + (noGst ? ' btn-primary' : '') + '" data-dgst="nogst"' + (canChangeGst() ? '' : ' disabled') + '>No GST</button>' +
             '<button type="button" class="btn btn-sm' + (paper === '58mm' ? ' btn-primary' : '') + '" data-dp="58mm">58mm</button>' +
             '<button type="button" class="btn btn-sm' + (paper === '80mm' ? ' btn-primary' : '') + '" data-dp="80mm">80mm</button>' +
             '<button type="button" class="btn btn-sm' + (paper === 'a4' ? ' btn-primary' : '') + '" data-dp="a4">A4</button>' +
@@ -2169,7 +2335,7 @@
         '<div class="modal-foot">' +
           '<button type="button" class="btn" data-close-modal>Edit Cart</button>' +
           '<button type="button" class="btn" id="btn-print-draft">' + (noGst ? 'Print Estimation' : 'Print Draft') + '</button>' +
-          '<button type="button" class="btn btn-primary btn-lg" id="btn-proceed-pay">' + (isEdit ? 'Proceed to Save & Pay ->' : 'Proceed to Payment ->') + '</button>' +
+          '<button type="button" class="btn btn-primary btn-lg" id="btn-proceed-pay">' + (isEdit ? 'Proceed to Save & Pay' : 'Proceed to Payment') + '</button>' +
         '</div>',
         true
       );
@@ -2264,10 +2430,10 @@
             '</div>' +
             '<div id="chk-change-box" class="change-box"><span>Change to Return</span><span id="chk-change-val">' + money(0) + '</span></div>' +
           '</div>' +
-          '<div id="pm-upi-pane"' + (method !== 'upi' ? ' class="hidden"' : '') + ' style="padding:10px 12px;background:var(--info-soft);border-radius:var(--radius-sm);font-size:13px;">' +
+          '<div id="pm-upi-pane" class="note-box info' + (method !== 'upi' ? ' hidden' : '') + '">' +
             'Collect <strong>' + money(total) + '</strong> via UPI to <strong>' + esc((state.settings && state.settings.upi_id) || 'your store UPI') + '</strong> and confirm.' +
           '</div>' +
-          '<div id="pm-card-pane"' + (method !== 'card' ? ' class="hidden"' : '') + ' style="padding:10px 12px;background:var(--surface-alt);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:13px;">' +
+          '<div id="pm-card-pane" class="note-box' + (method !== 'card' ? ' hidden' : '') + '">' +
             'Swipe/tap card for <strong>' + money(total) + '</strong> on EDC terminal and confirm.' +
           '</div>' +
           '<div id="pm-split-pane"' + (method !== 'split' ? ' class="hidden"' : '') + '>' +
@@ -2290,10 +2456,10 @@
             '</div>' +
             '<div class="change-box" style="margin-top:8px;"><span>Balance Due Later</span><strong id="pt-due" class="tabular">' + money(total) + '</strong></div>' +
           '</div>' +
-          '<div id="pm-credit-pane"' + (method !== 'credit' ? ' class="hidden"' : '') + ' style="padding:10px 12px;background:#fffbeb;border:1px solid #f5d08a;border-radius:var(--radius-sm);font-size:13px;">' +
+          '<div id="pm-credit-pane" class="note-box warn' + (method !== 'credit' ? ' hidden' : '') + '">' +
             (!customer
-              ? '<span style="color:#92400e;"><strong>Customer required:</strong> Select or add a customer in the cart before creating an unpaid / Pay Later bill.</span>'
-              : '<span style="color:#92400e;">Full amount <strong>' + money(total) + '</strong> will be recorded as <strong>Unpaid Balance</strong> under <strong>' + esc(customer.name) + '</strong>. Collect installments anytime from Customers.</span>') +
+              ? '<span><strong>Customer required:</strong> Select or add a customer in the cart before creating an unpaid / Pay Later bill.</span>'
+              : '<span>Full amount <strong>' + money(total) + '</strong> will be recorded as <strong>Unpaid Balance</strong> under <strong>' + esc(customer.name) + '</strong>. Collect installments anytime from Customers.</span>') +
           '</div>' +
           (invoiceDate && !isEdit ? '<div class="backdate-banner" style="margin-top:10px;margin-bottom:0;"><span><strong>Invoice Date:</strong> ' + esc(invoiceDate) + ' (Backdated)</span></div>' : '') +
           '<div class="form-grid" style="margin-top:12px;">' +
@@ -2308,7 +2474,7 @@
           '</div>' +
         '</div>' +
         '<div class="modal-foot">' +
-          '<button type="button" class="btn" id="btn-back-preview">' + (showPreview ? '<- Back to Preview' : 'Preview Bill') + '</button>' +
+          '<button type="button" class="btn" id="btn-back-preview">' + (showPreview ? 'Back to Preview' : 'Preview Bill') + '</button>' +
           '<button type="button" class="btn btn-primary btn-lg" id="confirm-pay-btn">' + (isEdit ? 'Save Updated Bill' : 'Complete Sale & View Receipt') + '</button>' +
         '</div>'
       );
@@ -2350,7 +2516,7 @@
         }
         var rem = total - (c + u + k);
         $('sp-rem').textContent = money(rem);
-        $('sp-rem').style.color = rem === 0 ? 'var(--accent-ink)' : 'var(--danger)';
+        $('sp-rem').style.color = rem === 0 ? 'var(--ok)' : 'var(--danger)';
       }
 
       function updatePartialDue() {
@@ -2377,6 +2543,7 @@
           $('pm-split-pane').classList.toggle('hidden', method !== 'split');
           if ($('pm-partial-pane')) $('pm-partial-pane').classList.toggle('hidden', method !== 'partial');
           if ($('pm-credit-pane')) $('pm-credit-pane').classList.toggle('hidden', method !== 'credit');
+          ui.replay($('pm-' + method + '-pane'), 'pane-in');
         });
       });
 
@@ -2458,7 +2625,7 @@
           tendered_paise: tendPaise,
           notes: $('chk-notes').value || ''
         });
-        $('confirm-pay-btn').disabled = true;
+        setBusy($('confirm-pay-btn'), true);
         saveCartDraft(isEdit ? true : clientRequestId);
         var reqPromise = isEdit
           ? api.updateSale(Object.assign({ id: editingSaleId }, basePayload))
@@ -2492,7 +2659,7 @@
             handleCrash(e && e.message, e && e.stack);
           }
         }, function (err) {
-          if ($('confirm-pay-btn')) $('confirm-pay-btn').disabled = false;
+          if ($('confirm-pay-btn')) setBusy($('confirm-pay-btn'), false);
           // No answer means it may have been saved. Reusing this id means trying again cannot bill twice.
           var unanswered = Boolean(err && (err.network || (api.mode() === 'server' && !err.status)));
           if (unanswered && !isEdit) state.unconfirmedCheckoutId = clientRequestId;
@@ -3200,7 +3367,7 @@
       }
       var rem = total - (c + u + k);
       $('rsp-rem').textContent = money(rem);
-      $('rsp-rem').style.color = rem === 0 ? 'var(--accent-ink)' : 'var(--danger)';
+      $('rsp-rem').style.color = rem === 0 ? 'var(--ok)' : 'var(--danger)';
     }
     $('rpm-tendered').addEventListener('input', updateRepChange);
     ['rsp-cash', 'rsp-upi', 'rsp-card'].forEach(function (sid) {
@@ -3296,8 +3463,8 @@
       if ($('po-kpis')) {
         $('po-kpis').innerHTML =
           '<div class="kpi-card"><div class="kpi-label">Total Stock-In Billed</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">' + activeBills + ' active purchase bill(s)</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(totalPaid) + '</div><div class="kpi-sub">Paid to suppliers</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">' + unpaidCount + ' unpaid/partial bill(s)</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--ok);">' + money(totalPaid) + '</div><div class="kpi-sub">Paid to suppliers</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">' + unpaidCount + ' unpaid/partial bill(s)</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Bulk Restock</div><div class="kpi-value">' + activeItems + '</div><div class="kpi-sub">Line items stocked in</div></div>';
       }
       var tb = $('purchases-tbody');
@@ -3445,10 +3612,10 @@
     openModal(
       '<div class="modal-head"><h3>Opening Balance &amp; Charges &mdash; ' + esc(s.name) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
-        '<div style="background:var(--bg-muted,#f4f5f7);padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;">' +
+        '<div style="background:var(--bg-muted);padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;">' +
           'Current Opening Balance: <strong>' + money(curOb) + '</strong>' +
           ' &nbsp;|&nbsp; Paid: <strong>' + money(curPaid) + '</strong>' +
-          ' &nbsp;|&nbsp; Net Due: <strong style="color:' + (curDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(curDue) + '</strong>' +
+          ' &nbsp;|&nbsp; Net Due: <strong style="color:' + (curDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(curDue) + '</strong>' +
         '</div>' +
         '<div class="form-grid">' +
           '<div class="field span-2">' +
@@ -3531,10 +3698,10 @@
     openModal(
       '<div class="modal-head"><h3>Record Payment &mdash; ' + esc(s.name) + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
       '<div class="modal-body">' +
-        '<div style="background:var(--bg-muted,#f4f5f7);padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;">' +
+        '<div style="background:var(--bg-muted);padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;">' +
           'Opening Balance: <strong>' + money(s.opening_balance_paise || 0) + '</strong>' +
           ' &nbsp;|&nbsp; Already Paid: <strong>' + money(s.opening_paid_paise || 0) + '</strong>' +
-          ' &nbsp;|&nbsp; Net Opening Due: <strong style="color:' + ((s.opening_due_paise || 0) > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(s.opening_due_paise || 0) + '</strong>' +
+          ' &nbsp;|&nbsp; Net Opening Due: <strong style="color:' + ((s.opening_due_paise || 0) > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(s.opening_due_paise || 0) + '</strong>' +
         '</div>' +
         '<div class="form-grid">' +
           '<div class="field span-2">' +
@@ -3606,7 +3773,7 @@
           '<div class="kpi-card"><div class="kpi-label">Suppliers</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Active supplier / receiver profiles</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Linked Products</div><div class="kpi-value">' + totalLinks + '</div><div class="kpi-sub">Product-supplier mappings</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Purchased</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">All stock-in bills</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Pending supplier payouts</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Pending supplier payouts</div></div>';
       }
       var tb = $('suppliers-page-tbody');
       if (!tb) return;
@@ -3739,7 +3906,7 @@
           '<div class="kpi-card"><div class="kpi-label">Supplied Products</div><div class="kpi-value">' + (d.products || []).length + '</div><div class="kpi-sub">Linked SKUs</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Opening Balance</div><div class="kpi-value">' + money(obPaise) + '</div><div class="kpi-sub">' + esc(obSub) + '</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(s.total_billed_paise) + '</div><div class="kpi-sub">' + (d.purchases || []).length + ' stock-in bill(s)</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">' + dueLabel + '</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(Math.abs(totalDue)) + '</div><div class="kpi-sub">' + esc(dueSub) + '</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">' + dueLabel + '</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(Math.abs(totalDue)) + '</div><div class="kpi-sub">' + esc(dueSub) + '</div></div>';
       }
       var ptb = $('sd-products-tbody');
       var prods = d.products || [];
@@ -4024,7 +4191,7 @@
         if (!isFinite(paidNow) || paidNow < 0) paidNow = 0;
         var due = Math.max(0, total - paidNow);
         $('po-grand-due').textContent = money(due);
-        $('po-grand-due').style.color = due > 0 ? 'var(--danger)' : 'var(--accent-ink)';
+        $('po-grand-due').style.color = due > 0 ? 'var(--danger)' : 'var(--ok)';
         $('po-due-wrap').classList.toggle('hidden', due <= 0);
         $('po-empty').classList.toggle('hidden', rowsOf().length > 0);
       }
@@ -4648,6 +4815,14 @@
     return prefix + '-' + String(Date.now()).slice(-4);
   }
 
+  // Today's rates, the 12% and 28% that ended on 22 Sep 2025 for older products, and whatever
+  // rate this product already has, so that saving it never changes its GST.
+  function gstRateChoices(p) {
+    var rates = [0, 300, 500, 1200, 1800, 2800, 4000];
+    if (p && rates.indexOf(p.gst_rate_bps) < 0) rates.push(p.gst_rate_bps);
+    return rates.sort(function (a, b) { return a - b; });
+  }
+
   function openProductModal(p, onDone) {
     var editing = Boolean(p);
     var curCat = p ? (p.category || 'General') : (state.categories[0] || 'General');
@@ -4685,15 +4860,15 @@
           '<div class="field"><label>Cost Price (Rs.)</label><input id="mp-cost" class="input tabular" type="number" step="any" min="0" value="' + (p ? (p.cost_paise / 100).toFixed(2) : '0.00') + '" /></div>' +
           '<div class="field"><label>GST Rate</label>' +
             '<select id="mp-gst" class="select">' +
-              [0, 500, 1200, 1800, 2800].map(function (bps) {
+              gstRateChoices(p).map(function (bps) {
                 return '<option value="' + bps + '"' + ((p ? p.gst_rate_bps : 1800) === bps ? ' selected' : '') + '>' + printer.fmtPct(bps) + '</option>';
               }).join('') +
             '</select>' +
           '</div>' +
           '<div class="field"><label>Unit</label><input id="mp-unit" class="input" value="' + esc(p ? p.unit : 'pcs') + '" /></div>' +
-          '<div class="field"><label>Stock Qty <span class="small muted">(via Stock-In)</span></label><input id="mp-stock" class="input tabular" type="number" step="any" value="' + (p ? p.stock_qty : 0) + '" readonly style="background:var(--bg-muted,#f3f4f6);cursor:not-allowed;" /><div class="small muted" style="margin-top:4px;">Use <b>New Stock-In</b> for purchases, or <b>Adjust</b> in the product list for corrections.</div></div>' +
+          '<div class="field"><label>Stock Qty <span class="small muted">(via Stock-In)</span></label><input id="mp-stock" class="input tabular" type="number" step="any" value="' + (p ? p.stock_qty : 0) + '" readonly style="background:var(--bg-muted);cursor:not-allowed;" /><div class="small muted" style="margin-top:4px;">Use <b>New Stock-In</b> for purchases, or <b>Adjust</b> in the product list for corrections.</div></div>' +
           '<div class="field"><label>Low Stock Alert At</label><input id="mp-thresh" class="input tabular" type="number" step="any" min="0" value="' + (p ? p.low_stock_threshold : 5) + '" /></div>' +
-          (editing ? '<div class="field span-2"><label>Linked Suppliers</label><div id="mp-suppliers-list" class="small muted" style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-muted,#f9fafb);">Loading suppliers...</div></div>' : '') +
+          (editing ? '<div class="field span-2"><label>Linked Suppliers</label><div id="mp-suppliers-list" class="small muted" style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-muted);">Loading suppliers...</div></div>' : '') +
         '</div>' +
       '</div>' +
       '<div class="modal-foot">' +
@@ -4753,7 +4928,7 @@
           skuManuallyEdited = false;
         });
       }
-      setTimeout(function () { if ($('mp-name')) $('mp-name').focus(); }, 40);
+      $('mp-name').focus();
     }
     $('mp-cat-select').addEventListener('change', function () {
       var isNew = $('mp-cat-select').value === '__new__';
@@ -4810,6 +4985,12 @@
       }).catch(function (err) {
         btn.disabled = false;
         showError(err);
+        if (/A product named /.test((err && err.message) || '') && $('mp-name')) {
+          $('mp-name').classList.add('input-bad');
+          $('mp-name').addEventListener('input', function () { this.classList.remove('input-bad'); }, { once: true });
+          $('mp-name').focus();
+          $('mp-name').select();
+        }
       });
     }
     if (editing) {
@@ -4994,7 +5175,7 @@
         $('cust-kpis').innerHTML =
           '<div class="kpi-card"><div class="kpi-label">Customers</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Registered customer profiles</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(totalSpent) + '</div><div class="kpi-sub">Lifetime customer sales</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Unpaid Receivables</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Unpaid bills and opening balances</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Unpaid Receivables</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Unpaid bills and opening balances</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Accounts with Due</div><div class="kpi-value">' + dueCustomers + '</div><div class="kpi-sub">Click a row to collect</div></div>';
       }
       var tb = $('customers-tbody');
@@ -5069,8 +5250,8 @@
         $('cd-kpis').innerHTML =
           '<div class="kpi-card"><div class="kpi-label">Total Purchases</div><div class="kpi-value">' + d.total_bills + '</div><div class="kpi-sub">Active bills</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(d.total_spent_paise) + '</div><div class="kpi-sub">Lifetime billed value</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(d.total_paid_paise) + '</div><div class="kpi-sub">' + ((d.payments || []).length + (d.opening_payments || []).length) + ' payment entries</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (d.total_due_paise > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(d.total_due_paise) + '</div><div class="kpi-sub">' + d.unpaid_bill_count + ' unpaid/partial bill(s)' + (c.opening_due_paise > 0 ? ' + opening balance' : '') + '</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--ok);">' + money(d.total_paid_paise) + '</div><div class="kpi-sub">' + ((d.payments || []).length + (d.opening_payments || []).length) + ' payment entries</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (d.total_due_paise > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(d.total_due_paise) + '</div><div class="kpi-sub">' + d.unpaid_bill_count + ' unpaid/partial bill(s)' + (c.opening_due_paise > 0 ? ' + opening balance' : '') + '</div></div>';
       }
       var allSales = d.sales || [];
       var shownSales = state.cdTab === 'unpaid'
@@ -5222,7 +5403,7 @@
         '<button type="button" class="btn btn-primary" id="mc-save">Save Customer</button>' +
       '</div>'
     );
-    setTimeout(function () { if ($('mc-name')) $('mc-name').focus(); }, 40);
+    $('mc-name').focus();
     $('mc-save').addEventListener('click', function () {
       var btn = $('mc-save');
       var obPaise = null;
@@ -5345,7 +5526,7 @@
         '<div class="modal-body">' +
           '<div class="kpi-grid" style="margin-bottom:12px;">' +
             '<div class="kpi-card"><div class="kpi-label">Opening Float</div><div class="kpi-value">' + money(sh.opening_float_paise) + '</div></div>' +
-            '<div class="kpi-card"><div class="kpi-label">Cash Sales</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(sh.cash_sales_paise) + '</div></div>' +
+            '<div class="kpi-card"><div class="kpi-label">Cash Sales</div><div class="kpi-value" style="color:var(--ok);">' + money(sh.cash_sales_paise) + '</div></div>' +
             '<div class="kpi-card"><div class="kpi-label">Cash Refunds</div><div class="kpi-value" style="color:var(--danger);">' + money(sh.cash_refunds_paise) + '</div></div>' +
             '<div class="kpi-card"><div class="kpi-label">Expected Cash</div><div class="kpi-value">' + money(sh.expected_cash_paise) + '</div><div class="kpi-sub">In: ' + money(sh.cash_in_paise) + ' | Out: ' + money(sh.cash_out_paise) + '</div></div>' +
           '</div>' +
@@ -5440,7 +5621,7 @@
           '<div class="kpi-grid" style="margin-bottom:12px;">' +
             '<div class="kpi-card"><div class="kpi-label">Bills / Voids / Returns</div><div class="kpi-value">' + p.bill_count + ' / ' + p.void_count + ' / ' + p.refund_count + '</div></div>' +
             '<div class="kpi-card"><div class="kpi-label">Gross Sales</div><div class="kpi-value">' + money(p.gross_sales_paise) + '</div></div>' +
-            '<div class="kpi-card"><div class="kpi-label">Net Sales</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(p.net_sales_paise) + '</div><div class="kpi-sub">GST: ' + money(p.total_tax_paise) + '</div></div>' +
+            '<div class="kpi-card"><div class="kpi-label">Net Sales</div><div class="kpi-value" style="color:var(--ok);">' + money(p.net_sales_paise) + '</div><div class="kpi-sub">GST: ' + money(p.total_tax_paise) + '</div></div>' +
             '<div class="kpi-card"><div class="kpi-label">Refunds Paid</div><div class="kpi-value" style="color:var(--danger);">' + money(p.refunds_paid_paise) + '</div><div class="kpi-sub">Expenses: ' + money(p.expenses_paid_paise) + '</div></div>' +
           '</div>' +
           '<div class="small muted" style="margin-bottom:10px;">Collections &mdash; Cash: <strong>' + money(p.cash_collected_paise) + '</strong> | UPI: <strong>' + money(p.upi_collected_paise) + '</strong> | Card: <strong>' + money(p.card_collected_paise) + '</strong> | Bank: <strong>' + money(p.bank_collected_paise) + '</strong></div>' +
@@ -5504,7 +5685,7 @@
             var varVal = s.variance_paise;
             var varHtml = varVal === null || varVal === undefined
               ? '-'
-              : '<span style="color:' + (varVal === 0 ? 'var(--accent-ink)' : 'var(--danger)') + ';font-weight:600;">' + money(varVal) + '</span>';
+              : '<span style="color:' + (varVal === 0 ? 'var(--ok)' : 'var(--danger)') + ';font-weight:600;">' + money(varVal) + '</span>';
             return '<tr>' +
               '<td class="mono">#' + s.id + '</td>' +
               '<td>' + esc(s.display_name || s.username) + '</td>' +
@@ -5531,14 +5712,14 @@
     api.salesReport(fromVal, toVal).then(function (r) {
       var bankPaise = r.bank_paise || 0;
       var kpiHtml =
-        '<div class="kpi-card"><div class="kpi-label">Gross Sales</div><div class="kpi-value">' + money(r.gross_sales_paise) + '</div><div class="kpi-sub">' + r.bill_count + ' paid bills | ' + (r.void_count || 0) + ' voided</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Total GST Collected</div><div class="kpi-value">' + money(r.total_tax_paise) + '</div><div class="kpi-sub">Taxable: ' + money(r.taxable_paise) + '</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">Gross Sales</div><div class="kpi-value">' + money(r.gross_sales_paise) + '</div><div class="kpi-sub">' + r.bill_count + ' bills | ' + (r.void_count || 0) + ' voided</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">GST After Returns</div><div class="kpi-value">' + money(r.total_tax_paise) + '</div><div class="kpi-sub">Taxable: ' + money(r.taxable_paise) + '</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">Average Bill</div><div class="kpi-value">' + money(r.avg_bill_paise) + '</div><div class="kpi-sub">Discounts: ' + money(r.discount_paise) + '</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Refunds &amp; Returns</div><div class="kpi-value">' + money((r.refund_total_paise || 0) + (r.returns_total_paise || 0)) + '</div><div class="kpi-sub">' + r.refund_count + ' full | Cash out: ' + money(r.cash_refunds_paise || 0) + '</div></div>';
+        '<div class="kpi-card"><div class="kpi-label">Refunds &amp; Returns</div><div class="kpi-value">' + money(r.returns_total_paise || 0) + '</div><div class="kpi-sub">' + r.refund_count + ' full | Cash out: ' + money(r.cash_refunds_paise || 0) + '</div></div>';
       if (isAdmin()) {
         kpiHtml +=
           '<div class="kpi-card"><div class="kpi-label">Total Expenses</div><div class="kpi-value" style="color:var(--danger);">' + money(r.total_expenses_paise || 0) + '</div><div class="kpi-sub">Shop outflows in range</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Net (Sales - Expenses)</div><div class="kpi-value" style="color:' + ((r.net_cash_flow_paise || 0) >= 0 ? 'var(--accent-ink)' : 'var(--danger)') + ';">' + money(r.net_cash_flow_paise || 0) + '</div><div class="kpi-sub">' + r.low_stock_count + ' low stock SKU(s)</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">Net (Sales - Expenses)</div><div class="kpi-value" style="color:' + ((r.net_cash_flow_paise || 0) >= 0 ? 'var(--ok)' : 'var(--danger)') + ';">' + money(r.net_cash_flow_paise || 0) + '</div><div class="kpi-sub">' + r.low_stock_count + ' low stock SKU(s)</div></div>';
       }
       $('rep-kpis').classList.toggle('kpi-grid-3', isAdmin());
       $('rep-kpis').innerHTML = kpiHtml;
@@ -5635,8 +5816,8 @@
       var truncNote = list.length >= tableLimit('expenses-tbody') ? ' (latest ' + list.length + ')' : '';
       $('exp-kpis').innerHTML =
         '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">' + list.length + ' bill(s)' + truncNote + '</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--accent-ink);">' + money(totalPaid) + '</div><div class="kpi-sub">Installments paid so far</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">' + dueCount + ' unpaid/partial bill(s)</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--ok);">' + money(totalPaid) + '</div><div class="kpi-sub">Installments paid so far</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">' + dueCount + ' unpaid/partial bill(s)</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">Entries</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Click Pay Due to log installment</div></div>';
 
       var tb = $('expenses-tbody');
@@ -5774,7 +5955,7 @@
       openModal(
         '<div class="modal-head"><h3>Payment History</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
         '<div class="modal-body">' +
-          '<p class="small" style="margin-top:0;"><strong>' + esc(exp.description) + '</strong> | Total: ' + money(exp.amount_paise) + ' | Paid: ' + money(exp.paid_amount_paise) + ' | Balance Due: <strong style="color:' + ((exp.balance_due_paise || 0) > 0 ? 'var(--danger)' : 'var(--accent-ink)') + ';">' + money(exp.balance_due_paise) + '</strong></p>' +
+          '<p class="small" style="margin-top:0;"><strong>' + esc(exp.description) + '</strong> | Total: ' + money(exp.amount_paise) + ' | Paid: ' + money(exp.paid_amount_paise) + ' | Balance Due: <strong style="color:' + ((exp.balance_due_paise || 0) > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(exp.balance_due_paise) + '</strong></p>' +
           '<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Method</th><th class="text-right">Amount</th><th>Notes</th><th>By</th><th class="text-right">Action</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
         '</div>' +
         '<div class="modal-foot"><button type="button" class="btn btn-primary" data-close-modal>Close</button></div>',
@@ -5917,6 +6098,9 @@
     $('set-show-preview').checked = s.show_bill_preview !== false;
     $('set-refund-pw').checked = s.require_refund_password !== false;
     if ($('set-allow-neg-stock')) $('set-allow-neg-stock').checked = Boolean(s.allow_negative_stock);
+    $('set-cash-disc').value = s.cashier_max_discount_percent == null ? 100 : s.cashier_max_discount_percent;
+    $('set-cash-gst').checked = s.cashier_can_change_gst !== false;
+    $('set-auto-lock').value = s.auto_lock_minutes || 0;
     $('set-footer').value = s.receipt_footer || '';
   }
 
@@ -6012,6 +6196,7 @@
       x.classList.toggle('active', x.getAttribute('data-set-tab') === state.setTab);
     });
     if ($('set-appearance-wrap')) $('set-appearance-wrap').classList.toggle('hidden', state.setTab !== 'appearance');
+    $('set-account-wrap').classList.toggle('hidden', state.setTab !== 'account');
     if ($('set-feedback-wrap')) $('set-feedback-wrap').classList.toggle('hidden', state.setTab !== 'feedback');
     if ($('set-store-wrap')) $('set-store-wrap').classList.toggle('hidden', !(isAdmin() && state.setTab === 'store'));
     if ($('set-categories-wrap')) $('set-categories-wrap').classList.toggle('hidden', !(isAdmin() && state.setTab === 'categories'));
@@ -6159,6 +6344,12 @@
           'Effective folder: ' + (cfg.effective_dir || '-') +
           (cfg.last_date ? ' | Last daily backup: ' + cfg.last_date + (cfg.last_status ? ' (' + cfg.last_status + ')' : '') : ' | Last daily backup: Pending');
       }
+      $('backup-pw-badge').textContent = cfg.has_password ? 'Set' : 'Not set';
+      $('backup-pw-badge').className = 'badge ' + (cfg.has_password ? 'badge-green' : 'badge-amber');
+      $('backup-pw-note').textContent = cfg.has_password
+        ? 'Backups open on another computer with this password. A new password applies to backups made from now on; older ones keep the old password.'
+        : 'Without it, backups open only on this computer and this Windows user. If the computer breaks, they cannot be opened. Set a password, write it down, and keep a copy of the backups on a USB drive.';
+      $('btn-backup-pw').textContent = cfg.has_password ? 'Change Backup Password' : 'Set Backup Password';
     }).catch(function (err) { showError(err); });
 
     api.listBackups().then(function (list) {
@@ -6220,6 +6411,10 @@
           '<label for="rst-password">Super Admin Password *</label>' +
           '<input id="rst-password" class="input" type="password" autocomplete="off" data-lpignore="true" placeholder="Enter your Super Admin password to restore" />' +
         '</div>' +
+        '<div class="field" style="margin-top:10px;">' +
+          '<label for="rst-backup-pw">Backup Password (only if the backup is from another computer)</label>' +
+          '<input id="rst-backup-pw" class="input" type="password" autocomplete="off" data-lpignore="true" />' +
+        '</div>' +
       '</div>' +
       '<div class="modal-foot">' +
         '<button type="button" class="btn" data-close-modal>Cancel</button>' +
@@ -6233,7 +6428,7 @@
       var btn = $('btn-confirm-restore');
       btn.disabled = true;
       btn.textContent = 'Restoring...';
-      api.restoreBackup(filename, pw).then(function (res) {
+      api.restoreBackup(filename, pw, $('rst-backup-pw').value).then(function (res) {
         closeModal();
         toast('Database restored! Safety backup saved.', 'ok');
         if ($('backup-result') && res && res.pre_restore_backup) {
@@ -6597,7 +6792,11 @@
     syncInert();
     function close() {
       document.removeEventListener('keydown', onKey, true);
-      if (ov.parentNode) ov.parentNode.removeChild(ov);
+      if (ov.parentNode) {
+        ui.closeList(false);
+        ui.ghost(ov);
+        ov.parentNode.removeChild(ov);
+      }
       syncInert();
       restoreFocus(returnFocus);
     }
@@ -6671,6 +6870,80 @@
     connectionTimer = setTimeout(check, 2000);
   }
 
+  // ---------------------------------------------------------------------------
+  // Auto-lock (Store Settings). Locking ends the session on the server, so the page
+  // holds nothing that works without the password. The screen underneath is kept.
+  // ---------------------------------------------------------------------------
+
+  var LAST_ACTIVE_KEY = 'tilvosmartbills_last_active';
+  var lastActive = 0;
+
+  // Shared between tabs, and written at most every 5 seconds.
+  function markActive() {
+    var now = Date.now();
+    if (now - lastActive < 5000 && now >= lastActive) return;
+    lastActive = now;
+    storageSet(LAST_ACTIVE_KEY, String(now));
+  }
+
+  function isLocked() {
+    return $('lock-screen').open;
+  }
+
+  function lockIfIdle() {
+    var minutes = state.user && state.settings ? Number(state.settings.auto_lock_minutes) || 0 : 0;
+    if (!minutes || isLocked() || state.updateInstalling) return;
+    var since = Number(storageGet(LAST_ACTIVE_KEY)) || lastActive;
+    if (!since) return markActive();
+    if (Date.now() - since < minutes * 60000) return;
+    $('lock-user').textContent = state.user.display_name;
+    $('lock-password').value = '';
+    $('lock-error').classList.add('hidden');
+    $('lock-screen').showModal();
+    $('lock-password').focus();
+    api.logout().catch(function () {});
+    api.setToken('');
+  }
+
+  function bindLockScreen() {
+    ['pointerdown', 'pointermove', 'keydown', 'wheel'].forEach(function (name) {
+      window.addEventListener(name, function () { if (state.user && !isLocked()) markActive(); }, { capture: true, passive: true });
+    });
+    setInterval(lockIfIdle, 5000);
+    // Shortcuts and the barcode scanner must not reach the screen underneath.
+    window.addEventListener('keydown', function (e) {
+      if (!isLocked()) return;
+      e.stopImmediatePropagation();
+      if (e.key === 'Escape' || /^F\d+$/.test(e.key)) e.preventDefault();
+    }, true);
+    $('lock-screen').addEventListener('cancel', function (e) { e.preventDefault(); });
+
+    $('lock-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var btn = $('lock-submit');
+      setBusy(btn, true);
+      api.login(state.user.username, $('lock-password').value).then(function (res) {
+        api.setToken(res.token);
+        lastActive = 0;
+        markActive();
+        state.settings = res.settings;
+        $('lock-screen').close();
+        loadCoreData();
+      }).catch(function (err) {
+        $('lock-error').textContent = err.message || 'Could not unlock';
+        $('lock-error').classList.remove('hidden');
+        $('lock-password').select();
+      }).finally(function () {
+        $('lock-password').value = '';
+        setBusy(btn, false);
+      });
+    });
+    $('btn-lock-switch').addEventListener('click', function () {
+      $('lock-screen').close();
+      api.onSessionExpired();
+    });
+  }
+
   // The session ended while someone was working: sign in again, keeping the open bill.
   api.onSessionExpired = function () {
     if (!state.user) return;
@@ -6702,7 +6975,7 @@
         return;
       }
       var btn = $('setup-submit');
-      btn.disabled = true;
+      setBusy(btn, true);
       api.setup({
         store_name: $('su-store').value,
         store_phone: $('su-phone').value,
@@ -6713,33 +6986,76 @@
         invoice_prefix: $('su-prefix').value || 'INV',
         admin_username: $('su-user').value,
         admin_display_name: $('su-display').value,
-        admin_password: pw1
+        admin_password: pw1,
+        backup_password: $('su-backup-pass').value
       }).then(function (res) {
+        $('su-backup-pass').value = '';
         api.setToken(res.token);
+        markActive();
         enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
         toast('Store initialized! Add products in Inventory to start billing.', 'ok');
       }).catch(function (err) {
         errEl.textContent = err.message || 'Initial setup failed';
         errEl.classList.remove('hidden');
       }).finally(function () {
-        btn.disabled = false;
+        setBusy(btn, false);
       });
     });
+
+    $('btn-setup-restore').classList.toggle('hidden', api.mode() === 'tauri');
+    $('btn-setup-restore').addEventListener('click', function () { showRestoreForm(true); });
+    $('btn-restore-back').addEventListener('click', function () { showRestoreForm(false); });
+    $('restore-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var errEl = $('restore-error');
+      errEl.classList.add('hidden');
+      var btn = $('restore-submit');
+      setBusy(btn, true);
+      api.restoreAtSetup($('rs-file').files[0], $('rs-pass').value).then(function () {
+        $('restore-form').reset();
+        showRestoreForm(false);
+        showLogin();
+        toast('Your shop is back. Sign in with your usual username and password.', 'ok');
+      }).catch(function (err) {
+        errEl.textContent = err.message || 'Restore failed';
+        errEl.classList.remove('hidden');
+      }).finally(function () {
+        setBusy(btn, false);
+      });
+    });
+
+    $('my-password-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      if ($('my-pw-new').value !== $('my-pw-new2').value) return toast('The new passwords do not match', 'warn');
+      var btn = $('btn-my-password');
+      setBusy(btn, true);
+      api.changeMyPassword($('my-pw-old').value, $('my-pw-new').value).then(function () {
+        $('my-password-form').reset();
+        toast('Password changed', 'ok');
+      }).catch(function (err) {
+        showError(err);
+      }).finally(function () {
+        setBusy(btn, false);
+      });
+    });
+
+    bindLockScreen();
 
     $('login-form').addEventListener('submit', function (e) {
       e.preventDefault();
       var errEl = $('login-error');
       errEl.classList.add('hidden');
       var btn = $('login-submit');
-      btn.disabled = true;
+      setBusy(btn, true);
       api.login($('login-username').value, $('login-password').value).then(function (res) {
         api.setToken(res.token);
+        markActive();
         enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
       }).catch(function (err) {
         errEl.textContent = err.message || 'Sign in failed';
         errEl.classList.remove('hidden');
       }).finally(function () {
-        btn.disabled = false;
+        setBusy(btn, false);
       });
     });
 
@@ -6898,10 +7214,16 @@
       state.selectedCategory = btn.getAttribute('data-cat');
       renderCategories();
       renderProductGrid();
+      ui.enter($('pos-product-grid'));
     });
 
     // Product grid add click
     $('pos-product-grid').addEventListener('click', function (e) {
+      if (e.target.closest('[data-retry-load]')) {
+        showGridLoading();
+        loadCoreData();
+        return;
+      }
       var card = e.target.closest('[data-add-id]');
       if (!card || card.disabled) return;
       var id = Number(card.getAttribute('data-add-id'));
@@ -7190,11 +7512,19 @@
         saveAppSizePref(btn.getAttribute('data-size-opt'));
       });
     });
+    $('set-appearance-wrap').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-look]');
+      if (!btn || !state.user) return;
+      var change = {};
+      change[btn.getAttribute('data-look')] = btn.getAttribute('data-look-val');
+      showLook(ui.saveLook(state.user.username, change));
+    });
     if ($('btn-appearance-reset')) {
       $('btn-appearance-reset').addEventListener('click', function () {
         var prevFont = (state.user && state.user.font_size) || 'normal';
         applyAppSize('normal', true);
         applyFontSize('normal');
+        if (state.user) showLook(ui.saveLook(state.user.username, { theme: '', accent: '', sidebar: '', cart: '', rows: '', motion: '' }));
         if (state.user) {
           api.setFontSize('normal').then(function (u) {
             state.user.font_size = u.font_size;
@@ -7395,6 +7725,9 @@
         show_bill_preview: $('set-show-preview').checked,
         require_refund_password: willProtect,
         allow_negative_stock: $('set-allow-neg-stock') ? $('set-allow-neg-stock').checked : false,
+        cashier_max_discount_percent: Number($('set-cash-disc').value),
+        cashier_can_change_gst: $('set-cash-gst').checked,
+        auto_lock_minutes: Math.round(Number($('set-auto-lock').value)),
         receipt_footer: $('set-footer').value
       };
       if (wasProtected && !willProtect) {
@@ -7449,6 +7782,20 @@
         });
       });
     }
+    $('backup-pw-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var btn = $('btn-backup-pw');
+      setBusy(btn, true);
+      api.setBackupPassword($('bk-pw-own').value, $('bk-pw-new').value).then(function () {
+        $('backup-pw-form').reset();
+        toast('Backup password set. Write it down and keep it safe.', 'ok');
+        loadBackupsView();
+      }).catch(function (err) {
+        showError(err);
+      }).finally(function () {
+        setBusy(btn, false);
+      });
+    });
     if ($('btn-backup-browse')) {
       $('btn-backup-browse').addEventListener('click', function () {
         var btn = $('btn-backup-browse');
@@ -7829,12 +8176,17 @@
 
   function startApp() {
     if (!api.getToken()) {
+      $('login-card-box').classList.remove('checking');
       showSetupOrLogin();
       return;
     }
     api.session().then(function (res) {
-      if (res && res.user) enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
-      else showSetupOrLogin();
+      if (res && res.user) {
+        enterApp(res.user, res.settings, res.db_path, res.demo_mode, res);
+        lockIfIdle(); // closing and opening the app is no way around the lock
+      } else {
+        showSetupOrLogin();
+      }
     }).catch(function (err) {
       if (err && err.network) {
         showLogin();

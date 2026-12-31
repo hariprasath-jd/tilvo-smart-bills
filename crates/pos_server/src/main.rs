@@ -508,17 +508,34 @@ fn forbidden_page() -> Response<std::io::Cursor<Vec<u8>>> {
         .with_header(csp)
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(req: &mut Request) -> Result<T, PosError> {
+const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_BACKUP_BYTES: u64 = 1024 * 1024 * 1024;
+
+fn read_body(req: &mut Request, limit: u64) -> Result<Vec<u8>, PosError> {
     use std::io::Read;
-    const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
     let mut buf = Vec::new();
-    req.as_reader()
-        .take(MAX_JSON_BYTES + 1)
-        .read_to_end(&mut buf)?;
-    if buf.len() as u64 > MAX_JSON_BYTES {
-        return Err(PosError::Validation("Request body exceeds 16 MB limit".into()));
+    req.as_reader().take(limit + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > limit {
+        return Err(PosError::Validation(format!("Request body exceeds {} MB limit", limit / 1024 / 1024)));
     }
-    Ok(serde_json::from_slice(&buf)?)
+    Ok(buf)
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(req: &mut Request) -> Result<T, PosError> {
+    Ok(serde_json::from_slice(&read_body(req, MAX_JSON_BYTES)?)?)
+}
+
+#[derive(Deserialize)]
+struct ChangePasswordReq {
+    current_password: String,
+    new_password: String,
+}
+
+#[derive(Deserialize)]
+struct BackupPasswordReq {
+    /// The Super Admin's own password.
+    password: String,
+    backup_password: String,
 }
 
 fn extract_token(req: &Request) -> String {
@@ -612,6 +629,7 @@ fn embedded_asset(rel: &str) -> Option<(&'static [u8], &'static str)> {
         "styles.css" => Some((include_bytes!("../../../frontend/styles.css"), "text/css; charset=utf-8")),
         "api.js" => Some((include_bytes!("../../../frontend/api.js"), "application/javascript; charset=utf-8")),
         "print.js" => Some((include_bytes!("../../../frontend/print.js"), "application/javascript; charset=utf-8")),
+        "ui.js" => Some((include_bytes!("../../../frontend/ui.js"), "application/javascript; charset=utf-8")),
         "app.js" => Some((include_bytes!("../../../frontend/app.js"), "application/javascript; charset=utf-8")),
         _ => None,
     }
@@ -840,6 +858,28 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 }
                 Ok(v)
             }),
+        // Body: the backup password, a line break, then the backup file as it is.
+        (Method::Post, "/api/setup/restore") => svc
+            .needs_setup()
+            .and_then(|open| {
+                if open {
+                    read_body(&mut req, MAX_BACKUP_BYTES)
+                } else {
+                    Err(PosError::Conflict("Store setup is already completed".into()))
+                }
+            })
+            .and_then(|body| {
+                let cut = body
+                    .iter()
+                    .position(|b| *b == b'\n')
+                    .ok_or_else(|| PosError::Validation("Choose a backup file".into()))?;
+                let password = String::from_utf8_lossy(&body[..cut]).to_string();
+                svc.restore_at_setup(&body[cut + 1..], &password)
+            })
+            .map(|_| {
+                log_event(svc.db_path(), "WARN", "BACKUP", "Shop restored from a backup during first setup");
+                json!({ "ok": true })
+            }),
 
         // Auth
         (Method::Post, "/api/login") => read_json::<LoginReq>(&mut req)
@@ -916,6 +956,10 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Post, "/api/profile/font-size") => read_json::<SetFontSizeRequest>(&mut req)
             .and_then(|b| svc.set_my_font_size(&token, &b.font_size))
             .and_then(|u| Ok(serde_json::to_value(u)?)),
+
+        (Method::Post, "/api/profile/password") => read_json::<ChangePasswordReq>(&mut req)
+            .and_then(|b| svc.change_my_password(&token, &b.current_password, &b.new_password))
+            .map(|_| json!({ "ok": true })),
 
         // Users
         (Method::Get, "/api/users") => svc
@@ -1338,10 +1382,16 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 );
                 Ok(serde_json::to_value(r)?)
             }),
+        (Method::Post, "/api/backups/password") => read_json::<BackupPasswordReq>(&mut req)
+            .and_then(|b| svc.set_backup_password(&token, &b.password, &b.backup_password))
+            .and_then(|r| {
+                log_event(svc.db_path(), "INFO", "BACKUP", "Backup password set");
+                Ok(serde_json::to_value(r)?)
+            }),
         (Method::Post, "/api/backups/restore") => read_json::<RestoreBackupRequest>(&mut req)
             .and_then(|b| {
                 let name = b.filename.clone();
-                svc.restore_database(&token, &b.filename, &b.password)
+                svc.restore_database_with(&token, &b.filename, &b.password, b.backup_password.as_deref())
                     .map(|pre_path| {
                         log_event(
                             svc.db_path(),

@@ -114,6 +114,9 @@ pub struct InitialSetupRequest {
     pub admin_username: String,
     pub admin_display_name: String,
     pub admin_password: String,
+    /// Lets the shop's backups be opened on another computer.
+    #[serde(default)]
+    pub backup_password: String,
 }
 
 fn default_prefix() -> String {
@@ -138,6 +141,19 @@ pub struct StoreSettings {
     pub require_refund_password: bool,
     pub allow_negative_stock: bool,
     pub upi_id: String,
+    /// Largest share of a bill's list price a cashier may take off. 100 = no limit.
+    #[serde(default = "no_discount_limit")]
+    pub cashier_max_discount_percent: f64,
+    /// Whether a cashier may make a No GST bill or switch prices between with and without GST.
+    #[serde(default = "default_true")]
+    pub cashier_can_change_gst: bool,
+    /// Minutes without use before the screen asks for the password again. 0 = never.
+    #[serde(default)]
+    pub auto_lock_minutes: i64,
+}
+
+fn no_discount_limit() -> f64 {
+    100.0
 }
 
 impl StoreSettings {
@@ -160,6 +176,9 @@ impl StoreSettings {
             require_refund_password: true,
             allow_negative_stock: false,
             upi_id: String::new(),
+            cashier_max_discount_percent: 100.0,
+            cashier_can_change_gst: true,
+            auto_lock_minutes: 0,
         }
     }
 
@@ -169,7 +188,7 @@ impl StoreSettings {
             store_name: "Shree Mart Retail (Demo)".to_string(),
             store_address: "14 MG Road, Indiranagar, Bengaluru - 560038".to_string(),
             store_phone: "+91 98765 43210".to_string(),
-            gstin: "29ABCDE1234F1Z5".to_string(),
+            gstin: "29ABCDE1234F1ZW".to_string(),
             state_code: "29".to_string(),
             state_name: "Karnataka".to_string(),
             currency_symbol: "Rs.".to_string(),
@@ -182,6 +201,9 @@ impl StoreSettings {
             require_refund_password: true,
             allow_negative_stock: false,
             upi_id: "shreemart@upi".to_string(),
+            cashier_max_discount_percent: 100.0,
+            cashier_can_change_gst: true,
+            auto_lock_minutes: 0,
         }
     }
 
@@ -218,6 +240,9 @@ impl StoreSettings {
             if self.allow_negative_stock { "true" } else { "false" }.into(),
         );
         m.insert("upi_id".into(), self.upi_id.clone());
+        m.insert("cashier_max_discount_percent".into(), self.cashier_max_discount_percent.to_string());
+        m.insert("cashier_can_change_gst".into(), self.cashier_can_change_gst.to_string());
+        m.insert("auto_lock_minutes".into(), self.auto_lock_minutes.to_string());
         m
     }
 
@@ -250,6 +275,9 @@ impl StoreSettings {
             require_refund_password: get_bool("require_refund_password", d.require_refund_password),
             allow_negative_stock: get_bool("allow_negative_stock", d.allow_negative_stock),
             upi_id: get("upi_id", &d.upi_id),
+            cashier_max_discount_percent: get("cashier_max_discount_percent", "").parse().unwrap_or(100.0),
+            cashier_can_change_gst: get_bool("cashier_can_change_gst", d.cashier_can_change_gst),
+            auto_lock_minutes: get("auto_lock_minutes", "").parse().unwrap_or(0),
         }
     }
 }
@@ -265,7 +293,7 @@ pub struct Product {
     pub unit: String,
     pub price_paise: i64,
     pub cost_paise: i64,
-    /// GST rate in basis points: 0, 500 (5%), 1200 (12%), 1800 (18%), 2800 (28%)
+    /// GST rate in basis points: 0, 500 (5%), 1800 (18%), 4000 (40%), ...
     pub gst_rate_bps: i32,
     pub stock_qty: f64,
     pub low_stock_threshold: f64,
@@ -957,6 +985,9 @@ pub struct BackupConfig {
     pub retention_days: i64,
     pub last_date: String,
     pub last_status: String,
+    /// Whether backups can be opened on another computer.
+    #[serde(default)]
+    pub has_password: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -976,6 +1007,9 @@ fn default_retention_days() -> i64 {
 pub struct RestoreBackupRequest {
     pub filename: String,
     pub password: String,
+    /// Only for a backup made on another computer.
+    #[serde(default)]
+    pub backup_password: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -89,3 +89,84 @@ test('older records can be loaded past the first batch', async ({ page, login })
   await expect(foot).toContainText(/of 3[0-9][1-9]/);
   await expect(foot.locator('[data-tt=older]')).toHaveCount(0);
 });
+
+test('a filter can be picked from the list with the mouse, and the menu stays open', async ({ page, login }) => {
+  await login();
+  await addCustomers(page, 5);
+  await page.click('.nav-btn[data-view=customers]');
+  const controls = bar(page, 'customers-tbody');
+  await controls.locator('[data-tt=filter]').click();
+  await page.locator('[data-tt-filter="Balance Due"]').click();
+  await expect(controls.locator('.tt-menu')).toBeVisible();
+  await page.locator('.pop-option', { hasText: 'Balance due' }).click();
+  await expect(visibleRows(page, 'customers-tbody')).toHaveCount(3);
+  await expect(controls.locator('.tt-menu')).toBeVisible();
+  await page.locator('#view-customers h2').click();
+  await expect(controls.locator('.tt-menu')).toBeHidden();
+});
+
+test('page numbers jump to a page and keep the keyboard there', async ({ page, login }) => {
+  await login();
+  await addCustomers(page, 222); // 225 in all: 9 pages
+  await page.click('.nav-btn[data-view=customers]');
+  const foot = page.locator('#view-customers .tt-foot');
+  await expect(foot.locator('.tt-nums')).toHaveText('12345...9');
+  await foot.locator('[data-page="5"]').click();
+  await expect(foot).toContainText('101-125 of 225');
+  await expect(foot.locator('.tt-nums')).toHaveText('1...456...9');
+  await expect(foot.locator('[data-page="5"]')).toBeFocused();
+  await expect(foot.locator('[aria-current=page]')).toHaveText('5');
+  await foot.locator('[data-page="9"]').press('Enter');
+  await expect(foot.locator('[data-tt=next]')).toBeDisabled();
+  await expect(visibleRows(page, 'customers-tbody')).toHaveCount(25);
+});
+
+test('clicking a column name sorts the whole list, then the other way, then not at all', async ({ page, login }) => {
+  await login();
+  await page.evaluate(async () => {
+    for (let i = 1; i <= 30; i++) {
+      await window.PosApi.upsertCustomer({
+        name: 'Bulk ' + i, phone: '', email: '', gstin: '', state_code: '29', address: '',
+        opening_balance_paise: i * 100000, opening_balance_date: '',
+      });
+    }
+  });
+  await page.click('.nav-btn[data-view=customers]');
+  const rows = visibleRows(page, 'customers-tbody');
+  await expect(rows).toHaveCount(25);
+  const usual = await rows.first().innerText();
+  const due = page.locator('#view-customers th', { hasText: 'Balance Due' });
+
+  await due.locator('.tt-sort').click();
+  await expect(due).toHaveAttribute('aria-sort', 'ascending');
+  await expect(rows.first()).toContainText('Rs. 0.00');
+  await expect(rows.nth(3)).toContainText('Rs. 1,000.00');
+  await due.locator('.tt-sort').click();
+  await expect(rows.first()).toContainText('Rs. 30,000.00'); // from what was the second page
+  await expect(rows.nth(21)).toContainText('Rs. 9,000.00'); // as an amount, not as text
+
+  await bar(page, 'customers-tbody').locator('[data-tt=refresh]').click();
+  await expect(rows.first()).toContainText('Rs. 30,000.00');
+  await rows.first().locator('[data-edit-cust]').click(); // the row still opens its own customer
+  await expect(page.locator('#mc-name')).toHaveValue('Bulk 30');
+  await page.keyboard.press('Escape');
+
+  await due.locator('.tt-sort').click();
+  await expect(due).not.toHaveAttribute('aria-sort', /./);
+  expect(await rows.first().innerText()).toBe(usual);
+  await expect(page.locator('#view-customers th', { hasText: 'Actions' }).locator('.tt-sort')).toHaveCount(0);
+});
+
+test('names with numbers sort in counting order', async ({ page, login }) => {
+  await login();
+  await page.evaluate(async () => {
+    for (const name of ['Shop 10', 'Shop 9', 'shop 1']) {
+      await window.PosApi.upsertCustomer({ name, phone: '', email: '', gstin: '', state_code: '29', address: '', opening_balance_paise: 0, opening_balance_date: '' });
+    }
+  });
+  await page.click('.nav-btn[data-view=customers]');
+  await page.fill('#cust-search', 'shop');
+  await expect(visibleRows(page, 'customers-tbody')).toHaveCount(3);
+  await page.locator('#view-customers .tt-sort', { hasText: 'Name' }).click();
+  await expect(page.locator('#customers-tbody tr td:first-child')).toHaveText([/shop 1/, /Shop 9/, /Shop 10/]);
+});
