@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en-IN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tilvo Smart Bills: offline GST billing for Windows</title>
+<meta name="description" content="GST billing, stock and daily reports for Indian retail shops. Works without internet on Windows 7 to 11, 32-bit and 64-bit.">
+<meta name="theme-color" content="#10352b">
+<link rel="canonical" href="https://hariprasath-jd.github.io/tilvo-smart-bills/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Tilvo Smart Bills">
+<meta property="og:description" content="GST billing, stock and daily reports that work without internet, on Windows 7 to 11.">
+<meta property="og:url" content="https://hariprasath-jd.github.io/tilvo-smart-bills/">
+<meta property="og:image" content="https://hariprasath-jd.github.io/tilvo-smart-bills/assets/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/icon.png">
+<style>
+/* Plain CSS that Chromium 109 (the last one on Windows 7) understands. Nothing is loaded from other sites. */
+:root{color-scheme:light;--deep:#10352b;--green:#0a7f5f;--mint:#dcf3e9;--ink:#18181b;--ink2:#46464e;--grey:#f1f3f2;--line:#dfe4e1}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+body{margin:0;background:#fff;color:var(--ink);font:17px/1.55 "Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;overflow-x:hidden}
+img{max-width:100%;height:auto;display:block}
+h1,h2,h3{line-height:1.12;margin:0;font-weight:700;letter-spacing:-.015em}
+h1{font-size:clamp(34px,5vw,56px)}h2{font-size:clamp(27px,3.2vw,40px)}h3{font-size:20px}
+p{margin:0;max-width:66ch}a{color:var(--green)}
+ul{margin:0;padding:0;list-style:none}
+.in{max-width:1200px;margin:auto;padding:0 max(5vw,18px)}
+section{padding:clamp(48px,7vw,96px) 0}
+:focus-visible{outline:3px solid #f5b942;outline-offset:3px;border-radius:6px}
+.skip{position:absolute;left:-999px}.skip:focus{left:12px;top:12px;background:#fff;padding:10px 14px;z-index:9}
+.top{background:var(--deep);color:#fff;position:relative;z-index:1;overflow-x:clip}
+nav.in{display:flex;flex-wrap:wrap;align-items:center;gap:4px 26px;padding-top:18px;padding-bottom:18px}
+nav b{display:flex;align-items:center;gap:10px;font-size:18px;margin-right:auto}
+nav a{color:#dcece5;text-decoration:none;padding:9px 0}nav a:hover{text-decoration:underline}
+.hero{padding-top:clamp(30px,5vw,64px)}
+.hero .say{max-width:760px}
+.hero p{margin-top:18px;font-size:19px;color:#cfe2d9}
+.btns{display:flex;flex-wrap:wrap;gap:12px;margin:28px 0 14px}
+.btn{display:inline-flex;align-items:center;min-height:50px;padding:0 26px;border-radius:25px;font-weight:600;text-decoration:none;background:var(--green);color:#fff}
+.btn:hover{background:#086c51}
+.top .btn{background:#fff;color:var(--deep)}.top .btn:hover{background:var(--mint)}
+.top .btn.alt{background:transparent;color:#fff;box-shadow:inset 0 0 0 2px #6f9a89}.top .btn.alt:hover{background:#1b4a3d}
+.hero .small{font-size:15px;margin:0;color:#b9d3c8}
+.stage{position:relative;margin-top:clamp(32px,4vw,56px);padding-right:15%}
+.stage .screen{border-radius:14px 14px 0 0;width:100%;box-shadow:0 0 0 1px #2c5c4d}
+.paper{position:absolute;right:0;bottom:-4%;width:27%;filter:drop-shadow(0 16px 22px rgba(0,0,0,.38))}
+.paper img{width:100%;clip-path:polygon(0 0,100% 0,100% 98%,95% 100%,90% 98%,85% 100%,80% 98%,75% 100%,70% 98%,65% 100%,60% 98%,55% 100%,50% 98%,45% 100%,40% 98%,35% 100%,30% 98%,25% 100%,20% 98%,15% 100%,10% 98%,5% 100%,0 98%)}
+.facts ul{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:26px 36px}
+.facts{padding:clamp(34px,4vw,52px) 0}
+.facts b{display:block;font-size:24px;line-height:1.2;color:var(--green);margin-bottom:4px}
+.facts li{color:var(--ink2)}
+.split{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(28px,5vw,72px);align-items:center}
+.split.flip{grid-template-columns:minmax(0,7fr) minmax(0,5fr)}
+.split p{margin-top:14px;color:var(--ink2)}
+.ticks{margin-top:22px;display:grid;gap:12px}
+.ticks li{padding-left:30px;position:relative}
+.ticks li::before{content:"";position:absolute;left:4px;top:.38em;width:7px;height:12px;border:solid var(--green);border-width:0 3px 3px 0;transform:rotate(42deg)}
+.shot{border-radius:14px;box-shadow:0 0 0 1px var(--line),0 18px 44px rgba(16,53,43,.14)}
+.grey{background:var(--grey)}
+.mint{background:var(--mint)}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:30px clamp(28px,4vw,56px);margin-top:36px}
+.three p{margin-top:8px;color:#33473f}
+.get{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;margin-top:34px}
+.card{background:#fff;border-radius:18px;padding:clamp(22px,3vw,34px);box-shadow:0 0 0 1px var(--line)}
+.card p{margin:10px 0 22px;color:var(--ink2)}
+.card .btn{width:100%;justify-content:center;text-align:center;margin-bottom:10px}
+.card .btn.alt{background:var(--mint);color:#07563f}.card .btn.alt:hover{background:#c5e9da}
+.card .zip{font-size:15px;margin:8px 0 0}
+.note{margin-top:22px;color:var(--ink2)}
+ol{margin:34px 0 0;padding:0;list-style:none;counter-reset:n;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:30px clamp(28px,4vw,56px)}
+ol li{counter-increment:n;color:var(--ink2)}
+ol li::before{content:counter(n);display:grid;place-items:center;width:42px;height:42px;border-radius:50%;background:var(--deep);color:#fff;font-weight:700;margin-bottom:14px}
+ol h3{color:var(--ink);margin-bottom:6px}
+details{border-top:1px solid var(--line);padding:4px 0}details:last-child{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;font-weight:600;padding:15px 0;font-size:18px}
+details p{padding:0 0 18px;color:var(--ink2);max-width:75ch}
+.faq{margin-top:26px}
+footer{background:var(--deep);color:#cfe2d9;padding:40px 0}
+footer .in{display:flex;flex-wrap:wrap;gap:10px 28px;align-items:center}
+footer span{margin-right:auto}footer a{color:#fff;padding:8px 0}
+@media(max-width:900px){.facts ul{grid-template-columns:repeat(2,minmax(0,1fr))}.split,.split.flip,.three,.get,ol{grid-template-columns:minmax(0,1fr)}.split.flip>img{order:2}}
+@media(max-width:600px){nav b{width:100%}.stage{padding-right:0}.stage .screen{width:175%;max-width:none}.paper{width:46%;right:-6px;bottom:-7%}.btns .btn{width:100%;justify-content:center}.facts b{font-size:20px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="top">
+  <nav class="in" aria-label="Main">
+    <b><img src="assets/icon.png" alt="" width="36" height="36">Tilvo Smart Bills</b>
+    <a href="#features">Features</a><a href="#download">Download</a><a href="#help">Help</a>
+    <a href="https://github.com/hariprasath-jd/tilvo-smart-bills">GitHub</a>
+  </nav>
+  <header class="hero in">
+    <div class="say">
+      <h1>GST billing that keeps working without internet</h1>
+      <p>Tilvo Smart Bills handles billing, stock, customer credit and daily GST reports on one shop computer, even an old Windows 7 PC.</p>
+      <div class="btns">
+        <a class="btn" href="#download">Download for Windows</a>
+        <a class="btn alt" href="#demo">Try the demo first</a>
+      </div>
+      <p class="small">Windows 7 SP1, 8.1, 10 and 11, both 32-bit and 64-bit</p>
+    </div>
+    <div class="stage">
+      <img class="screen" src="assets/billing.webp" srcset="assets/billing-small.webp 900w, assets/billing.webp 1640w" sizes="(max-width:600px) 175vw, 1000px" width="1640" height="922" alt="Billing screen with product tiles on the left and the current bill, GST split and total of Rs. 1,070 on the right">
+      <div class="paper"><img src="assets/receipt.webp" width="600" height="1032" alt="The same bill as an 80 mm receipt, with CGST, SGST and an HSN table"></div>
+    </div>
+  </header>
+</div>
+
+<main id="main">
+<section class="facts" aria-label="In short"><div class="in"><ul>
+  <li><b>One small file</b>About 8 MB. Nothing else to install.</li>
+  <li><b>Your data stays with you</b>Kept encrypted on your own computer.</li>
+  <li><b>58 mm, 80 mm and A4</b>Print receipts or full tax invoices.</li>
+  <li><b>Scanner ready</b>Works with USB barcode scanners.</li>
+</ul></div></section>
+
+<section class="grey" id="features"><div class="in split">
+  <div>
+    <h2>The GST report is ready when you close the shop</h2>
+    <p>See sales, tax and cash for a day, a month or a year, then export it for your accountant.</p>
+    <ul class="ticks">
+      <li>GST slab and HSN summaries</li>
+      <li>CGST and SGST, or IGST, chosen from the customer’s state</li>
+      <li>Cash, UPI, card and bank totals</li>
+      <li>Day-end close that locks a finished day</li>
+    </ul>
+  </div>
+  <img class="shot" loading="lazy" src="assets/reports.webp" width="1640" height="922" alt="Daily sales and GST report with gross sales, GST collected, payment split and GST slab table">
+</div></section>
+
+<section><div class="in split flip">
+  <img class="shot" loading="lazy" src="assets/inventory.webp" width="1640" height="922" alt="Inventory list with HSN codes, prices, GST rates and low stock labels">
+  <div>
+    <h2>Know what is on the shelf</h2>
+    <p>Every sale, return and delivery changes the stock count, and each change is kept in a history you can check.</p>
+    <ul class="ticks">
+      <li>Low stock warnings</li>
+      <li>Stock-in from suppliers, with payments still due</li>
+      <li>Load and save product lists as CSV files</li>
+      <li>Selling more than you have is blocked, unless you allow it</li>
+    </ul>
+  </div>
+</div></section>
+
+<section class="mint"><div class="in">
+  <h2>Made for a busy counter</h2>
+  <div class="three">
+    <div><h3>Hold a bill</h3><p>Press F4 to park a bill, serve the next customer, and pick it up again from the same screen.</p></div>
+    <div><h3>Split or part payment</h3><p>Take cash, UPI, card or a mix. Let regular customers pay later and collect in instalments.</p></div>
+    <div><h3>Returns done properly</h3><p>Take back one item or the whole bill. Stock is corrected and a numbered credit note is made.</p></div>
+    <div><h3>Sell by weight</h3><p>Enter exact weights for loose goods in kg, g, L or ml.</p></div>
+    <div><h3>Staff see only their part</h3><p>Cashiers make bills. Cost prices, reports and settings stay with the owner.</p></div>
+    <div><h3>Shift and expense records</h3><p>Count the cash drawer at the end of a shift, and keep rent, salaries and other costs in one place.</p></div>
+  </div>
+</div></section>
+
+<section class="grey" id="download"><div class="in">
+  <h2>Download the latest version</h2>
+  <div class="get">
+    <div class="card">
+      <h3>For your shop</h3>
+      <p>Starts empty and helps you set up your shop name, GSTIN and owner account.</p>
+      <a class="btn" href="https://github.com/hariprasath-jd/tilvo-smart-bills/releases/latest/download/TilvoSmartBills.exe">Download for 64-bit Windows</a>
+      <a class="btn alt" href="https://github.com/hariprasath-jd/tilvo-smart-bills/releases/latest/download/TilvoSmartBills-x86.exe">Download for 32-bit Windows</a>
+      <p class="zip">If your browser blocks the file, use the ZIP: <a href="https://github.com/hariprasath-jd/tilvo-smart-bills/releases/latest/download/TilvoSmartBills-win7-x64.zip">64-bit</a> or <a href="https://github.com/hariprasath-jd/tilvo-smart-bills/releases/latest/download/TilvoSmartBills-win7-x86.zip">32-bit</a>.</p>
+    </div>
+    <div class="card" id="demo">
+      <h3>Demo with sample products</h3>
+      <p>Keeps its own separate data, so it never touches your real bills. Sign in as <strong>admin</strong> with password <strong>admin123</strong>.</p>
+      <a class="btn" href="https://github.com/hariprasath-jd/tilvo-smart-bills/releases/latest/download/TilvoSmartBills-Demo.exe">Demo for 64-bit Windows</a>
+      <a class="btn alt" href="https://github.com/hariprasath-jd/tilvo-smart-bills/releases/latest/download/TilvoSmartBills-Demo-x86.exe">Demo for 32-bit Windows</a>
+      <p class="zip">ZIP files: <a href="https://github.com/hariprasath-jd/tilvo-smart-bills/releases/latest/download/TilvoSmartBills-Demo-win7-x64.zip">64-bit</a> or <a href="https://github.com/hariprasath-jd/tilvo-smart-bills/releases/latest/download/TilvoSmartBills-Demo-win7-x86.zip">32-bit</a>.</p>
+    </div>
+  </div>
+  <p class="note">Pictures on this page show version 3.0. <a href="https://github.com/hariprasath-jd/tilvo-smart-bills/releases">See all versions and what changed</a>.</p>
+</div></section>
+
+<section><div class="in">
+  <h2>Start billing in three steps</h2>
+  <ol>
+    <li><h3>Open the downloaded file</h3>There is no installer. The app adds shortcuts to your desktop and Start menu.</li>
+    <li><h3>Set up your shop</h3>Enter your shop details and choose the owner’s password.</li>
+    <li><h3>Add your products</h3>Type them in, or load your list from a CSV file.</li>
+  </ol>
+</div></section>
+
+<section class="grey" id="help"><div class="in">
+  <h2>Common questions</h2>
+  <div class="faq">
+    <details><summary>Do I need 32-bit or 64-bit?</summary><p>Most computers need 64-bit. To check, right-click Computer or This PC, choose Properties and look for System type.</p></details>
+    <details><summary>Windows shows a warning when I open it. Why?</summary><p>The app is not signed with a paid certificate, so Windows may say the publisher is unknown. Only continue if you downloaded it from this page or from the project’s GitHub releases.</p></details>
+    <details><summary>When does it use the internet?</summary><p>Billing, printing and reports never need it. The app goes online to check for updates and to send feedback or an error report.</p></details>
+    <details><summary>Where is my data, and is it backed up?</summary><p>It is in an encrypted file on your computer, and a backup is made every day. Set the backup folder to a USB or second drive, so a broken disk cannot take both.</p></details>
+    <details><summary>Can I update without losing my bills?</summary><p>Yes. The app moves data from earlier versions by itself and keeps the original file. Make a backup before any big update all the same.</p></details>
+    <details><summary>Something is not working. Where do I ask?</summary><p>Send it from Settings, Feedback inside the app, or <a href="https://github.com/hariprasath-jd/tilvo-smart-bills/issues">open an issue on GitHub</a>. Issues are public, so leave out customer details and bills.</p></details>
+  </div>
+</div></section>
+</main>
+
+<footer><div class="in">
+  <span>Tilvo Smart Bills</span>
+  <a href="#download">Download</a>
+  <a href="https://github.com/hariprasath-jd/tilvo-smart-bills">Source on GitHub</a>
+  <a href="https://github.com/hariprasath-jd/tilvo-smart-bills/issues">Report a problem</a>
+</div></footer>
+</body>
+</html>
