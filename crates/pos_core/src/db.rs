@@ -932,6 +932,8 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
     conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('backup_auto_enabled', 'true')", [])?;
     conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('backup_retention_days', '30')", [])?;
     conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('hold_seq', '0')", [])?;
+    // Reports went to GitHub up to 2.0.x. The token for that is of no more use, so it is not kept.
+    conn.execute("DELETE FROM settings WHERE key = 'issue_github_token'", [])?;
     conn.execute(
         "INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', ?1)",
         params![CURRENT_SCHEMA_VERSION],

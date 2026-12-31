@@ -243,14 +243,6 @@ struct OpenReleaseReq {
     url: String,
 }
 
-#[derive(Deserialize)]
-struct IssueTokenReq {
-    #[serde(default)]
-    token: String,
-    #[serde(default)]
-    clear: bool,
-}
-
 fn scrub_sensitive_text(raw: &str) -> String {
     let mut s = raw.to_string();
     for var in ["USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "USERNAME", "USER"] {
@@ -299,7 +291,7 @@ fn collect_system_info() -> String {
     )
 }
 
-/// Reports can end up on a public GitHub page. A failed sign-in even logs whatever was typed as the
+/// Reports leave the shop by mail. A failed sign-in even logs whatever was typed as the
 /// username, sometimes a password, so the rest of such a line is dropped rather than parsed.
 fn hide_usernames(log: &str) -> String {
     const MARKERS: [&str; 4] = ["(user=", "(owner=", " submitted by ", " cleared by "];
@@ -312,90 +304,56 @@ fn hide_usernames(log: &str) -> String {
         .join("\n")
 }
 
-fn format_error_issue_body(report: &ErrorReportEntry) -> String {
-    let mut body = String::new();
-    body.push_str("### Unhandled Exception Report\n\n");
-    body.push_str(&format!("- **Source:** `{}`\n", report.source));
-    body.push_str(&format!("- **Reported At:** {}\n\n", report.created_at));
-    body.push_str("#### Exception Message\n```\n");
-    body.push_str(&scrub_sensitive_text(&report.exception_msg));
-    body.push_str("\n```\n\n");
-    if !report.stack_or_context.trim().is_empty() {
-        body.push_str("#### Stack / Context\n```\n");
-        body.push_str(&scrub_sensitive_text(&report.stack_or_context));
-        body.push_str("\n```\n\n");
-    }
-    body.push_str("#### System Information\n```\n");
-    body.push_str(&scrub_sensitive_text(&report.system_info));
-    body.push_str("\n```\n\n");
-    if !report.log_excerpt.trim().is_empty() {
-        body.push_str("#### Recent Logs (Last 80 lines, scrubbed)\n```\n");
-        body.push_str(&scrub_sensitive_text(&hide_usernames(&report.log_excerpt)));
-        body.push_str("\n```\n");
-    }
+/// The mail text of a report. Plain sections, so that a person or an assistant can read it.
+fn report_mail_body(report: &ErrorReportEntry) -> String {
+    let mut body = format!("Reported at: {}\nReported by: {}\n", report.created_at, report.source);
+    let mut section = |name: &str, text: &str| {
+        if !text.trim().is_empty() {
+            body.push_str(&format!("\n== {} ==\n{}\n", name, scrub_sensitive_text(text.trim())));
+        }
+    };
+    section("What happened", &report.exception_msg);
+    section("Where in the app", &report.stack_or_context);
+    section("System", &report.system_info);
+    section("Last log lines", &hide_usernames(&report.log_excerpt));
     body
 }
 
-fn is_permanent_http_4xx(err_msg: &str) -> bool {
-    err_msg.contains("HTTP 401")
-        || err_msg.contains("HTTP 403")
-        || err_msg.contains("HTTP 404")
-        || err_msg.contains("HTTP 422")
+/// Stays the same however often a report is tried.
+fn report_mail_id(report: &ErrorReportEntry) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (report.id, &report.created_at, &report.title, &report.exception_msg, &report.system_info).hash(&mut h);
+    format!("{:016x}", h.finish())
 }
 
 fn try_deliver_error_report(svc: &PosService, report: &ErrorReportEntry) -> ErrorReportEntry {
-    let (repo, token) = svc.load_issue_token_internal();
-    let body = format_error_issue_body(report);
-    match updater::submit_github_issue(&repo, &token, &report.title, &body) {
-        updater::IssueSubmitOutcome::Sent(issue_url) => {
-            log_event(
-                svc.db_path(),
-                "INFO",
-                "ERROR_REPORT",
-                &format!("Submitted GitHub issue for report #{}: {}", report.id, issue_url),
-            );
-            svc.update_error_report_delivery(report.id, "sent", "", &issue_url, true)
-                .unwrap_or_else(|_| report.clone())
-        }
-        updater::IssueSubmitOutcome::NeedsManualBrowser(manual_url) => {
-            log_event(
-                svc.db_path(),
-                "INFO",
-                "ERROR_REPORT",
-                &format!("Stored report #{} locally (no API token configured; pre-filled GitHub URL ready)", report.id),
-            );
-            svc.update_error_report_delivery(
-                report.id,
-                "manual",
-                "Online, no GitHub API token configured - click Open GitHub Issue to submit directly.",
-                &manual_url,
-                true,
-            )
-            .unwrap_or_else(|_| report.clone())
-        }
-        updater::IssueSubmitOutcome::Offline(msg) => {
-            log_event(
-                svc.db_path(),
-                "WARN",
-                "ERROR_REPORT",
-                &format!("Report #{} queued for retry (offline): {}", report.id, msg),
-            );
-            svc.update_error_report_delivery(report.id, "pending", &msg, "", true)
-                .unwrap_or_else(|_| report.clone())
-        }
-        updater::IssueSubmitOutcome::Failed(msg) => {
-            let next_status = if is_permanent_http_4xx(&msg) { "failed" } else { "pending" };
-            log_event(
-                svc.db_path(),
-                "ERROR",
-                "ERROR_REPORT",
-                &format!("Report #{} submission failed ({}): {}", report.id, next_status, msg),
-            );
-            svc.update_error_report_delivery(report.id, next_status, &msg, "", true)
-                .unwrap_or_else(|_| report.clone())
-        }
+    let kind = if report.source == FEEDBACK_SOURCE { "feedback" } else { "crash" };
+    let outcome =
+        updater::send_report(&report_mail_id(report), kind, &scrub_sensitive_text(&report.title), &report_mail_body(report));
+    // Waiting for a connection or for tomorrow does not use up a try.
+    let (status, why, counts) = match outcome {
+        updater::ReportOutcome::Sent => ("sent", String::new(), true),
+        updater::ReportOutcome::Later(why) | updater::ReportOutcome::Offline(why) => ("pending", why, false),
+        updater::ReportOutcome::Failed(why) => ("pending", why, true),
+    };
+    let (level, text) = match status {
+        "sent" => ("INFO", format!("Report #{} was sent", report.id)),
+        _ => ("WARN", format!("Report #{} is saved and not sent yet: {}", report.id, why)),
+    };
+    // Trying every few minutes must not fill the log with the same line.
+    if report.last_error != why || status == "sent" {
+        log_event(svc.db_path(), level, "ERROR_REPORT", &text);
+    } else if !counts {
+        return report.clone();
     }
+    svc.update_error_report_delivery(report.id, status, &why, counts).unwrap_or_else(|_| report.clone())
 }
+
+/// `source` of reports that come from Settings, Feedback.
+const FEEDBACK_SOURCE: &str = "feedback";
+/// `source` of crashes found at the next start, which nobody has agreed to send yet.
+const CRASH_SOURCE: &str = "backend";
 
 const HTML_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
@@ -1418,6 +1376,21 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Post, "/api/feedback/submit") => read_json::<SubmitFeedbackRequest>(&mut req)
             .and_then(|b| svc.submit_feedback(&token, b))
             .and_then(|r| {
+                // Sent by the report queue within a few minutes. The feedback itself is already saved.
+                if svc.pending_error_reports(50).map_or(false, |v| v.len() < 50) {
+                    let _ = svc.create_error_report(
+                        Some(&token),
+                        CreateErrorReportRequest {
+                            title: format!("{}: {}", r.kind, r.title),
+                            exception_msg: r.description.clone(),
+                            stack_or_context: format!("Screen: {}", r.page_context),
+                            source: FEEDBACK_SOURCE.into(),
+                            system_info: collect_system_info(),
+                            log_excerpt: String::new(),
+                            submit_now: false,
+                        },
+                    );
+                }
                 log_event(
                     svc.db_path(),
                     "INFO",
@@ -1491,13 +1464,7 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Get, "/api/errors/reports") => svc
             .list_error_reports(&token)
             .map(|r| {
-                let (repo, eff_tok) = svc.load_issue_token_internal();
-                let has_token = !eff_tok.is_empty() || env::var("POS_GITHUB_ISSUE_TOKEN").map(|v| !v.trim().is_empty()).unwrap_or(false);
-                json!({
-                    "repo": repo,
-                    "has_issue_token": has_token,
-                    "reports": r,
-                })
+                json!({ "can_send": updater::report_url().is_some(), "reports": r })
             }),
         (Method::Post, "/api/errors/retry") => read_json::<IdReq>(&mut req)
             .and_then(|b| {
@@ -1508,35 +1475,6 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
         (Method::Post, "/api/errors/delete") => read_json::<IdReq>(&mut req)
             .and_then(|b| svc.delete_error_report(&token, b.id))
             .map(|_| json!({ "ok": true })),
-        (Method::Post, "/api/errors/open-url") => read_json::<OpenReleaseReq>(&mut req)
-            .and_then(|b| {
-                let _ = svc.get_session(&token)?;
-                updater::open_github_issue_url(&b.url).map_err(PosError::Validation)?;
-                Ok(json!({ "ok": true }))
-            }),
-        (Method::Post, "/api/errors/save-token") => read_json::<IssueTokenReq>(&mut req)
-            .and_then(|b| {
-                let _su = svc.require_super_admin_token(&token)?;
-                let cur = svc.get_update_config(&token)?;
-                let req_save = SaveUpdateConfigRequest {
-                    repo: cur.repo,
-                    auto_check: cur.auto_check,
-                    github_token: None,
-                    clear_token: false,
-                    issue_github_token: if b.clear { None } else { Some(b.token) },
-                    clear_issue_token: b.clear,
-                    skipped_version: None,
-                };
-                let saved = svc.save_update_config(&token, req_save)?;
-                log_event(
-                    svc.db_path(),
-                    "INFO",
-                    "ERROR_REPORT",
-                    if b.clear { "Cleared GitHub issue reporting token" } else { "Saved GitHub issue reporting token" },
-                );
-                Ok(json!({ "ok": true, "has_issue_token": saved.has_issue_token }))
-            }),
-
         (Method::Get, "/api/logs") => svc.require_super_admin_token(&token).map(|_| {
             let max_lines: usize = query
                 .get("lines")
@@ -1593,8 +1531,6 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 b.repo = current.repo;
                 b.github_token = None;
                 b.clear_token = false;
-                b.issue_github_token = None;
-                b.clear_issue_token = false;
                 svc.save_update_config(&token, b)
             })
             .map(|_| build_update_status(ctx, true)),
@@ -2260,7 +2196,7 @@ fn main() {
                             ),
                             exception_msg: scrub_sensitive_text(trimmed),
                             stack_or_context: "Ingested from lock-free crash.log on startup".to_string(),
-                            source: "backend".to_string(),
+                            source: CRASH_SOURCE.to_string(),
                             system_info: collect_system_info(),
                             log_excerpt: read_recent_log_tail(&db_path, 80),
                             submit_now: false,
@@ -2315,21 +2251,15 @@ fn main() {
                 if let Some(Ok(pending)) =
                     guarded(&err_log, "error report queue", || svc_err.pending_error_reports(10))
                 {
-                    if !pending.is_empty() && updater::check_internet_connected() {
-                        log_event(
-                            &err_log,
-                            "INFO",
-                            "ERROR_REPORT",
-                            &format!("Internet connected - retrying {} queued error report(s)", pending.len()),
-                        );
-                        for report in pending {
-                            let updated = guarded(&err_log, "error report delivery", || {
-                                try_deliver_error_report(&svc_err, &report)
-                            });
-                            // If still manual (no token), don't loop forever
-                            if updated.map_or(true, |u| u.status == "manual") {
-                                break;
-                            }
+                    for report in pending {
+                        if report.source == CRASH_SOURCE && report.last_error.is_empty() {
+                            let _ = svc_err.update_error_report_delivery(report.id, "manual", "Waiting for someone to press Send", false);
+                            continue;
+                        }
+                        let updated =
+                            guarded(&err_log, "error report delivery", || try_deliver_error_report(&svc_err, &report));
+                        if updated.map_or(true, |u| u.status != "sent") {
+                            break;
                         }
                     }
                 }

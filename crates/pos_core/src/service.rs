@@ -1533,40 +1533,16 @@ impl PosService {
         let auto_raw = get_key("update_auto_check");
         let auto_check = !matches!(auto_raw.trim(), "false" | "0");
         let token = get_key("update_github_token").trim().to_string();
-        let issue_token = get_key("issue_github_token").trim().to_string();
         let skipped_version = get_key("update_skipped_version").trim().to_string();
         let last_checked = get_key("update_last_checked").trim().to_string();
         let cfg = UpdateConfig {
             repo,
             auto_check,
             has_token: !token.is_empty(),
-            has_issue_token: !issue_token.is_empty(),
             skipped_version,
             last_checked,
         };
         (cfg, token)
-    }
-
-    pub fn load_issue_token_internal(&self) -> (String, String) {
-        let conn = self.lock();
-        let get_key = |k: &str| -> String {
-            conn.query_row("SELECT value FROM settings WHERE key = ?", [k], |r| r.get(0))
-                .unwrap_or_default()
-        };
-        let repo_raw = get_key("update_repo");
-        let repo = if repo_raw.trim().is_empty() {
-            "hariprasath-jd/tilvo-smart-bills".to_string()
-        } else {
-            repo_raw.trim().to_string()
-        };
-        let issue_tok = get_key("issue_github_token").trim().to_string();
-        let upd_tok = get_key("update_github_token").trim().to_string();
-        let token = if !issue_tok.is_empty() {
-            issue_tok
-        } else {
-            upd_tok
-        };
-        (repo, token)
     }
 
     fn validate_update_repo(raw: &str) -> PosResult<String> {
@@ -1631,20 +1607,6 @@ impl PosService {
             if !trimmed.is_empty() {
                 tx.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('update_github_token', ?)",
-                    [trimmed],
-                )?;
-            }
-        }
-        if req.clear_issue_token {
-            tx.execute(
-                "INSERT OR REPLACE INTO settings (key, value) VALUES ('issue_github_token', '')",
-                [],
-            )?;
-        } else if let Some(new_tok) = req.issue_github_token {
-            let trimmed = new_tok.trim();
-            if !trimmed.is_empty() {
-                tx.execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('issue_github_token', ?)",
                     [trimmed],
                 )?;
             }
@@ -6960,7 +6922,6 @@ impl PosService {
             "update_skipped_version",
             "update_repo",
             "update_github_token",
-            "issue_github_token",
         ];
         let mut preserved: Vec<(String, String)> = Vec::new();
         for k in preserved_keys {
@@ -7420,7 +7381,6 @@ impl PosService {
         id: i64,
         status: &str,
         last_error: &str,
-        issue_url: &str,
         increment_attempt: bool,
     ) -> PosResult<ErrorReportEntry> {
         let mut conn = self.lock();
@@ -7434,10 +7394,9 @@ impl PosService {
              SET status = ?1,
                  attempts = attempts + ?2,
                  last_error = ?3,
-                 issue_url = CASE WHEN ?4 != '' THEN ?4 ELSE issue_url END,
-                 sent_at = COALESCE(?5, sent_at)
-             WHERE id = ?6",
-            params![status, inc, err_trim, issue_url, sent_at, id],
+                 sent_at = COALESCE(?4, sent_at)
+             WHERE id = ?5",
+            params![status, inc, err_trim, sent_at, id],
         )?;
         tx.commit()?;
         self.persist_or_reload(&mut conn)?;

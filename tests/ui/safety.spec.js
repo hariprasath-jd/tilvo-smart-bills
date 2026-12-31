@@ -60,3 +60,20 @@ test('report window blocks the app and hands focus back', async ({ page, login }
   await expect(page.locator('#error-report-overlay')).toHaveCount(0);
   expect(await page.evaluate(() => document.getElementById('app-shell').inert)).toBe(false);
 });
+
+test('problem reports and feedback are saved when they cannot be sent yet', async ({ page, login }) => {
+  await login();
+  await page.evaluate(() => setTimeout(() => { throw new Error('boom'); }, 0));
+  await page.getByRole('button', { name: 'Report', exact: true }).click();
+  await expect(page.locator('#error-report-overlay')).toContainText('by email');
+  await page.click('#btn-ue-send');
+  await expect(page.getByText('Report saved. It will be sent when possible.')).toBeVisible();
+  await expect(page.locator('#error-report-overlay')).toHaveCount(0);
+  await page.click('.nav-btn[data-view="settings"]');
+  await page.click('[data-set-tab="feedback"]');
+  await expect(page.locator('#fb-subtitle')).toContainText('emailed to the developer');
+  await page.fill('#fb-title', 'Bigger buttons');
+  await page.fill('#fb-desc', 'Please');
+  await page.click('#btn-fb-submit');
+  await expect(page.locator('#feedback-tbody')).toContainText('Bigger buttons');
+});

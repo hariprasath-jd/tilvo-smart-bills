@@ -51,7 +51,9 @@ jobs:
           TILVO_SU_ADMIN_DISPLAY: ${{ secrets.TILVO_SU_ADMIN_DISPLAY }}
           TILVO_SU_ADMIN_PASSWORD: ${{ secrets.TILVO_SU_ADMIN_PASSWORD }}
           TILVO_SU_ADMIN_PASSWORD_HASH: ${{ secrets.TILVO_SU_ADMIN_PASSWORD_HASH }}
+          TILVO_REPORT_URL: ${{ secrets.TILVO_REPORT_URL }}
         run: |
+          if (-not $env:TILVO_REPORT_URL) { Write-Output "::warning::TILVO_REPORT_URL is not set, so this build cannot send reports. See tools/report-mail." }
           cargo build --release -p pos_server --target ${{ matrix.target }}
           New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/pos_server.exe" "release-out/${{ matrix.retail_exe }}" -Force
@@ -59,6 +61,8 @@ jobs:
 
       - name: Build Demo standalone exe (${{ matrix.arch }})
         shell: pwsh
+        env:
+          TILVO_REPORT_URL: ${{ secrets.TILVO_REPORT_URL }}
         run: |
           cargo build --release -p pos_server --features demo --target ${{ matrix.target }}
           Copy-Item "target/${{ matrix.target }}/release/pos_server.exe" "release-out/${{ matrix.demo_exe }}" -Force

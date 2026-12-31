@@ -6447,8 +6447,8 @@
   function loadFeedbackView() {
     if ($('fb-subtitle')) {
       $('fb-subtitle').textContent = isSuperAdmin()
-        ? 'Review bug reports and feedback submitted by all users, or submit a new note.'
-        : 'Report an issue or share feedback directly from the app. Saved securely inside the encrypted database.';
+        ? 'Review bug reports and feedback submitted by all users, or submit a new note. New ones are also emailed to the developer, so leave out customer details.'
+        : 'Report a problem or share an idea. It is saved here and also emailed to the developer, so leave out customer details.';
     }
     api.listFeedback().then(function (rows) {
       var tb = $('feedback-tbody');
@@ -6661,9 +6661,9 @@
     api.listErrorReports().then(function (res) {
       var reports = (res && res.reports) || [];
       if ($('err-meta')) {
-        $('err-meta').textContent = (res && res.has_issue_token)
-          ? 'GitHub Issues API token configured for ' + (res.repo || 'repository') + '. Pending reports retry every 5 minutes when online.'
-          : 'No GitHub Issues token configured - reports are stored locally and can be opened as pre-filled GitHub issues with one click.';
+        $('err-meta').textContent = (res && res.can_send)
+          ? 'Reports are mailed to the developer when the PC is online. Crash reports wait until you press Send.'
+          : 'This version cannot send reports. They are kept here.';
       }
       var tb = $('errors-tbody');
       if (!tb) return;
@@ -6683,8 +6683,7 @@
             '<td><span class="badge ' + cls + '">' + esc((r.status || 'pending').toUpperCase()) + '</span></td>' +
             '<td class="small tabular">' + (r.attempts || 0) + '</td>' +
             '<td class="text-right" style="white-space:nowrap;">' +
-              (r.status !== 'sent' ? '<button type="button" class="btn btn-sm btn-primary" data-err-retry="' + r.id + '">Retry</button> ' : '') +
-              (r.issue_url ? '<button type="button" class="btn btn-sm" data-err-open="' + esc(r.issue_url) + '">Open GH</button> ' : '') +
+              (r.status !== 'sent' ? '<button type="button" class="btn btn-sm btn-primary" data-err-retry="' + r.id + '">Send</button> ' : '') +
               '<button type="button" class="btn btn-ghost btn-sm" data-err-del="' + r.id + '">Delete</button>' +
             '</td>' +
           '</tr>'
@@ -6695,20 +6694,9 @@
           b.disabled = true;
           api.retryErrorReport(Number(b.getAttribute('data-err-retry'))).then(function (u) {
             loadErrorReportsView();
-            if (u.status === 'sent') toast('Issue submitted to GitHub!', 'ok');
-            else if (u.status === 'manual') toast('Ready to open in GitHub browser', 'warn');
-            else toast('Still queued: ' + (u.last_error || 'offline'), 'warn');
+            if (u.status === 'sent') toast('Report sent', 'ok');
+            else toast('Not sent yet: ' + (u.last_error || 'no connection'), 'warn');
           }).catch(function (err) { b.disabled = false; showError(err); });
-        });
-      });
-      tb.querySelectorAll('[data-err-open]').forEach(function (b) {
-        b.addEventListener('click', function () {
-          var url = b.getAttribute('data-err-open');
-          api.openErrorIssueUrl(url).then(function () {
-            toast('Opened GitHub issue page in browser', 'ok');
-          }).catch(function () {
-            window.open(url, '_blank');
-          });
         });
       });
       tb.querySelectorAll('[data-err-del]').forEach(function (b) {
@@ -6777,14 +6765,14 @@
       '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="ue-heading">' +
         '<div class="modal-head"><h3 id="ue-heading">Report a Problem</h3><button type="button" class="btn btn-ghost btn-sm" id="btn-ue-close" aria-label="Close">' + ICONS.close + '</button></div>' +
         '<div class="modal-body">' +
-          '<p class="small" style="margin-top:0;">Send this error to GitHub Issues with system information and recent app logs? If you are offline, it is saved and sent later.</p>' +
+          '<p class="small" style="margin-top:0;">Send this error to the developer by email, with system information and recent app logs? If you are offline, it is saved and sent later.</p>' +
           '<div class="field" style="margin-bottom:8px;"><label for="ue-title">Summary</label><input id="ue-title" class="input" value="' + esc(title) + '" /></div>' +
           '<div class="field" style="margin-bottom:8px;"><label>Error Details</label><pre class="err-detail-pre">' + esc(msg + (stack ? '\n\n' + stack : '')) + '</pre></div>' +
           '<div class="small muted">Staff usernames, Windows usernames and home folder paths are removed before sending.</div>' +
         '</div>' +
         '<div class="modal-foot">' +
           '<button type="button" class="btn" id="btn-ue-dismiss">Don\'t Send</button>' +
-          '<button type="button" class="btn btn-primary" id="btn-ue-send">Send Issue Report</button>' +
+          '<button type="button" class="btn btn-primary" id="btn-ue-send">Send Report</button>' +
         '</div>' +
       '</div>';
     var returnFocus = document.activeElement;
@@ -6821,16 +6809,13 @@
       }).then(function (rep) {
         close();
         if (rep.status === 'sent') {
-          toast('Issue reported to GitHub successfully!', 'ok');
-        } else if (rep.status === 'manual' && rep.issue_url) {
-          toast('Saved report. Opening GitHub New Issue page...', 'ok');
-          api.openErrorIssueUrl(rep.issue_url).catch(function () {});
+          toast('Report sent. Thank you!', 'ok');
         } else {
-          toast('Report saved. It will be sent when internet is available.', 'warn');
+          toast('Report saved. It will be sent when possible.', 'warn');
         }
       }).catch(function (err) {
         btn.disabled = false;
-        btn.textContent = 'Send Issue Report';
+        btn.textContent = 'Send Report';
         toast((err && err.message) || 'Could not save the report', 'err');
       });
     });
@@ -7838,25 +7823,6 @@
     if ($('btn-act-refresh')) $('btn-act-refresh').addEventListener('click', loadActivityLogsView);
     if ($('act-user-filter')) $('act-user-filter').addEventListener('change', loadActivityLogsView);
     if ($('act-action-filter')) $('act-action-filter').addEventListener('change', loadActivityLogsView);
-    if ($('btn-err-save-token')) {
-      $('btn-err-save-token').addEventListener('click', function () {
-        var tok = ($('err-issue-token') && $('err-issue-token').value || '').trim();
-        if (!tok) return toast('Enter a GitHub Issues token first', 'warn');
-        api.saveIssueToken(tok, false).then(function () {
-          if ($('err-issue-token')) $('err-issue-token').value = '';
-          loadErrorReportsView();
-          toast('GitHub Issues token saved securely', 'ok');
-        }).catch(function (err) { showError(err); });
-      });
-    }
-    if ($('btn-err-clear-token')) {
-      $('btn-err-clear-token').addEventListener('click', function () {
-        api.saveIssueToken('', true).then(function () {
-          loadErrorReportsView();
-          toast('GitHub Issues token cleared', 'ok');
-        }).catch(function (err) { showError(err); });
-      });
-    }
     if ($('btn-logs-refresh')) $('btn-logs-refresh').addEventListener('click', loadLogsView);
     if ($('logs-lines')) $('logs-lines').addEventListener('change', loadLogsView);
     if ($('logs-level')) $('logs-level').addEventListener('change', renderLogsContent);

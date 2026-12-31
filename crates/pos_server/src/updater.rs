@@ -713,171 +713,72 @@ pub fn open_release_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn percent_encode_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
-    }
-    out
-}
-
-/// Checks whether the GitHub API endpoint (or configured local test base) is reachable.
-pub fn check_internet_connected() -> bool {
-    let base = github_api_base();
-    let probe = format!("{}/zen", base);
-    match minreq::get(&probe)
-        .with_header("User-Agent", format!("TilvoSmartBills/{}", APP_VERSION))
-        .with_timeout(4)
-        .send()
-    {
-        Ok(resp) => resp.status_code > 0 && resp.status_code < 600,
-        Err(_) => false,
-    }
-}
-
-/// Builds a safe pre-filled GitHub New Issue URL (truncated to stay URL-safe on Win7).
-pub fn build_github_new_issue_url(repo: &str, title: &str, body: &str) -> String {
-    let clean_repo = if repo.trim().is_empty() {
-        "hariprasath-jd/tilvo-smart-bills"
-    } else {
-        repo.trim().trim_matches('/')
-    };
-    let short_title: String = title.trim().chars().take(120).collect();
-    let short_body: String = body.trim().chars().take(1200).collect();
-    format!(
-        "https://github.com/{}/issues/new?title={}&body={}",
-        clean_repo,
-        percent_encode_component(&short_title),
-        percent_encode_component(&short_body)
-    )
-}
-
-/// Outcome of attempting to submit an unhandled exception report to GitHub Issues.
-pub enum IssueSubmitOutcome {
-    /// Successfully created a GitHub issue via REST API; holds html_url.
-    Sent(String),
-    /// Online, but no API token is configured; holds pre-filled browser new-issue URL.
-    NeedsManualBrowser(String),
-    /// Offline (cannot reach GitHub API); caller should keep in DB queue and retry later.
+/// What became of a report that was sent to the developer.
+pub enum ReportOutcome {
+    Sent,
+    /// This build has no report address, or the mailbox is full for today: keep the report, try later.
+    Later(String),
+    /// No connection: keep the report, try later.
     Offline(String),
-    /// Reachable API returned an error; caller can keep in DB queue and retry later.
+    /// Something answered, but not as expected.
     Failed(String),
 }
 
-pub fn submit_github_issue(
-    repo: &str,
-    token: &str,
-    title: &str,
-    body: &str,
-) -> IssueSubmitOutcome {
-    if !check_internet_connected() {
-        return IssueSubmitOutcome::Offline(
-            "No internet connection detected. Saved in local queue for automatic retry.".to_string(),
-        );
+/// Address of the script that mails reports to the developer (see tools/report-mail). Release builds
+/// get it from the build environment.
+pub fn report_url() -> Option<String> {
+    #[cfg(any(debug_assertions, test))]
+    if let Ok(s) = env::var("POS_REPORT_URL") {
+        return Some(s).filter(|s| !s.is_empty());
     }
-    let clean_repo = if repo.trim().is_empty() {
-        "hariprasath-jd/tilvo-smart-bills"
-    } else {
-        repo.trim().trim_matches('/')
-    };
-    let eff_token = if !token.trim().is_empty() {
-        token.trim().to_string()
-    } else {
-        env::var("POS_GITHUB_ISSUE_TOKEN").unwrap_or_default().trim().to_string()
-    };
-    if eff_token.is_empty() {
-        let manual_url = build_github_new_issue_url(clean_repo, title, body);
-        return IssueSubmitOutcome::NeedsManualBrowser(manual_url);
-    }
+    option_env!("TILVO_REPORT_URL").map(str::trim).filter(|u| is_report_url(u)).map(String::from)
+}
 
-    let url = format!("{}/repos/{}/issues", github_api_base(), clean_repo);
+fn is_report_url(url: &str) -> bool {
+    url.strip_prefix("https://script.google.com/macros/s/")
+        .and_then(|rest| rest.strip_suffix("/exec"))
+        .map_or(false, |id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+}
+
+/// Sends one report. `id` must stay the same for every try, so that a report is mailed only once.
+pub fn send_report(id: &str, kind: &str, title: &str, body: &str) -> ReportOutcome {
+    let Some(url) = report_url() else {
+        return ReportOutcome::Later("This version has no report address. The report stays saved here.".into());
+    };
     let payload = serde_json::json!({
+        "id": id,
+        "kind": kind,
+        "version": APP_VERSION,
+        "edition": app_edition(),
+        "arch": app_arch(),
         "title": title.chars().take(180).collect::<String>(),
         "body": body.chars().take(18000).collect::<String>(),
-        "labels": ["bug", "auto-report"]
     });
-    let body_bytes = match serde_json::to_vec(&payload) {
-        Ok(b) => b,
-        Err(e) => return IssueSubmitOutcome::Failed(format!("JSON encode error: {}", e)),
-    };
-    let resp = minreq::post(&url)
-        .with_header("User-Agent", format!("TilvoSmartBills/{}", APP_VERSION))
-        .with_header("Accept", "application/vnd.github+json")
+    // Google answers a post with a redirect that must not be posted to again, and `minreq` would do
+    // that. So the answer is not read here; the script is asked below whether it has the report.
+    let posted = minreq::post(&url)
         .with_header("Content-Type", "application/json")
-        .with_header("Authorization", format!("Bearer {}", eff_token))
-        .with_timeout(12)
-        .with_body(body_bytes)
+        .with_max_redirects(0)
+        .with_timeout(20)
+        .with_body(payload.to_string())
         .send();
-
-    match resp {
-        Ok(r) if r.status_code == 200 || r.status_code == 201 => {
-            let parsed = serde_json::from_slice::<Value>(r.as_bytes()).unwrap_or(Value::Null);
-            let html_url = parsed
-                .get("html_url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            IssueSubmitOutcome::Sent(html_url)
-        }
-        Ok(r) => {
-            let msg = r.as_str().unwrap_or("").chars().take(240).collect::<String>();
-            IssueSubmitOutcome::Failed(format!("GitHub API HTTP {}: {}", r.status_code, msg))
-        }
-        Err(e) => IssueSubmitOutcome::Offline(format!("Network error: {}", e)),
+    match posted {
+        Ok(_) | Err(minreq::Error::TooManyRedirections) => {}
+        Err(e) => return ReportOutcome::Offline(format!("Could not send: {}", e)),
     }
-}
-
-pub fn is_safe_github_issue_url(url: &str) -> bool {
-    let u = url.trim();
-    if !u.starts_with("https://github.com/")
-        || u.len() > 4096
-        || !u.is_ascii()
-        || u.bytes().any(|b| {
-            b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\'' | b'<' | b'>' | b'`' | b'\\')
-        })
-    {
-        return false;
+    let asked = minreq::get(format!("{}?id={}", url, id)).with_timeout(20).send();
+    let answer = match asked {
+        Ok(r) if r.status_code == 200 => serde_json::from_slice::<Value>(r.as_bytes()).unwrap_or(Value::Null),
+        Ok(r) => return ReportOutcome::Failed(format!("The report address answered HTTP {}", r.status_code)),
+        Err(e) => return ReportOutcome::Offline(format!("Could not confirm: {}", e)),
+    };
+    if answer["received"] == true {
+        ReportOutcome::Sent
+    } else if answer["busy"] == true {
+        ReportOutcome::Later("Too many reports today. It will be sent later.".into())
+    } else {
+        ReportOutcome::Failed("The report address did not confirm the report".into())
     }
-    let path_part = u.split(['?', '#']).next().unwrap_or(u);
-    let segments: Vec<&str> = path_part
-        .trim_start_matches("https://github.com/")
-        .split('/')
-        .collect();
-    // Require https://github.com/<owner>/<repo>/issues/new or /issues/<num>
-    if segments.len() != 4 || segments[0].is_empty() || segments[1].is_empty() || segments[2] != "issues" {
-        return false;
-    }
-    segments[3] == "new" || (!segments[3].is_empty() && segments[3].bytes().all(|b| b.is_ascii_digit()))
-}
-
-#[cfg(target_os = "windows")]
-pub fn open_github_issue_url(url: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let u = url.trim();
-    if !is_safe_github_issue_url(u) {
-        return Err("Refused to open non-GitHub issue URL.".to_string());
-    }
-    Command::new("rundll32.exe")
-        .args(["url.dll,FileProtocolHandler", u])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| format!("Failed to open browser: {}", e))?;
-    Ok(())
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn open_github_issue_url(url: &str) -> Result<(), String> {
-    let u = url.trim();
-    if !is_safe_github_issue_url(u) {
-        return Err("Refused to open non-GitHub issue URL.".to_string());
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -959,17 +860,18 @@ mod tests {
     }
 
     #[test]
-    fn issue_url_validation_requires_issues_new_or_number() {
-        assert!(is_safe_github_issue_url(
-            "https://github.com/hariprasath-jd/tilvo-smart-bills/issues/new?title=Bug&body=Details"
-        ));
-        assert!(is_safe_github_issue_url(
-            "https://github.com/hariprasath-jd/tilvo-smart-bills/issues/42"
-        ));
-        assert!(!is_safe_github_issue_url("https://github.com/hariprasath-jd/tilvo-smart-bills"));
-        assert!(!is_safe_github_issue_url("https://github.com/hariprasath-jd/tilvo-smart-bills/releases"));
-        assert!(!is_safe_github_issue_url("https://github.com/a/b/issues/abc"));
-        assert!(!is_safe_github_issue_url("https://evil.example.com/a/b/issues/new"));
+    fn reports_only_go_to_a_mail_script() {
+        assert!(is_report_url("https://script.google.com/macros/s/AKfy_cb-1x/exec"));
+        for bad in [
+            "",
+            "http://script.google.com/macros/s/AKfy/exec",
+            "https://script.google.com/macros/s//exec",
+            "https://script.google.com/macros/s/AKfy/dev",
+            "https://script.google.com/macros/s/a?x=/exec",
+            "https://script.google.com.evil.example/macros/s/AKfy/exec",
+        ] {
+            assert!(!is_report_url(bad), "{}", bad);
+        }
     }
 
     #[test]

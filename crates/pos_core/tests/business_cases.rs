@@ -1950,7 +1950,7 @@ fn backdated_invoices_delete_user_activity_logs_and_error_queue() {
     }).unwrap();
     assert_eq!(rep.status, "pending");
     assert_eq!(svc.pending_error_reports(10).unwrap().len(), 1);
-    let sent = svc.update_error_report_delivery(rep.id, "sent", "", "https://github.com/test/issues/1", true).unwrap();
+    let sent = svc.update_error_report_delivery(rep.id, "sent", "", true).unwrap();
     assert_eq!(sent.status, "sent");
     assert!(svc.pending_error_reports(10).unwrap().is_empty());
 

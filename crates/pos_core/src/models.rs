@@ -946,8 +946,6 @@ pub struct UpdateConfig {
     pub repo: String,
     pub auto_check: bool,
     pub has_token: bool,
-    #[serde(default)]
-    pub has_issue_token: bool,
     pub skipped_version: String,
     pub last_checked: String,
 }
@@ -960,10 +958,6 @@ pub struct SaveUpdateConfigRequest {
     pub github_token: Option<String>,
     #[serde(default)]
     pub clear_token: bool,
-    #[serde(default)]
-    pub issue_github_token: Option<String>,
-    #[serde(default)]
-    pub clear_issue_token: bool,
     #[serde(default)]
     pub skipped_version: Option<String>,
 }

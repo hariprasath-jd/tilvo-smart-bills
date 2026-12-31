@@ -650,7 +650,7 @@
       return httpJson('POST', '/api/errors/report', payload);
     },
     listErrorReports: function () {
-      if (isTauri()) return Promise.resolve({ repo: '', has_issue_token: false, reports: [] });
+      if (isTauri()) return Promise.resolve({ can_send: false, reports: [] });
       return httpJson('GET', '/api/errors/reports');
     },
     retryErrorReport: function (id) {
@@ -660,14 +660,6 @@
     deleteErrorReport: function (id) {
       if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
       return httpJson('POST', '/api/errors/delete', { id: id });
-    },
-    openErrorIssueUrl: function (url) {
-      if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
-      return httpJson('POST', '/api/errors/open-url', { url: url || '' });
-    },
-    saveIssueToken: function (token, clear) {
-      if (isTauri()) return Promise.reject(new Error('Unavailable in embedded mode'));
-      return httpJson('POST', '/api/errors/save-token', { token: token || '', clear: Boolean(clear) });
     },
 
     // Health
