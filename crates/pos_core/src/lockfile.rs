@@ -1,5 +1,5 @@
-//! Exclusive lock on a data file. The whole database is rewritten on every save, so two running
-//! copies of the app would silently erase each other's bills.
+//! Exclusive lock on a data file. Every save goes to the place where the last one ended, so two
+//! running copies of the app would silently erase each other's bills.
 use crate::error::{PosError, PosResult};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};

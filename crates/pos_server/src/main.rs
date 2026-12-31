@@ -102,7 +102,8 @@ fn open_database(db_path: &str, no_open: bool, recover: bool) -> Arc<PosService>
                 format!("Its last bill is from {}. Bills made after that will be missing.", copy.last_bill_at)
             };
             let question = format!(
-                "The data file is damaged or missing.\n\nA good earlier copy was found:\n{}\n{}\n\nUse this copy? The damaged file will be kept.",
+                "The data file is damaged or missing.\n\n{}:\n{}\n{}\n\nUse this copy? The damaged file will be kept.",
+                if copy.from_live_file { "Most of it can still be read" } else { "A good earlier copy was found" },
                 copy.path.display(),
                 last_bill
             );

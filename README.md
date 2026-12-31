@@ -170,7 +170,7 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 - **Shop Expenses Tracker:** Track rent, utilities, salaries, packaging, maintenance, and custom categories with **installment payments**, due tracking, cash vs digital KPIs, and CSV export.
 - **Responsive UI & Appearance:** Per-user **Text Size** (`Small`, `Normal`, `Large`, `X-Large` saved in DB), per-user **App Size** (`90%`, `100%`, `110%`, `120%`), collapsible sidebar with floating **profile hover card**, and responsive breakpoints down to `1024×600` / narrow screens.
 - **Built-in Bug Report, Feedback & Crash Queue:** Cashiers and Admins submit feedback inside **Settings → Feedback**. Unhandled exceptions prompt the user to send a scrubbed diagnostic report (stripping local usernames and home paths) to GitHub Issues with offline DB queueing and automatic retry.
-- **Automatic Data Upgrade:** Opening a data file from any earlier release (v1.0.0 onwards) moves it to the new structure in memory, checks that no records or money totals changed, and only then saves. The original stays beside it as `*.db.enc.before_upgrade`.
+- **Automatic Data Upgrade:** Opening a data file from any earlier release (v1.0.0 onwards) moves it to the new structure in memory, checks that no records or money totals changed, and only then saves. The original stays beside it as `*.db.enc.before_upgrade`. Versions 2.0.x cannot open the new data file; to go back, restore a backup made by this version (backups up to 128 MB keep the old format) or use the `before_upgrade` file.
 - **Auto-Update System:** Checks GitHub Releases for matching edition (`retail`/`demo`) and architecture (`x64`/`x86`), fails closed without a valid `sha256:` digest, streams with a 100 MB cap, verifies exact file size, **SHA-256 digest**, and PE header (`MZ`), drains active HTTP requests before restart, and runs a hardened Windows self-update script with PID wait, `.bak` rollback, and full log tracing.
 
 ---
@@ -204,7 +204,7 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 
 | Layer | Implementation |
 | :--- | :--- |
-| **Database Encryption** | **AES-256-GCM** encrypted on disk (`retail_pos.db.enc`). SQLite runs in RAM via `rusqlite` `serialize`/`deserialize` — zero plaintext DB files written to disk. Schema v4 includes downgrade guards and atomic `persist_or_reload` rollback on write failure. |
+| **Database Encryption** | **AES-256-GCM** encrypted on disk (`retail_pos.db.enc`). SQLite runs in RAM through a small VFS (`ramdb.rs`) — zero plaintext DB files written to disk. Each save adds only the changed blocks to the encrypted file and flushes it before the bill is confirmed (`datafile.rs`); a second copy (`*.db.enc.prev`) gets every save too. A failed save goes back to the last saved state. |
 | **Key Protection** | Random 256-bit key wrapped by **Windows DPAPI** (`.dbkey.dpapi`) per Windows user account (`0600` `.dbkey` and temp files on Unix). Refuses to overwrite if key file is missing beside an existing DB. |
 | **Password Hashing** | **PBKDF2-HMAC-SHA256** (`100,000` rounds) with per-user salt, volatile memory zeroing, constant-time comparison, dummy-hash login verification against user enumeration, and transparent rehash for legacy accounts. |
 | **Sessions & Restore** | 30-day session TTL; password change revokes other sessions. DB restore verifies password outside the DB lock, validates schema version & edition (`retail` vs `demo`), saves a pre-restore safety backup, and invalidates all pre-backup sessions. |
@@ -221,7 +221,7 @@ flowchart LR
     UI -.->|"Optional Tauri v1.6 IPC"| TAURI["src-tauri/\n(WebView2 109 shell)"]
     SRV --> CORE["pos_core\n(GST paise engine, RBAC,\nreturns, shifts, Z-report)"]
     TAURI --> CORE
-    CORE <-->|"in-RAM serialize/deserialize\nAES-256-GCM + DPAPI"| DB[("retail_pos.db.enc\n+ backups/ & backups/logs/")]
+    CORE <-->|"in-RAM SQLite, changed blocks saved\nAES-256-GCM + DPAPI"| DB[("retail_pos.db.enc\n+ backups/ & backups/logs/")]
     SRV -.->|"HTTPS + SHA-256 verify"| GH["GitHub Releases\n(Auto-Updater)"]
 ```
 

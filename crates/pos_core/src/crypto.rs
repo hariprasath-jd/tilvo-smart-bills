@@ -1,6 +1,6 @@
 use crate::error::{PosError, PosResult};
-use aes_gcm::aead::{Aead, AeadInPlace, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
+use aes_gcm::aead::{AeadInPlace, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce, Tag};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,18 +11,25 @@ pub const KEY_LEN: usize = 32;
 
 /// Encrypt plaintext bytes into `[ENC_MAGIC (8)][nonce (12)][ciphertext + 16-byte GCM tag]`.
 pub fn encrypt_bytes(key: &[u8; KEY_LEN], plaintext: &[u8]) -> PosResult<Vec<u8>> {
+    encrypt_from(key, plaintext.len(), |out| out.extend_from_slice(plaintext))
+}
+
+/// Like `encrypt_bytes`, for `len` bytes that `fill` adds straight to the output buffer: a second copy
+/// of the whole database is a lot on a 32-bit PC.
+pub fn encrypt_from(key: &[u8; KEY_LEN], len: usize, fill: impl FnOnce(&mut Vec<u8>)) -> PosResult<Vec<u8>> {
     let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|e| PosError::Validation(format!("Invalid encryption key: {}", e)))?;
     let mut nonce_bytes = [0u8; NONCE_LEN];
     getrandom::getrandom(&mut nonce_bytes)
         .map_err(|e| PosError::Validation(format!("CSPRNG failed: {}", e)))?;
     let nonce = Nonce::from_slice(&nonce_bytes);
-    // Encrypted inside the output buffer: a second copy of the whole database is a lot on a 32-bit PC.
     let header = ENC_MAGIC.len() + NONCE_LEN;
-    let mut out = Vec::with_capacity(header + plaintext.len() + 16);
+    let mut out = Vec::new();
+    out.try_reserve_exact(header + len + 16)
+        .map_err(|_| PosError::Validation("Not enough memory to save the database".into()))?;
     out.extend_from_slice(ENC_MAGIC);
     out.extend_from_slice(&nonce_bytes);
-    out.extend_from_slice(plaintext);
+    fill(&mut out);
     let tag = cipher
         .encrypt_in_place_detached(nonce, b"", &mut out[header..])
         .map_err(|e| PosError::Validation(format!("Encryption failed: {}", e)))?;
@@ -30,9 +37,27 @@ pub fn encrypt_bytes(key: &[u8; KEY_LEN], plaintext: &[u8]) -> PosResult<Vec<u8>
     Ok(out)
 }
 
+/// Decrypted data, still in the buffer it was read into.
+pub struct Plain {
+    buf: Vec<u8>,
+    end: usize,
+}
+
+impl Plain {
+    pub fn bytes(&self) -> &[u8] {
+        &self.buf[ENC_MAGIC.len() + NONCE_LEN..self.end]
+    }
+}
+
 /// Decrypt bytes created by `encrypt_bytes`. Verifies magic header and GCM auth tag.
 pub fn decrypt_bytes(key: &[u8; KEY_LEN], blob: &[u8]) -> PosResult<Vec<u8>> {
-    if blob.len() < ENC_MAGIC.len() + NONCE_LEN + 16 {
+    decrypt_owned(key, blob.to_vec()).map(|p| p.bytes().to_vec())
+}
+
+/// Like `decrypt_bytes`, without a second copy.
+pub fn decrypt_owned(key: &[u8; KEY_LEN], mut blob: Vec<u8>) -> PosResult<Plain> {
+    let start = ENC_MAGIC.len() + NONCE_LEN;
+    if blob.len() < start + 16 {
         return Err(PosError::Validation(
             "Encrypted database file is truncated or corrupted".into(),
         ));
@@ -42,31 +67,34 @@ pub fn decrypt_bytes(key: &[u8; KEY_LEN], blob: &[u8]) -> PosResult<Vec<u8>> {
             "Encrypted database header mismatch (invalid format)".into(),
         ));
     }
-    let nonce_start = ENC_MAGIC.len();
-    let ct_start = nonce_start + NONCE_LEN;
-    let nonce = Nonce::from_slice(&blob[nonce_start..ct_start]);
     let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|e| PosError::Validation(format!("Invalid encryption key: {}", e)))?;
-    cipher.decrypt(nonce, &blob[ct_start..]).map_err(|_| {
-        PosError::Forbidden(
-            "Failed to decrypt database: wrong key, wrong Windows user account, or file tampered"
-                .into(),
-        )
-    })
+    let end = blob.len() - 16;
+    let (head, rest) = blob.split_at_mut(start);
+    let (data, tag) = rest.split_at_mut(end - start);
+    cipher
+        .decrypt_in_place_detached(Nonce::from_slice(&head[ENC_MAGIC.len()..]), b"", data, Tag::from_slice(tag))
+        .map_err(|_| {
+            PosError::Forbidden(
+                "Failed to decrypt database: wrong key, wrong Windows user account, or file tampered"
+                    .into(),
+            )
+        })?;
+    Ok(Plain { buf: blob, end })
 }
 
 /// Antivirus and indexing tools on Windows briefly lock files they are scanning.
-fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn retry_if_busy<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     const ATTEMPTS: u32 = 10;
     let mut attempt = 1;
     loop {
-        match fs::rename(from, to) {
-            Err(e) if cfg!(windows) && attempt < ATTEMPTS && e.kind() == std::io::ErrorKind::PermissionDenied => {
-                attempt += 1;
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            // ERROR_SHARING_VIOLATION has no stable ErrorKind.
-            Err(e) if cfg!(windows) && attempt < ATTEMPTS && e.raw_os_error() == Some(32) => {
+        match op() {
+            // ERROR_SHARING_VIOLATION (32) has no stable ErrorKind.
+            Err(e)
+                if cfg!(windows)
+                    && attempt < ATTEMPTS
+                    && (e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32)) =>
+            {
                 attempt += 1;
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
@@ -75,7 +103,8 @@ fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Copy of the data file as it was before the latest save.
+/// Second copy of the data file, which gets every save too. Older app versions kept the file from before
+/// the latest save under this name.
 pub fn previous_copy_path(db_path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.prev", db_path.to_string_lossy()))
 }
@@ -85,16 +114,8 @@ pub fn before_upgrade_path(db_path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.before_upgrade", db_path.to_string_lossy()))
 }
 
-/// Keep the current file under its `.prev` name before it is replaced. This is a second name for
-/// the same data, so it costs nothing and the live file is never missing. File systems without
-/// hard links (FAT32) go without; daily backups still cover them.
-pub fn keep_previous_copy(db_path: &Path) {
-    if db_path.is_file() {
-        let _ = second_name(db_path, &previous_copy_path(db_path));
-    }
-}
-
-/// Like `keep_previous_copy`, but makes a full copy where hard links are not available.
+/// Keeps the current file under its `before_upgrade` name as well, before it is replaced. File systems
+/// without hard links (FAT32) get a full copy.
 pub fn keep_before_upgrade_copy(db_path: &Path) -> std::io::Result<()> {
     let to = before_upgrade_path(db_path);
     if second_name(db_path, &to).is_ok() {
@@ -107,15 +128,20 @@ fn second_name(from: &Path, to: &Path) -> std::io::Result<()> {
     let next = PathBuf::from(format!("{}.next", to.to_string_lossy()));
     let _ = fs::remove_file(&next);
     fs::hard_link(from, &next)?;
-    fs::rename(&next, to).map_err(|e| {
-        let _ = fs::remove_file(&next);
-        e
-    })
+    let renamed = fs::rename(&next, to);
+    // Also after success: if both names already meant the same file, renaming leaves both.
+    let _ = fs::remove_file(&next);
+    renamed
 }
 
 /// Write bytes atomically (write unique temp file -> restrict permissions -> sync -> rename).
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> PosResult<()> {
     use std::io::Write;
+    atomic_write_with(path, |f| Ok(f.write_all(bytes)?))
+}
+
+/// Like `atomic_write`, for content that `fill` writes piece by piece.
+pub fn atomic_write_with(path: &Path, fill: impl FnOnce(&mut fs::File) -> PosResult<()>) -> PosResult<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -137,7 +163,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> PosResult<()> {
             opts.mode(0o600);
         }
         let mut f = opts.open(&tmp)?;
-        f.write_all(bytes)?;
+        fill(&mut f)?;
         // A save only counts once it is on the disk, so a failed flush is a failed save.
         f.sync_all()?;
         Ok(())
@@ -146,12 +172,54 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> PosResult<()> {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    if let Err(e) = rename_with_retry(&tmp, path) {
+    if let Err(e) = retry_if_busy(|| fs::rename(&tmp, path)) {
         let _ = fs::remove_file(&tmp);
         return Err(e.into());
     }
     restrict_file_permissions(path);
     Ok(())
+}
+
+/// Deletes files that `atomic_write` left behind when the PC lost power. Only names it makes itself, for
+/// files whose name starts with `prefix`, and only if untouched for `age`.
+pub fn remove_leftovers(dir: &Path, prefix: &str, age: std::time::Duration) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let ours = name
+            .strip_prefix('.')
+            .and_then(|n| n.strip_suffix(".tmp"))
+            .and_then(|n| n.rsplit_once('.'))
+            .map_or(false, |(file, code)| {
+                file.starts_with(prefix) && code.len() == 8 && code.chars().all(|c| c.is_ascii_hexdigit())
+            });
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_or(false, |t| t.elapsed().map_or(false, |e| e >= age));
+        if ours && old {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+pub fn file_equals(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut f = fs::File::open(path)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut left = bytes;
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            return Ok(left.is_empty());
+        }
+        if n > left.len() || buf[..n] != left[..n] {
+            return Ok(false);
+        }
+        left = &left[n..];
+    }
 }
 
 /// Resolve the path of the key file stored beside the encrypted DB.

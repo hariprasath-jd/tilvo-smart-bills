@@ -1,15 +1,16 @@
 use crate::crypto;
+use crate::datafile::{self, Damage, Tail};
 use crate::db::{init_schema_and_seed, init_schema_and_seed_with_mode};
 use crate::lockfile::DbLock;
 use crate::error::{PosError, PosResult};
 use crate::gst::{compute_quote, PricingLine};
 use crate::models::*;
+use crate::ramdb;
 use crate::security::{hash_password, try_random_hex, verify_password};
 use chrono::Local;
 use rusqlite::{params, Connection, DatabaseName, OptionalExtension};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -36,6 +37,8 @@ pub struct PosService {
     login_failures: Mutex<HashMap<String, (u32, Instant)>>,
     /// Set when RAM can no longer be trusted to match the disk; see `lock`.
     stale: AtomicBool,
+    /// Where the next save goes in the data file. `None` until the file has been written whole.
+    tail: Mutex<Option<Tail>>,
     /// Keeps any other copy of the app away from this data file.
     upgraded: bool,
     _db_lock: Option<DbLock>,
@@ -46,6 +49,8 @@ pub struct RecoveryCopy {
     pub path: PathBuf,
     /// Date and time of the newest bill in the copy, empty if it has none.
     pub last_bill_at: String,
+    /// The live file itself, as far as it can still be read.
+    pub from_live_file: bool,
 }
 
 /// Highest single amount accepted anywhere (Rs. 1,000 crore). Larger values are typing or barcode
@@ -90,9 +95,16 @@ impl PosService {
         let (enc_path, _) = Self::normalize_encrypted_path(path.as_ref());
         let key = crypto::load_existing_key(&enc_path)?;
         let mut best: Option<RecoveryCopy> = None;
-        for path in Self::earlier_copies(&enc_path) {
+        // Of copies with the same last bill the first wins: the second copy, which gets every save, then
+        // what is left of the live file, then older ones.
+        let second = crypto::previous_copy_path(&enc_path);
+        let older = Self::earlier_copies(&enc_path).into_iter().filter(|p| *p != second);
+        let copies = [second.clone(), enc_path.clone()].into_iter().filter(|p| p.is_file()).chain(older);
+        for path in copies {
+            let from_live_file = path == enc_path;
             let last_bill_at = (|| -> PosResult<String> {
-                let conn = Self::load_bytes_into_memory_conn(&crypto::decrypt_bytes(&key, &std::fs::read(&path)?)?)?;
+                let on_damage = if from_live_file { Damage::KeepReadable } else { Damage::Refuse };
+                let conn = ramdb::connect(datafile::load(&key, &path, None, on_damage)?.store)?;
                 let check: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
                 if !check.eq_ignore_ascii_case("ok") {
                     return Err(PosError::Validation(check));
@@ -101,7 +113,7 @@ impl PosService {
             })();
             if let Ok(last_bill_at) = last_bill_at {
                 if best.as_ref().map_or(true, |b| last_bill_at > b.last_bill_at) {
-                    best = Some(RecoveryCopy { path, last_bill_at });
+                    best = Some(RecoveryCopy { path, last_bill_at, from_live_file });
                 }
             }
         }
@@ -113,7 +125,12 @@ impl PosService {
     pub fn recover_from_copy<P: AsRef<Path>>(path: P, copy: &RecoveryCopy) -> PosResult<Option<PathBuf>> {
         let (enc_path, _) = Self::normalize_encrypted_path(path.as_ref());
         let _lock = DbLock::acquire(&enc_path, LOCK_WAIT)?;
-        let bytes = std::fs::read(&copy.path)?;
+        let readable = if copy.from_live_file {
+            let key = crypto::load_or_create_key(&enc_path)?;
+            Some((key, datafile::load(&key, &enc_path, None, Damage::KeepReadable)?.store))
+        } else {
+            None
+        };
         let damaged = if enc_path.is_file() {
             let kept = PathBuf::from(format!(
                 "{}.damaged_{}",
@@ -125,7 +142,15 @@ impl PosService {
         } else {
             None
         };
-        crypto::atomic_write(&enc_path, &bytes)?;
+        match readable {
+            Some((key, store)) => {
+                datafile::write_whole(&key, &enc_path, &store)?;
+            }
+            None => crypto::atomic_write_with(&enc_path, |f| {
+                std::io::copy(&mut std::fs::File::open(&copy.path)?, f)?;
+                Ok(())
+            })?,
+        }
         Ok(damaged)
     }
 
@@ -137,24 +162,6 @@ impl PosService {
         } else {
             (PathBuf::from(format!("{}.enc", s)), Some(path.to_path_buf()))
         }
-    }
-
-    fn load_bytes_into_memory_conn(bytes: &[u8]) -> PosResult<Connection> {
-        let mut conn = Connection::open_in_memory()?;
-        if !bytes.is_empty() {
-            let ptr = unsafe { rusqlite::ffi::sqlite3_malloc64(bytes.len() as u64) } as *mut u8;
-            let Some(non_null) = NonNull::new(ptr) else {
-                return Err(PosError::Validation("Out of memory loading SQLite database".into()));
-            };
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
-                let owned = rusqlite::serialize::OwnedData::from_raw_nonnull(non_null, bytes.len());
-                conn.deserialize(DatabaseName::Main, owned, false)?;
-            }
-        }
-        // Temp storage in RAM too, so compacting or a big sort never writes readable data to the disk.
-        conn.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON;")?;
-        Ok(conn)
     }
 
     /// Brings a loaded database up to this version. Fails, leaving the file on the disk as it was,
@@ -207,17 +214,22 @@ impl PosService {
             return Err(PosError::DataFileDamaged(format!("{} is missing", enc_path.display())));
         }
         let key = crypto::load_or_create_key(&enc_path)?;
+        if let (Some(dir), Some(name)) = (enc_path.parent(), enc_path.file_name()) {
+            crypto::remove_leftovers(dir, &name.to_string_lossy(), Duration::ZERO);
+        }
 
         let mut migrated_legacy = None;
         let mut upgraded = false;
+        let mut tail = None;
         let conn = if enc_path.is_file() {
-            let blob = std::fs::read(&enc_path)?;
-            let plain = crypto::decrypt_bytes(&key, &blob)
-                .map_err(|e| PosError::DataFileDamaged(e.to_string()))?;
-            let conn = Self::load_bytes_into_memory_conn(&plain)?;
+            let loaded = datafile::load(&key, &enc_path, None, Damage::Refuse)?;
+            tail = loaded.tail;
+            let conn = ramdb::connect(loaded.store)?;
             upgraded = crate::db::needs_upgrade(&conn);
             if upgraded {
                 crypto::keep_before_upgrade_copy(&enc_path)?;
+                // That copy may share its data with the live file, so the live one must not be added to.
+                tail = None;
             }
             Self::upgrade_schema(&conn, seed_demo)?;
             conn
@@ -232,17 +244,21 @@ impl PosService {
                     }
                     Err(_) => std::fs::read(legacy_path)?,
                 };
-                let conn = Self::load_bytes_into_memory_conn(&plain)?;
+                let mut store = ramdb::Store::default();
+                if !store.write(0, &plain) {
+                    return Err(PosError::Validation("Not enough memory to open the database".into()));
+                }
+                let conn = ramdb::connect(store)?;
                 Self::upgrade_schema(&conn, seed_demo)?;
                 migrated_legacy = Some(legacy_path.clone());
                 conn
             } else {
-                let conn = Connection::open_in_memory()?;
+                let conn = ramdb::connect(ramdb::Store::default())?;
                 init_schema_and_seed_with_mode(&conn, seed_demo)?;
                 conn
             }
         } else {
-            let conn = Connection::open_in_memory()?;
+            let conn = ramdb::connect(ramdb::Store::default())?;
             init_schema_and_seed_with_mode(&conn, seed_demo)?;
             conn
         };
@@ -254,6 +270,7 @@ impl PosService {
             demo_mode: seed_demo,
             login_failures: Mutex::new(HashMap::new()),
             stale: AtomicBool::new(false),
+            tail: Mutex::new(tail),
             upgraded,
             _db_lock: Some(db_lock),
         };
@@ -262,8 +279,7 @@ impl PosService {
             svc.persist_or_reload(&mut guard)?;
         }
         if let Some(legacy_path) = migrated_legacy {
-            let check_blob = std::fs::read(&enc_path)?;
-            let _ = crypto::decrypt_bytes(&key, &check_blob)?;
+            datafile::load(&key, &enc_path, None, Damage::Refuse)?;
             crypto::shred_legacy_file(&legacy_path);
             let wal = PathBuf::from(format!("{}-wal", legacy_path.to_string_lossy()));
             let shm = PathBuf::from(format!("{}-shm", legacy_path.to_string_lossy()));
@@ -288,6 +304,7 @@ impl PosService {
             demo_mode: cfg!(feature = "demo"),
             login_failures: Mutex::new(HashMap::new()),
             stale: AtomicBool::new(false),
+            tail: Mutex::new(None),
             upgraded: false,
             _db_lock: None,
         })
@@ -304,6 +321,7 @@ impl PosService {
             demo_mode: false,
             login_failures: Mutex::new(HashMap::new()),
             stale: AtomicBool::new(false),
+            tail: Mutex::new(None),
             upgraded: false,
             _db_lock: None,
         })
@@ -320,6 +338,7 @@ impl PosService {
             demo_mode: true,
             login_failures: Mutex::new(HashMap::new()),
             stale: AtomicBool::new(false),
+            tail: Mutex::new(None),
             upgraded: false,
             _db_lock: None,
         })
@@ -542,17 +561,44 @@ impl PosService {
         })
     }
 
-    /// Serialize the in-memory SQLite database and atomically persist it encrypted with AES-256-GCM.
+    /// Saves what changed since the last save, encrypted with AES-256-GCM. A new or restored database is
+    /// written whole, and so is one whose file has grown much larger than the data in it.
     fn persist(&self, conn: &Connection) -> PosResult<()> {
         let Some(ref key) = self.enc_key else {
             return Ok(());
         };
         self.refuse_if_stale()?;
-        let data = conn.serialize(DatabaseName::Main)?;
-        let encrypted = crypto::encrypt_bytes(key, &data)?;
+        let shared = Self::ram_store(conn)?;
+        let mut store = ramdb::guard(&shared);
+        let mut tail = self.tail.lock().unwrap_or_else(|e| e.into_inner());
         let path = Path::new(&self.db_path);
-        crypto::keep_previous_copy(path);
-        crypto::atomic_write(path, &encrypted)
+        let mut saved = false;
+        if store.synced {
+            if let Some(t) = tail.as_mut() {
+                saved = !store.has_changes() || datafile::add_changes(key, path, &store, t)?;
+            }
+        }
+        if !saved {
+            *tail = Some(datafile::write_whole(key, path, &store)?);
+        }
+        store.mark_saved();
+        // The save is done. What follows only keeps the files tidy.
+        if let Some(t) = tail.as_mut() {
+            if t.wants_rewrite() {
+                match datafile::write_whole(key, path, &store) {
+                    Ok(new) => *t = new,
+                    Err(_) => t.postpone_rewrite(),
+                }
+            }
+            if !t.copy_ok() {
+                datafile::renew_copy(path, t);
+            }
+        }
+        Ok(())
+    }
+
+    fn ram_store(conn: &Connection) -> PosResult<std::sync::Arc<Mutex<ramdb::Store>>> {
+        ramdb::store_of(conn).ok_or_else(|| PosError::Validation("The database is not open".into()))
     }
 
     /// Persist encrypted DB to disk; on write failure, reload the intact on-disk DB into RAM
@@ -570,13 +616,15 @@ impl PosService {
         let Some(ref key) = self.enc_key else {
             return;
         };
-        let loaded = std::fs::read(&self.db_path)
-            .map_err(PosError::from)
-            .and_then(|blob| crypto::decrypt_bytes(key, &blob))
-            .and_then(|plain| Self::load_bytes_into_memory_conn(&plain));
+        let mut tail = self.tail.lock().unwrap_or_else(|e| e.into_inner());
+        // Nothing after the last good save: a failed one may have left something there.
+        let limit = tail.as_ref().map(|t| t.end());
+        let loaded = datafile::load(key, Path::new(&self.db_path), limit, Damage::Refuse)
+            .and_then(|l| Ok((ramdb::connect(l.store)?, l.tail)));
         match loaded {
-            Ok(disk_conn) => {
+            Ok((disk_conn, disk_tail)) => {
                 *conn = disk_conn;
+                *tail = disk_tail;
                 self.stale.store(false, Ordering::Release);
             }
             Err(_) => {
@@ -5532,6 +5580,20 @@ impl PosService {
             .unwrap_or_else(|| format!("{} 23:59:59", to));
         let from_ts = format!("{} 00:00:00", from);
 
+        // Bills are stored in id order. When the period fills most of an id range, reading that range in
+        // order is much quicker than jumping to each bill from the date index. Backdated bills can make
+        // the range sparse; then the date index is used.
+        let (first_id, last_id, in_range): (i64, i64, i64) = conn.query_row(
+            "SELECT COALESCE(MIN(id),0), COALESCE(MAX(id),0), COUNT(*) FROM sales WHERE created_at >= ?1 AND created_at < ?2",
+            params![from_ts, to_next],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let in_period = if (last_id - first_id) / 2 < in_range {
+            "s.id BETWEEN ?3 AND ?4 AND +s.created_at >= ?1 AND +s.created_at < ?2"
+        } else {
+            "s.created_at >= ?1 AND s.created_at < ?2 AND ?3 <= ?4"
+        };
+
         let (
             bill_count,
             gross_sales_paise,
@@ -5543,7 +5605,7 @@ impl PosService {
             total_tax_paise,
             round_off_paise,
         ): (i64, i64, i64, i64, i64, i64, i64, i64, i64) = conn.query_row(
-            "SELECT COUNT(*),
+            &format!("SELECT COUNT(*),
                     COALESCE(SUM(grand_total_paise),0),
                     COALESCE(SUM(discount_paise),0),
                     COALESCE(SUM(taxable_paise),0),
@@ -5552,10 +5614,9 @@ impl PosService {
                     COALESCE(SUM(igst_paise),0),
                     COALESCE(SUM(total_tax_paise),0),
                     COALESCE(SUM(round_off_paise),0)
-             FROM sales
-             WHERE status = 'completed'
-               AND created_at >= ?1 AND created_at < ?2",
-            params![from_ts, to_next],
+             FROM sales s
+             WHERE s.status = 'completed' AND {}", in_period),
+            params![from_ts, to_next, first_id, last_id],
             |r| {
                 Ok((
                     r.get(0)?,
@@ -5588,13 +5649,12 @@ impl PosService {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         let (leg_cash, leg_upi, leg_card, leg_bank): (i64, i64, i64, i64) = conn.query_row(
-            "SELECT COALESCE(SUM(s.cash_paise),0), COALESCE(SUM(s.upi_paise),0),
+            &format!("SELECT COALESCE(SUM(s.cash_paise),0), COALESCE(SUM(s.upi_paise),0),
                     COALESCE(SUM(s.card_paise),0), COALESCE(SUM(COALESCE(s.bank_paise,0)),0)
              FROM sales s
-             WHERE s.status = 'completed'
-               AND s.created_at >= ?1 AND s.created_at < ?2
-               AND NOT EXISTS (SELECT 1 FROM sale_payments sp WHERE sp.sale_id = s.id AND COALESCE(sp.voided_at, '') = '')",
-            params![from_ts, to_next],
+             WHERE s.status = 'completed' AND {}
+               AND NOT EXISTS (SELECT 1 FROM sale_payments sp WHERE sp.sale_id = s.id AND COALESCE(sp.voided_at, '') = '')", in_period),
+            params![from_ts, to_next, first_id, last_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         let cash_paise = pay_cash + leg_cash;
@@ -5627,97 +5687,107 @@ impl PosService {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
 
-        let mut slab_stmt = conn.prepare(
-            "SELECT si.gst_rate_bps,
-                    COALESCE(SUM(si.taxable_paise),0),
-                    COALESCE(SUM(si.cgst_paise),0),
-                    COALESCE(SUM(si.sgst_paise),0),
-                    COALESCE(SUM(si.igst_paise),0)
-             FROM sale_items si
-             JOIN sales s ON s.id = si.sale_id
-             WHERE s.status = 'completed'
-               AND s.created_at >= ?1 AND s.created_at < ?2
-             GROUP BY si.gst_rate_bps
-             ORDER BY si.gst_rate_bps ASC",
-        )?;
-        let gst_slabs = slab_stmt
-            .query_map(params![from_ts, to_next], |r| {
-                let cgst: i64 = r.get(2)?;
-                let sgst: i64 = r.get(3)?;
-                let igst: i64 = r.get(4)?;
-                Ok(GstSlabReportRow {
-                    gst_rate_bps: r.get(0)?,
-                    taxable_paise: r.get(1)?,
-                    cgst_paise: cgst,
-                    sgst_paise: sgst,
-                    igst_paise: igst,
-                    total_tax_paise: cgst.saturating_add(sgst).saturating_add(igst),
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        // One pass over the bills' items feeds the GST, HSN and top product tables.
+        let mut slabs: BTreeMap<i32, GstSlabReportRow> = BTreeMap::new();
+        let mut hsns: HashMap<String, Vec<HsnSummaryRow>> = HashMap::new();
+        let mut tops: HashMap<String, TopProductRow> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT si.gst_rate_bps, si.taxable_paise, si.cgst_paise, si.sgst_paise, si.igst_paise,
+                        si.hsn_code, si.qty, si.sku, si.name, si.total_paise
+                 FROM sales s CROSS JOIN sale_items si ON si.sale_id = s.id
+                 WHERE s.status = 'completed' AND {}",
+                in_period
+            ))?;
+            let mut rows = stmt.query(params![from_ts, to_next, first_id, last_id])?;
+            while let Some(r) = rows.next()? {
+                let rate: i32 = r.get(0)?;
+                let (taxable, cgst, sgst, igst): (i64, i64, i64, i64) = (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
+                let tax = cgst.saturating_add(sgst).saturating_add(igst);
+                let text = |i: usize| r.get_ref(i).map(|v| v.as_str().unwrap_or(""));
+                let qty: f64 = r.get(6)?;
 
-        let mut hsn_stmt = conn.prepare(
-            "SELECT CASE WHEN TRIM(si.hsn_code) = '' THEN 'N/A' ELSE TRIM(si.hsn_code) END AS hsn,
-                    si.gst_rate_bps,
-                    COALESCE(SUM(si.qty),0),
-                    COALESCE(SUM(si.taxable_paise),0),
-                    COALESCE(SUM(si.cgst_paise),0),
-                    COALESCE(SUM(si.sgst_paise),0),
-                    COALESCE(SUM(si.igst_paise),0)
-             FROM sale_items si
-             JOIN sales s ON s.id = si.sale_id
-             WHERE s.status = 'completed'
-               AND s.created_at >= ?1 AND s.created_at < ?2
-             GROUP BY hsn, si.gst_rate_bps
-             ORDER BY hsn ASC, si.gst_rate_bps ASC",
-        )?;
-        let hsn_summary = hsn_stmt
-            .query_map(params![from_ts, to_next], |r| {
-                let cgst: i64 = r.get(4)?;
-                let sgst: i64 = r.get(5)?;
-                let igst: i64 = r.get(6)?;
-                Ok(HsnSummaryRow {
-                    hsn_code: r.get(0)?,
-                    gst_rate_bps: r.get(1)?,
-                    total_qty: (r.get::<_, f64>(2)? * 1000.0).round() / 1000.0,
-                    taxable_paise: r.get(3)?,
-                    cgst_paise: cgst,
-                    sgst_paise: sgst,
-                    igst_paise: igst,
-                    total_tax_paise: cgst.saturating_add(sgst).saturating_add(igst),
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+                let slab = slabs.entry(rate).or_insert_with(|| GstSlabReportRow {
+                    gst_rate_bps: rate,
+                    taxable_paise: 0,
+                    cgst_paise: 0,
+                    sgst_paise: 0,
+                    igst_paise: 0,
+                    total_tax_paise: 0,
+                });
+                slab.taxable_paise = slab.taxable_paise.saturating_add(taxable);
+                slab.cgst_paise = slab.cgst_paise.saturating_add(cgst);
+                slab.sgst_paise = slab.sgst_paise.saturating_add(sgst);
+                slab.igst_paise = slab.igst_paise.saturating_add(igst);
+                slab.total_tax_paise = slab.total_tax_paise.saturating_add(tax);
 
-        let mut top_stmt = conn.prepare(
-            "SELECT si.sku, MAX(si.name), COALESCE(SUM(si.qty),0) AS q, COALESCE(SUM(si.total_paise),0) AS rev
-             FROM sale_items si
-             JOIN sales s ON s.id = si.sale_id
-             WHERE s.status = 'completed'
-               AND s.created_at >= ?1 AND s.created_at < ?2
-             GROUP BY si.sku
-             ORDER BY rev DESC LIMIT 10",
-        )?;
-        let top_products = top_stmt
-            .query_map(params![from_ts, to_next], |r| {
-                Ok(TopProductRow {
-                    sku: r.get(0)?,
-                    name: r.get(1)?,
-                    qty_sold: (r.get::<_, f64>(2)? * 1000.0).round() / 1000.0,
-                    revenue_paise: r.get(3)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+                let code = match text(5)?.trim_matches(' ') {
+                    "" => "N/A",
+                    c => c,
+                };
+                if !hsns.contains_key(code) {
+                    hsns.insert(code.to_string(), Vec::new());
+                }
+                if let Some(rates) = hsns.get_mut(code) {
+                    let at = rates.iter().position(|h| h.gst_rate_bps == rate).unwrap_or_else(|| {
+                        rates.push(HsnSummaryRow {
+                            hsn_code: code.to_string(),
+                            gst_rate_bps: rate,
+                            total_qty: 0.0,
+                            taxable_paise: 0,
+                            cgst_paise: 0,
+                            sgst_paise: 0,
+                            igst_paise: 0,
+                            total_tax_paise: 0,
+                        });
+                        rates.len() - 1
+                    });
+                    let h = &mut rates[at];
+                    h.total_qty += qty;
+                    h.taxable_paise = h.taxable_paise.saturating_add(taxable);
+                    h.cgst_paise = h.cgst_paise.saturating_add(cgst);
+                    h.sgst_paise = h.sgst_paise.saturating_add(sgst);
+                    h.igst_paise = h.igst_paise.saturating_add(igst);
+                    h.total_tax_paise = h.total_tax_paise.saturating_add(tax);
+                }
 
-        let mut daily_stmt = conn.prepare(
-            "SELECT SUBSTR(created_at, 1, 10) AS d, COUNT(*), COALESCE(SUM(grand_total_paise),0), COALESCE(SUM(total_tax_paise),0)
-             FROM sales
-             WHERE status = 'completed'
-               AND created_at >= ?1 AND created_at < ?2
+                let (sku, name) = (text(7)?, text(8)?);
+                if !tops.contains_key(sku) {
+                    let row = TopProductRow { sku: sku.to_string(), name: String::new(), qty_sold: 0.0, revenue_paise: 0 };
+                    tops.insert(sku.to_string(), row);
+                }
+                if let Some(t) = tops.get_mut(sku) {
+                    if name > t.name.as_str() {
+                        t.name = name.to_string();
+                    }
+                    t.qty_sold += qty;
+                    t.revenue_paise = t.revenue_paise.saturating_add(r.get(9)?);
+                }
+            }
+        }
+        let round_qty = |q: f64| (q * 1000.0).round() / 1000.0;
+        let gst_slabs: Vec<GstSlabReportRow> = slabs.into_values().collect();
+        let mut hsn_summary: Vec<HsnSummaryRow> = hsns.into_values().flatten().collect();
+        hsn_summary.sort_by(|a, b| a.hsn_code.cmp(&b.hsn_code).then(a.gst_rate_bps.cmp(&b.gst_rate_bps)));
+        for h in &mut hsn_summary {
+            h.total_qty = round_qty(h.total_qty);
+        }
+        let mut top_products: Vec<TopProductRow> = tops.into_values().collect();
+        top_products.sort_by(|a, b| b.revenue_paise.cmp(&a.revenue_paise).then_with(|| a.sku.cmp(&b.sku)));
+        top_products.truncate(10);
+        for t in &mut top_products {
+            t.qty_sold = round_qty(t.qty_sold);
+        }
+
+        let mut daily_stmt = conn.prepare(&format!(
+            "SELECT SUBSTR(s.created_at, 1, 10) AS d, COUNT(*), COALESCE(SUM(s.grand_total_paise),0), COALESCE(SUM(s.total_tax_paise),0)
+             FROM sales s
+             WHERE s.status = 'completed' AND {}
              GROUP BY d ORDER BY d ASC",
-        )?;
+            in_period
+        ))?;
         let daily_breakdown = daily_stmt
-            .query_map(params![from_ts, to_next], |r| {
+            .query_map(params![from_ts, to_next, first_id, last_id], |r| {
                 Ok(DailyBreakdownRow {
                     date: r.get(0)?,
                     bill_count: r.get(1)?,
@@ -6038,16 +6108,9 @@ impl PosService {
         let Some(ref key) = self.enc_key else {
             return Err(PosError::Validation("No encryption key active".into()));
         };
-        let data = conn.serialize(DatabaseName::Main)?;
-        let encrypted = crypto::encrypt_bytes(key, &data)?;
+        crypto::remove_leftovers(target_dir, "tilvo_backup_", Duration::from_secs(24 * 60 * 60));
         let out_path = target_dir.join(filename);
-        crypto::atomic_write(&out_path, &encrypted)?;
-        if std::fs::read(&out_path)? != encrypted {
-            let _ = std::fs::remove_file(&out_path);
-            return Err(PosError::Validation(
-                "The backup did not read back correctly. Check the backup drive".into(),
-            ));
-        }
+        datafile::write_backup(key, &out_path, &ramdb::guard(&*Self::ram_store(conn)?))?;
         // Per store rule 7: keep user activity logs & app logs synced in separate <backup_dir>/logs/
         self.export_activity_logs_to_dir(conn, target_dir);
         Ok(out_path)
@@ -6186,7 +6249,7 @@ impl PosService {
         // An existing file only counts if it can really be opened; otherwise it is written again.
         let readable = |path: &Path| -> bool {
             self.enc_key.as_ref().map_or(false, |key| {
-                std::fs::read(path).map_or(false, |blob| crypto::decrypt_bytes(key, &blob).is_ok())
+                datafile::is_readable(key, path)
             })
         };
         if readable(&out_path) {
@@ -6390,9 +6453,11 @@ impl PosService {
         };
 
         // Decrypt and verify SQLite integrity before modifying the live DB
-        let blob = std::fs::read(&backup_path)?;
-        let plain = crypto::decrypt_bytes(key, &blob)?;
-        let restored_conn = Self::load_bytes_into_memory_conn(&plain)?;
+        let mut restored = datafile::load(key, &backup_path, None, Damage::Refuse)
+            .map_err(|e| PosError::Validation(format!("This backup cannot be read: {}", e)))?
+            .store;
+        restored.synced = false;
+        let restored_conn = ramdb::connect(restored)?;
         let integrity: String = restored_conn
             .query_row("PRAGMA integrity_check", [], |r| r.get(0))
             .unwrap_or_else(|_| "failed".to_string());
@@ -6456,9 +6521,6 @@ impl PosService {
             }
         }
 
-        // Snapshot live DB bytes in memory so a failed persist can roll back RAM state cleanly
-        let prev_live_bytes = conn.serialize(DatabaseName::Main)?.to_vec();
-
         // Safety backup before swap
         let stamp = Local::now().format("%Y%m%d_%H%M%S_%3f").to_string();
         let pre_name = format!("tilvo_backup_pre_restore_{}.db.enc", stamp);
@@ -6504,13 +6566,8 @@ impl PosService {
             &format!("Restored database from '{}' (pre-restore: {})", safe_name, pre_name),
         );
 
-        // Persist BEFORE swapping; if persist fails, restore previous live RAM state
-        if let Err(e) = self.persist(&restored_conn) {
-            if let Ok(reloaded) = Self::load_bytes_into_memory_conn(&prev_live_bytes) {
-                *conn = reloaded;
-            }
-            return Err(e);
-        }
+        // Save before swapping: if that fails, the live database and its file stay as they are.
+        self.persist(&restored_conn)?;
         *conn = restored_conn;
         Ok(pre_path.to_string_lossy().to_string())
     }
@@ -10622,6 +10679,319 @@ mod tests {
         assert!(!key.exists());
     }
 
+    fn categories_in(path: &Path, key: &[u8; crypto::KEY_LEN], on_damage: Damage) -> PosResult<Vec<String>> {
+        let conn = ramdb::connect(datafile::load(key, path, None, on_damage)?.store)?;
+        let check: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        assert_eq!(check, "ok");
+        let mut stmt = conn.prepare("SELECT name FROM categories WHERE name LIKE 'Save%' ORDER BY id")?;
+        let names = stmt.query_map([], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        Ok(names)
+    }
+
+    #[test]
+    fn power_cut_during_a_save_loses_only_that_save() {
+        let shop = TempShop::new();
+        let svc = shop.open();
+        let t = svc.login("admin", "admin123").unwrap().token;
+        add_note(&svc, &t, "Save 1").unwrap();
+        let before = std::fs::read(shop.db()).unwrap();
+        add_note(&svc, &t, "Save 2").unwrap();
+        let after = std::fs::read(shop.db()).unwrap();
+        drop(svc);
+        assert_eq!(after[..before.len()], before[..], "a save only adds to the file");
+        let key = crypto::load_existing_key(&shop.db()).unwrap();
+        let file = shop.0.join("cut");
+        let open = |bytes: &[u8]| {
+            std::fs::write(&file, bytes).unwrap();
+            categories_in(&file, &key, Damage::Refuse)
+        };
+        assert_eq!(open(&after).unwrap(), ["Save 1", "Save 2"]);
+
+        let added = after.len() - before.len();
+        let cuts = (0..added).step_by(977).chain([1, 47, 48, 49, added - 17, added - 1]);
+        for cut in cuts {
+            let at = before.len() + cut;
+            // The rest was never written, or the file got its new length but not its contents.
+            assert_eq!(open(&after[..at]).unwrap(), ["Save 1"], "cut at {}", cut);
+            let mut hole = after.clone();
+            hole[(at / 512 * 512).max(before.len())..].fill(0);
+            assert_eq!(open(&hole).unwrap(), ["Save 1"], "zeros from {}", cut);
+        }
+        // One part in the middle did not reach the disk.
+        let sector = (before.len() / 512 + 3) * 512;
+        let mut hole = after.clone();
+        hole[sector..sector + 512].fill(0);
+        assert_eq!(open(&hole).unwrap(), ["Save 1"]);
+    }
+
+    #[test]
+    fn damage_is_reported_and_everything_before_it_can_be_recovered() {
+        let shop = TempShop::new();
+        let svc = shop.open();
+        let t = svc.login("admin", "admin123").unwrap().token;
+        add_note(&svc, &t, "Save 1").unwrap();
+        let one = std::fs::metadata(shop.db()).unwrap().len() as usize;
+        add_note(&svc, &t, "Save 2").unwrap();
+        let two = std::fs::metadata(shop.db()).unwrap().len() as usize;
+        add_note(&svc, &t, "Save 3").unwrap();
+        drop(svc);
+        let good = std::fs::read(shop.db()).unwrap();
+        let refused = |bytes: &[u8]| {
+            std::fs::write(shop.db(), bytes).unwrap();
+            matches!(PosService::open_with_mode(shop.db(), true), Err(PosError::DataFileDamaged(_)))
+        };
+        for at in [40, 300, one + 1, one + 4, one + 10, one + 24, one + 30, one + 45, one + 90, two - 1, two + 60, good.len() - 1] {
+            let mut bad = good.clone();
+            bad[at] ^= 1;
+            assert!(refused(&bad), "one wrong bit at {}", at);
+        }
+        // Zeros count as an unfinished save only at the very end.
+        let mut bad = good.clone();
+        let sector = (one / 512 + 2) * 512;
+        bad[sector..sector + 512].fill(0);
+        assert!(refused(&bad));
+        // A save taken out of the middle, and two saves swapped.
+        assert!(refused(&[&good[..one], &good[two..]].concat()));
+        assert!(refused(&[&good[..one], &good[two..], &good[one..two]].concat()));
+
+        let mut bad = good.clone();
+        bad[two + 100] ^= 1;
+        assert!(refused(&bad));
+        // The second copy has everything.
+        let second = crypto::previous_copy_path(&shop.db());
+        assert_eq!(PosService::find_recovery_copy(shop.db()).unwrap().path, second);
+        let key = crypto::load_existing_key(&shop.db()).unwrap();
+        assert_eq!(categories_in(&second, &key, Damage::Refuse).unwrap().len(), 3);
+        // Without it, the readable part of the live file is used.
+        std::fs::remove_file(&second).unwrap();
+        let copy = PosService::find_recovery_copy(shop.db()).unwrap();
+        assert!(copy.from_live_file);
+        let kept = PosService::recover_from_copy(shop.db(), &copy).unwrap().unwrap();
+        assert_eq!(std::fs::read(kept).unwrap(), bad);
+        let svc = shop.open();
+        let t = svc.login("admin", "admin123").unwrap().token;
+        assert!(has_note(&svc, &t, "Save 1") && has_note(&svc, &t, "Save 2") && !has_note(&svc, &t, "Save 3"));
+    }
+
+    #[test]
+    fn random_changes_read_back_exactly() {
+        let shop = TempShop::new();
+        let mut svc = shop.open();
+        let dump = |conn: &Connection| -> Vec<(i64, String)> {
+            let mut stmt = conn.prepare("SELECT id, name || cost || note FROM probe ORDER BY id").unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            rows.map(|r| r.unwrap()).collect()
+        };
+        svc.lock()
+            .execute_batch("CREATE TABLE probe (id INTEGER PRIMARY KEY, name TEXT, cost INTEGER, note TEXT); CREATE INDEX probe_name ON probe(name);")
+            .unwrap();
+        let mut seed = 7u64;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for round in 0..80 {
+            {
+                let mut conn = svc.lock();
+                match rnd(6) {
+                    0 | 1 => {
+                        conn.execute(
+                            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                             INSERT INTO probe (name, cost, note) SELECT hex(randomblob(9)), i, hex(randomblob(?2)) FROM n",
+                            params![1 + rnd(400) as i64, rnd(900) as i64],
+                        )
+                        .unwrap();
+                    }
+                    2 => {
+                        conn.execute("DELETE FROM probe WHERE id % ?1 = 0", [2 + rnd(5) as i64]).unwrap();
+                    }
+                    3 => {
+                        conn.execute("UPDATE probe SET note = hex(randomblob(20)), cost = cost + 1 WHERE id % 9 = ?1", [rnd(9) as i64]).unwrap();
+                    }
+                    // Makes the database smaller.
+                    4 => conn.execute_batch("DELETE FROM probe WHERE id % 3 > 0; VACUUM;").unwrap(),
+                    _ => {
+                        let tx = conn.unchecked_transaction().unwrap();
+                        tx.execute("UPDATE probe SET name = 'gone', note = hex(randomblob(700))", []).unwrap();
+                        tx.rollback().unwrap();
+                    }
+                }
+                svc.persist_or_reload(&mut conn).unwrap();
+            }
+            let now = dump(&svc.lock());
+            if round % 8 == 0 {
+                svc.reload_from_disk(&mut svc.lock());
+                assert_eq!(dump(&svc.lock()), now);
+            }
+            if round % 20 == 0 {
+                drop(svc);
+                svc = shop.open();
+                assert_eq!(dump(&svc.lock()), now);
+            }
+            let check: String = svc.lock().query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+            assert_eq!(check, "ok");
+        }
+    }
+
+    #[test]
+    fn saving_copes_with_what_it_finds_on_the_disk() {
+        let shop = TempShop::new();
+        let svc = shop.open();
+        let t = svc.login("admin", "admin123").unwrap().token;
+        add_note(&svc, &t, "Save 1").unwrap();
+        let key = crypto::load_existing_key(&shop.db()).unwrap();
+
+        // Left over from a save that failed half-way.
+        let mut f = std::fs::OpenOptions::new().append(true).open(shop.db()).unwrap();
+        std::io::Write::write_all(&mut f, &[9u8; 5000]).unwrap();
+        drop(f);
+        add_note(&svc, &t, "Save 2").unwrap();
+        assert_eq!(categories_in(&shop.db(), &key, Damage::Refuse).unwrap(), ["Save 1", "Save 2"]);
+
+        // The file was removed, or replaced by an older one, while the app was running.
+        std::fs::remove_file(shop.db()).unwrap();
+        add_note(&svc, &t, "Save 3").unwrap();
+        assert_eq!(categories_in(&shop.db(), &key, Damage::Refuse).unwrap().len(), 3);
+        let store = datafile::load(&key, &shop.db(), None, Damage::Refuse).unwrap().store;
+        datafile::write_whole(&key, &shop.db(), &store).unwrap();
+        add_note(&svc, &t, "Save 4").unwrap();
+        assert_eq!(categories_in(&shop.db(), &key, Damage::Refuse).unwrap().len(), 4);
+
+        // Time to write the file afresh: nothing is lost and the old one is kept.
+        let size = || std::fs::metadata(shop.db()).unwrap().len();
+        let grown = size();
+        svc.tail.lock().unwrap().as_mut().unwrap().rewrite_now();
+        add_note(&svc, &t, "Save 5").unwrap();
+        assert!(size() <= grown);
+        assert_eq!(categories_in(&shop.db(), &key, Damage::Refuse).unwrap().len(), 5);
+        let same_copy = || std::fs::read(crypto::previous_copy_path(&shop.db())).unwrap() == std::fs::read(shop.db()).unwrap();
+        assert!(same_copy());
+        add_note(&svc, &t, "Save 6").unwrap();
+        assert!(same_copy());
+
+        // The second copy is made again if it is gone, or missed something while the app was closed.
+        std::fs::remove_file(crypto::previous_copy_path(&shop.db())).unwrap();
+        add_note(&svc, &t, "Save 7").unwrap();
+        assert!(!crypto::previous_copy_path(&shop.db()).exists() || same_copy());
+        add_note(&svc, &t, "Save 8").unwrap();
+        assert!(same_copy());
+        drop(svc);
+        std::fs::write(crypto::previous_copy_path(&shop.db()), b"cut").unwrap();
+        drop(shop.open());
+        assert!(same_copy());
+    }
+
+    #[test]
+    fn files_and_backups_in_the_old_format_still_work() {
+        let shop = TempShop::new();
+        {
+            let svc = shop.open();
+            let t = svc.login("admin", "admin123").unwrap().token;
+            add_note(&svc, &t, "Save 1").unwrap();
+            let su = svc.login("suadmin", "suadmin123").unwrap().token;
+            let backup = svc.backup_database(&su, "").unwrap();
+            // What an older version writes, and can restore.
+            assert_eq!(&std::fs::read(&backup).unwrap()[..8], crypto::ENC_MAGIC);
+            drop(svc);
+            std::fs::copy(&backup, shop.db()).unwrap();
+        }
+        let svc = shop.open();
+        let t = svc.login("admin", "admin123").unwrap().token;
+        assert!(has_note(&svc, &t, "Save 1"));
+        add_note(&svc, &t, "Save 2").unwrap();
+        let su = svc.login("suadmin", "suadmin123").unwrap().token;
+        let first = svc.list_backups(&su).unwrap().last().unwrap().filename.clone();
+        svc.restore_database(&su, &first, "suadmin123").unwrap();
+        let t = svc.login("admin", "admin123").unwrap().token;
+        assert!(has_note(&svc, &t, "Save 1") && !has_note(&svc, &t, "Save 2"));
+        add_note(&svc, &t, "Save 3").unwrap();
+        drop(svc);
+        let svc = shop.open();
+        let t = svc.login("admin", "admin123").unwrap().token;
+        assert!(has_note(&svc, &t, "Save 3") && !has_note(&svc, &t, "Save 2"));
+    }
+
+    #[test]
+    fn large_backups_are_checked_too() {
+        let shop = TempShop::new();
+        let svc = shop.open();
+        svc.lock().execute_batch("CREATE TABLE big (b BLOB); INSERT INTO big VALUES (zeroblob(5000000));").unwrap();
+        svc.persist(&svc.lock()).unwrap();
+        let path = svc.write_encrypted_backup_file(&svc.lock(), &shop.0, "tilvo_backup_big.db.enc").unwrap();
+        let key = crypto::load_existing_key(&shop.db()).unwrap();
+        assert_eq!(&std::fs::read(&path).unwrap()[..8], datafile::MAGIC);
+        assert!(datafile::is_readable(&key, &path));
+        assert_eq!(categories_in(&path, &key, Damage::Refuse).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn leftovers_of_a_power_cut_are_removed() {
+        let shop = TempShop::new();
+        drop(shop.open());
+        let name = |n: &str| shop.0.join(n);
+        let left = name(".retail_pos.db.enc.0a1b2c3d.tmp");
+        let others = [name(".retail_pos.db.enc.notes.tmp"), name(".else.db.enc.0a1b2c3d.tmp"), name("0a1b2c3d.tmp")];
+        std::fs::write(&left, b"x").unwrap();
+        for o in &others {
+            std::fs::write(o, b"x").unwrap();
+        }
+        drop(shop.open());
+        assert!(!left.exists());
+        assert!(others.iter().all(|o| o.exists()));
+    }
+
+    #[test]
+    fn sales_report_matches_plain_sql() {
+        let svc = PosService::open_in_memory_demo().unwrap();
+        let t = svc.login("admin", "admin123").unwrap().token;
+        svc.lock()
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 900)
+                 INSERT INTO sales (invoice_no, subtotal_paise, taxable_paise, total_tax_paise, grand_total_paise, payment_method, cash_paise, status, created_at)
+                 SELECT 'T' || i, i, i * 7, i * 3, i * 10, 'cash', i, CASE WHEN i % 11 = 0 THEN 'voided' ELSE 'completed' END,
+                        datetime('2026-01-01', '+' || (CASE WHEN i % 50 = 0 THEN i % 40 ELSE i / 3 END) || ' days', '+' || (i % 24) || ' hours') FROM n;
+                 INSERT INTO sale_items (sale_id, sku, name, hsn_code, qty, unit_price_paise, gst_rate_bps, taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise)
+                 SELECT s.id, 'S' || ((s.id * k.i) % 37), 'Name ' || (s.id % 5), CASE s.id % 4 WHEN 0 THEN '  ' WHEN 1 THEN ' 10' ELSE '10' || k.i END,
+                        0.125 * k.i, 100, (s.id % 3) * 500, s.id * k.i, k.i, k.i + 1, s.id % 2, s.id * 13 % 1009
+                 FROM sales s, (SELECT 1 AS i UNION SELECT 2 UNION SELECT 3) k WHERE s.invoice_no LIKE 'T%';",
+            )
+            .unwrap();
+        for (from, to) in [("2026-01-01", "2026-12-31"), ("2026-01-05", "2026-01-05"), ("2026-02-01", "2026-02-28"), ("2026-06-01", "2026-06-30"), ("2020-01-01", "2020-01-02")] {
+            let rep = svc.get_sales_report(&t, Some(from), Some(to)).unwrap();
+            let conn = svc.lock();
+            let list = |sql: &str| -> Vec<String> {
+                let sql = sql.replace(
+                    "PERIOD",
+                    "sale_items si JOIN sales s ON s.id = si.sale_id WHERE s.status = 'completed' AND DATE(s.created_at) BETWEEN ?1 AND ?2",
+                );
+                let mut stmt = conn.prepare(&sql).unwrap();
+                let rows = stmt.query_map([from, to], |r| r.get(0)).unwrap();
+                rows.map(|r| r.unwrap()).collect()
+            };
+            assert_eq!(
+                rep.gst_slabs.iter().map(|g| format!("{}|{}|{}|{}|{}|{}", g.gst_rate_bps, g.taxable_paise, g.cgst_paise, g.sgst_paise, g.igst_paise, g.total_tax_paise)).collect::<Vec<_>>(),
+                list("SELECT gst_rate_bps || '|' || SUM(si.taxable_paise) || '|' || SUM(si.cgst_paise) || '|' || SUM(si.sgst_paise) || '|' || SUM(si.igst_paise) || '|' || SUM(si.cgst_paise + si.sgst_paise + si.igst_paise) FROM PERIOD GROUP BY gst_rate_bps ORDER BY gst_rate_bps")
+            );
+            assert_eq!(
+                rep.hsn_summary.iter().map(|h| format!("{}|{}|{:.3}|{}|{}", h.hsn_code, h.gst_rate_bps, h.total_qty, h.taxable_paise, h.total_tax_paise)).collect::<Vec<_>>(),
+                list("SELECT h || '|' || g || '|' || printf('%.3f', q) || '|' || t || '|' || x FROM (SELECT CASE WHEN TRIM(si.hsn_code) = '' THEN 'N/A' ELSE TRIM(si.hsn_code) END h, si.gst_rate_bps g, SUM(si.qty) q, SUM(si.taxable_paise) t, SUM(si.cgst_paise + si.sgst_paise + si.igst_paise) x FROM PERIOD GROUP BY h, g ORDER BY h, g)")
+            );
+            assert_eq!(
+                rep.top_products.iter().map(|p| format!("{}|{}|{:.3}|{}", p.sku, p.name, p.qty_sold, p.revenue_paise)).collect::<Vec<_>>(),
+                list("SELECT si.sku || '|' || MAX(si.name) || '|' || printf('%.3f', SUM(si.qty)) || '|' || SUM(si.total_paise) FROM PERIOD GROUP BY si.sku ORDER BY SUM(si.total_paise) DESC, si.sku LIMIT 10")
+            );
+            let day = "SELECT DATE(created_at) || '|' || COUNT(*) || '|' || SUM(grand_total_paise) || '|' || SUM(total_tax_paise) FROM sales WHERE status = 'completed' AND DATE(created_at) BETWEEN ?1 AND ?2 GROUP BY DATE(created_at) ORDER BY 1";
+            assert_eq!(
+                rep.daily_breakdown.iter().map(|d| format!("{}|{}|{}|{}", d.date, d.bill_count, d.gross_sales_paise, d.tax_paise)).collect::<Vec<_>>(),
+                list(day)
+            );
+            let sums = "SELECT COUNT(*) || '|' || COALESCE(SUM(grand_total_paise), 0) || '|' || COALESCE(SUM(cash_paise), 0) FROM sales WHERE status = 'completed' AND DATE(created_at) BETWEEN ?1 AND ?2";
+            assert_eq!(vec![format!("{}|{}|{}", rep.bill_count, rep.gross_sales_paise, rep.cash_paise)], list(sums));
+        }
+    }
+
     #[test]
     fn unreadable_daily_backup_is_written_again() {
         let shop = TempShop::new();
@@ -10704,10 +11074,10 @@ mod tests {
                 )
                 .unwrap();
 
-            // Verify on-disk file is encrypted (starts with BPOSENC1, NOT SQLite format 3)
+            // Verify on-disk file is encrypted (starts with BPOSENC2, NOT SQLite format 3)
             let raw = std::fs::read(&db_file).unwrap();
-            assert_eq!(&raw[..8], crypto::ENC_MAGIC);
-            assert!(!raw.starts_with(b"SQLite format 3"));
+            assert_eq!(&raw[..8], datafile::MAGIC);
+            assert!(!raw.windows(15).any(|w| w == b"SQLite format 3"));
 
             // Admin cannot manage backups or users; only su-admin can
             assert!(svc.backup_database(&admin.token, "").is_err());
