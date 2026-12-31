@@ -18,7 +18,7 @@
     user: null,
     settings: null,
     dbPath: '',
-    appVersion: '2.0.3',
+    appVersion: '3.0.0',
     appEdition: 'retail',
     appArch: 'x64',
     bootId: '',
@@ -6768,7 +6768,7 @@
     var title = msg.slice(0, 160);
     var sysInfo = 'UserAgent: ' + (navigator.userAgent || 'unknown') +
       '\nView: ' + (state.activeView || 'unknown') +
-      '\nApp Version: v' + (state.appVersion || '2.0.3') +
+      '\nApp Version: v' + (state.appVersion || '3.0.0') +
       '\nEdition: ' + (state.appEdition || 'retail') + ' (' + (state.appArch || 'x64') + ')';
     var ov = document.createElement('div');
     ov.id = 'error-report-overlay';
@@ -7551,7 +7551,7 @@
           title: $('fb-title').value,
           description: $('fb-desc').value,
           page_context: state.activeView || 'feedback',
-          app_version: state.appVersion || '2.0.3'
+          app_version: state.appVersion || '3.0.0'
         }).then(function () {
           $('fb-title').value = '';
           $('fb-desc').value = '';

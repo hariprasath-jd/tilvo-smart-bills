@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "pos_core"
-version = "2.0.3"
+version = "3.0.0"
 dependencies = [
  "aes-gcm",
  "chrono",
@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "pos_server"
-version = "2.0.3"
+version = "3.0.0"
 dependencies = [
  "minreq",
  "pos_core",
