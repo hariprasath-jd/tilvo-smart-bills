@@ -4697,7 +4697,7 @@
         (edit ? api.updateStockPurchase(payload) : api.createStockPurchase(payload)).then(function (rec) {
           closeModal();
           loadCoreData();
-          if (state.view === 'supplier-detail' && state.selectedSupplierId) {
+          if (state.activeView === 'supplier-detail' && state.selectedSupplierId) {
             loadSupplierDetailView(state.selectedSupplierId);
           } else {
             loadStockPurchasesView();
@@ -4802,7 +4802,7 @@
               api.voidStockPurchase({ purchase_id: p.id, reason: reason }).then(function () {
                 closeModal();
                 loadCoreData();
-                if (state.view === 'supplier-detail' && state.selectedSupplierId) {
+                if (state.activeView === 'supplier-detail' && state.selectedSupplierId) {
                   loadSupplierDetailView(state.selectedSupplierId);
                 } else {
                   loadStockPurchasesView();
@@ -4825,7 +4825,7 @@
             'Void Payment',
             function (reason, enable) {
               api.voidStockPurchasePayment({ payment_id: payId, reason: reason }).then(function () {
-                if (state.view === 'supplier-detail' && state.selectedSupplierId) {
+                if (state.activeView === 'supplier-detail' && state.selectedSupplierId) {
                   loadSupplierDetailView(state.selectedSupplierId);
                 } else {
                   loadStockPurchasesView();
@@ -4872,7 +4872,7 @@
         notes: $('pop-notes').value || ''
       }).then(function () {
         closeModal();
-        if (state.view === 'supplier-detail' && state.selectedSupplierId) {
+        if (state.activeView === 'supplier-detail' && state.selectedSupplierId) {
           loadSupplierDetailView(state.selectedSupplierId);
         } else {
           loadStockPurchasesView();
