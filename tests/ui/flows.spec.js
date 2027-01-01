@@ -149,3 +149,27 @@ test('after an unknown barcode the next scan replaces it', async ({ page, login 
   await page.keyboard.press('Enter');
   await expect(page.locator('#cart-items')).toContainText('Aashirvaad Atta 10kg');
 });
+
+test('paying a supplier bill updates the balance on the supplier page', async ({ page, login }) => {
+  await login();
+  await page.click('.nav-btn[data-view=inventory]');
+  await page.click('#btn-prod-add');
+  await page.fill('#po-sup-name', 'Balance Traders');
+  await page.fill('#po-find', 'tata tea');
+  await page.press('#po-find', 'Enter');
+  await expect(page.locator('#po-lines-tbody .po-row-qty')).toBeVisible();
+  await page.fill('.po-row-cost', '245');
+  await page.fill('#po-init-paid', '45');
+  await page.click('#btn-po-save');
+  await expect(page.locator('#btn-po-save')).toBeHidden();
+
+  await page.click('.nav-btn[data-view=suppliers]');
+  await page.locator('#suppliers-page-tbody tr', { hasText: 'Balance Traders' }).locator('button[data-open-sup]').click();
+  const due = page.locator('#sd-kpis > :last-child');
+  await expect(due).toContainText('200.00');
+  await page.click('[data-sd-tab=bills]');
+  await page.click('[data-sd-pay]');
+  await page.fill('#pop-amt', '50');
+  await page.click('#btn-pop-save');
+  await expect(due).toContainText('150.00');
+});
