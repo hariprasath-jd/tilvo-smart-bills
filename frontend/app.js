@@ -38,6 +38,7 @@
     cartCustomerId: null,
     supplyType: 'intra',
     taxInclusive: true,
+    roundOff: null, // null follows the store setting
     discountType: 'none',
     discountValue: 0,
     resumedHoldId: null,
@@ -1739,6 +1740,7 @@
     state.supplyType = 'intra';
     state.taxInclusive = state.settings ? Boolean(state.settings.tax_inclusive) : true;
     state.noGst = false;
+    state.roundOff = null;
     if ($('cart-customer')) $('cart-customer').value = '';
     $('cart-disc-type').value = 'none';
     $('cart-disc-value').value = '0';
@@ -1753,7 +1755,7 @@
   // ---- Unfinished bill, kept per user in localStorage so a reload does not lose it ----
 
   var CART_DRAFT_FIELDS = [
-    'cartCustomerId', 'supplyType', 'taxInclusive', 'noGst', 'discountType', 'discountValue',
+    'cartCustomerId', 'supplyType', 'taxInclusive', 'noGst', 'roundOff', 'discountType', 'discountValue',
     'resumedHoldId', 'invoiceDate', 'editingSaleId', 'editingInvoiceNo', 'editingNotes',
     'editingPaymentMethod', 'editingSplitAmounts', 'editingOriginalQtyByProduct'
   ];
@@ -1866,6 +1868,7 @@
       state.taxInclusive = state.settings ? Boolean(state.settings.tax_inclusive) : true;
     }
     state.noGst = Boolean(held.no_gst);
+    state.roundOff = typeof held.round_off === 'boolean' ? held.round_off : null;
     state.resumedHoldId = held.id;
     $('cart-customer').value = state.cartCustomerId ? String(state.cartCustomerId) : '';
     $('cart-disc-type').value = state.discountType;
@@ -1894,6 +1897,7 @@
       supply_type: state.supplyType,
       tax_inclusive: state.taxInclusive,
       no_gst: Boolean(state.noGst),
+      round_off: state.roundOff,
       notes: ''
     }).then(function (hb) {
       toast('Parked current bill as ' + hb.hold_code, 'ok');
@@ -2079,7 +2083,8 @@
       discount_type: state.discountType,
       discount_value: Number(state.discountValue || 0),
       tax_inclusive: state.taxInclusive,
-      no_gst: Boolean(state.noGst)
+      no_gst: Boolean(state.noGst),
+      round_off: state.roundOff
     }).then(function (q) {
       if (seq !== state.quoteSeq) return null;
       state.lastQuote = q;
@@ -2260,6 +2265,7 @@
     var ng = q ? Boolean(q.no_gst) : Boolean(state.noGst);
     var taxRow = $('sum-taxable') && $('sum-taxable').parentElement;
     if (taxRow) taxRow.classList.toggle('hidden', ng);
+    $('cart-round').checked = typeof state.roundOff === 'boolean' ? state.roundOff : Boolean(state.settings && state.settings.round_off);
     if (!q) {
       $('sum-subtotal').textContent = money(0);
       $('sum-discount').textContent = '-' + money(0);
@@ -2285,7 +2291,6 @@
     $('sum-sgst-row').classList.toggle('hidden', ng || q.supply_type === 'inter');
     $('sum-igst-row').classList.toggle('hidden', ng || q.supply_type !== 'inter');
     $('sum-round').textContent = (q.round_off_paise > 0 ? '+' : '') + money(q.round_off_paise);
-    $('sum-round-row').classList.toggle('hidden', q.round_off_paise === 0);
     ui.setText($('sum-grand'), money(q.grand_total_paise));
   }
 
@@ -2315,6 +2320,7 @@
       supply_type: state.supplyType,
       tax_inclusive: state.taxInclusive,
       no_gst: Boolean(state.noGst),
+      round_off: state.roundOff,
       notes: ''
     }).then(function (hb) {
       var cleanup = oldHoldId ? api.deleteHeldBill(oldHoldId).catch(function () {}) : Promise.resolve();
@@ -2371,7 +2377,8 @@
       discount_type: state.discountType,
       discount_value: Number(state.discountValue || 0),
       tax_inclusive: state.taxInclusive,
-      no_gst: Boolean(state.noGst)
+      no_gst: Boolean(state.noGst),
+      round_off: state.roundOff
     };
     var heldBillId = state.resumedHoldId;
     var invoiceDate = state.invoiceDate || null;
@@ -3241,6 +3248,8 @@
             state.supplyType = sale.supply_type || 'intra';
             state.taxInclusive = Boolean(sale.tax_inclusive);
             state.noGst = Boolean(sale.no_gst);
+            // A total in whole rupees does not tell, so that follows the store setting.
+            state.roundOff = sale.round_off_paise ? true : (sale.grand_total_paise % 100 ? false : null);
             state.discountType = sale.discount_type || 'none';
             state.discountValue = sale.discount_value || 0;
             var missingCount = 0;
@@ -7678,6 +7687,10 @@
     }
 
     // Bill discount
+    $('cart-round').addEventListener('change', function () {
+      state.roundOff = $('cart-round').checked;
+      refreshCartQuote();
+    });
     $('cart-disc-type').addEventListener('change', function () {
       var prevType = state.discountType;
       state.discountType = $('cart-disc-type').value;

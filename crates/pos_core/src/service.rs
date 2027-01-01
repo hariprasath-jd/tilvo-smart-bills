@@ -3266,6 +3266,7 @@ impl PosService {
         discount_value: f64,
         tax_inclusive_override: Option<bool>,
         no_gst: bool,
+        round_off: Option<bool>,
     ) -> PosResult<(SaleQuote, Vec<Product>)> {
         let settings = Self::load_settings(conn)?;
         let tax_inclusive = tax_inclusive_override.unwrap_or(settings.tax_inclusive);
@@ -3313,7 +3314,7 @@ impl PosService {
             discount_type,
             discount_value,
             tax_inclusive,
-            settings.round_off,
+            round_off.unwrap_or(settings.round_off),
         )?;
         if no_gst {
             quote.no_gst = true;
@@ -3333,6 +3334,7 @@ impl PosService {
             req.discount_value,
             req.tax_inclusive,
             req.no_gst,
+            req.round_off,
         )?;
         Ok(quote)
     }
@@ -3669,6 +3671,7 @@ impl PosService {
             req.discount_value,
             req.tax_inclusive,
             req.no_gst,
+            req.round_off,
         )?;
         Self::ensure_price_override_allowed(&user, &req.items, &products)?;
         Self::ensure_within_cashier_limits(&user, &settings, &quote, None)?;
@@ -4169,6 +4172,7 @@ impl PosService {
             req.discount_value,
             req.tax_inclusive,
             req.no_gst,
+            req.round_off.or(existing.was_rounded()),
         )?;
         Self::ensure_price_override_allowed(&user, &req.items, &products)?;
         Self::ensure_within_cashier_limits(&user, &settings, &quote, Some((existing.no_gst, existing.tax_inclusive)))?;
@@ -4889,6 +4893,7 @@ impl PosService {
             existing.discount_value,
             Some(existing.tax_inclusive),
             existing.no_gst,
+            existing.was_rounded(),
         )?;
         Self::ensure_stock_available(&settings, &items, &products, &HashMap::new())?;
 
@@ -5196,6 +5201,7 @@ impl PosService {
             req.discount_value,
             Some(tax_inc),
             req.no_gst,
+            req.round_off,
         )?;
         Self::ensure_price_override_allowed(&user, &req.items, &products)?;
         if !settings.allow_negative_stock {
@@ -5245,8 +5251,8 @@ impl PosService {
             params![next_seq.to_string()],
         )?;
         tx.execute(
-            "INSERT INTO held_bills (hold_code, label, customer_id, cart_json, discount_type, discount_value, supply_type, tax_inclusive, no_gst, notes, cashier_id, cashier_name, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?13, ?9, ?10, ?11, ?12)",
+            "INSERT INTO held_bills (hold_code, label, customer_id, cart_json, discount_type, discount_value, supply_type, tax_inclusive, no_gst, notes, cashier_id, cashier_name, created_at, round_off)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?13, ?9, ?10, ?11, ?12, ?14)",
             params![
                 hold_code,
                 label,
@@ -5261,6 +5267,7 @@ impl PosService {
                 user.display_name,
                 now,
                 if req.no_gst { 1 } else { 0 },
+                req.round_off,
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -5279,6 +5286,7 @@ impl PosService {
             supply_type: req.supply_type,
             tax_inclusive: tax_inc,
             no_gst: req.no_gst,
+            round_off: req.round_off,
             has_unavailable_items: false,
             notes: req.notes,
             cashier_name: user.display_name,
@@ -5294,7 +5302,7 @@ impl PosService {
             "SELECT h.id, h.hold_code, h.label, h.customer_id, COALESCE(c.name, 'Walk-in Customer'),
                     h.cart_json, h.discount_type, h.discount_value, h.supply_type,
                     COALESCE(h.tax_inclusive, 1), h.notes,
-                    h.cashier_name, h.created_at, COALESCE(h.no_gst, 0)
+                    h.cashier_name, h.created_at, COALESCE(h.no_gst, 0), h.round_off
              FROM held_bills h
              LEFT JOIN customers c ON c.id = h.customer_id
              ORDER BY h.id DESC",
@@ -5316,12 +5324,13 @@ impl PosService {
                     r.get::<_, String>(11)?,
                     r.get::<_, String>(12)?,
                     r.get::<_, i64>(13)? != 0,
+                    r.get::<_, Option<bool>>(14)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut out = Vec::with_capacity(rows.len());
-        for (id, code, label, cid, cname, json, dt, dv, st, tax_inc, notes, cashier, created, no_gst) in rows {
+        for (id, code, label, cid, cname, json, dt, dv, st, tax_inc, notes, cashier, created, no_gst, round_off) in rows {
             let (items, corrupt_json): (Vec<CartLineInput>, bool) = match serde_json::from_str(&json) {
                 Ok(parsed) => (parsed, false),
                 Err(e) => {
@@ -5342,6 +5351,7 @@ impl PosService {
                     dv,
                     Some(tax_inc),
                     no_gst,
+                    round_off,
                 ) {
                     Ok((q, _)) => (q.grand_total_paise, false),
                     Err(_) => (0, true),
@@ -5360,6 +5370,7 @@ impl PosService {
                 supply_type,
                 tax_inclusive: tax_inc,
                 no_gst,
+                round_off,
                 has_unavailable_items: unavail,
                 notes,
                 cashier_name: cashier,
@@ -11267,6 +11278,7 @@ mod tests {
                     supply_type: SupplyType::Intra,
                     tax_inclusive: None,
                     no_gst: false,
+                    round_off: None,
                     notes: "Waiting for wallet".into(),
                 },
             )
@@ -11285,6 +11297,7 @@ mod tests {
                     discount_value: 5.0,
                     tax_inclusive: Some(true),
                     no_gst: false,
+                    round_off: None,
                     payment_method: "cash".into(),
                     cash_paise: 0,
                     upi_paise: 0,
@@ -11370,6 +11383,7 @@ mod tests {
                     discount_value: 0.0,
                     tax_inclusive: Some(true),
                     no_gst: false,
+                    round_off: None,
                     payment_method: "cash".into(),
                     cash_paise: 0,
                     upi_paise: 0,
@@ -11401,6 +11415,7 @@ mod tests {
                     discount_value: 0.0,
                     tax_inclusive: Some(true),
                     no_gst: false,
+                    round_off: None,
                     payment_method: "cash".into(),
                     cash_paise: 0,
                     upi_paise: 0,
@@ -11442,6 +11457,7 @@ mod tests {
                     discount_value: 0.0,
                     tax_inclusive: Some(true),
                     no_gst: false,
+                    round_off: None,
                     payment_method: "cash".into(),
                     cash_paise: 0,
                     upi_paise: 0,
@@ -12000,6 +12016,7 @@ mod tests {
                         discount_value: 0.0,
                         tax_inclusive: Some(true),
                         no_gst: false,
+                    round_off: None,
                         payment_method: "cash".into(),
                         cash_paise: 0,
                         upi_paise: 0,
@@ -12156,6 +12173,7 @@ mod tests {
                     discount_value: 10.0,
                     tax_inclusive: Some(true),
                     no_gst: false,
+                    round_off: None,
                     payment_method: "upi".into(),
                     cash_paise: 0,
                     upi_paise: 0,
@@ -12271,6 +12289,7 @@ mod tests {
                     discount_value: 0.0,
                     tax_inclusive: Some(true),
                     no_gst: false,
+                    round_off: None,
                     payment_method: "cash".into(),
                     cash_paise: 0,
                     upi_paise: 0,

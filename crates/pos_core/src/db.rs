@@ -1043,6 +1043,8 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         ("stock_purchase_items", "discount_paise", "INTEGER NOT NULL DEFAULT 0"),
         ("customers", "opening_balance_paise", "INTEGER NOT NULL DEFAULT 0 CHECK (opening_balance_paise >= 0)"),
         ("customers", "opening_balance_date", "TEXT NOT NULL DEFAULT ''"),
+        // NULL follows the store setting.
+        ("held_bills", "round_off", "INTEGER"),
         ("stock_purchases", "extra_expense_paise", "INTEGER NOT NULL DEFAULT 0"),
         ("stock_purchases", "extra_expense_note", "TEXT NOT NULL DEFAULT ''"),
         // JSON list when there are several. `extra_expense_paise` always holds their sum.

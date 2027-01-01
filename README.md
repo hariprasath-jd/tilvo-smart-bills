@@ -151,7 +151,7 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 
 ### Exact Indian GST Engine (`crates/pos_core/src/gst.rs`)
 - Integer **paise (`i64`)** and exact **`i128` rational arithmetic** with checked overflow guards — zero floating-point rounding drift.
-- Supports **0%, 3%, 5%, 18%, 40%** and the older **12%, 28%** slabs (any rate up to 40% through CSV import) and HSN codes, with `± Rs. 1` round-off.
+- Supports **0%, 3%, 5%, 18%, 40%** and the older **12%, 28%** slabs (any rate up to 40% through CSV import) and HSN codes, with round-off to the nearest rupee. The store setting is the default, and the **Round off** switch in the cart changes it for one bill.
 - Auto-switches **Intra-State (`CGST + SGST`)** vs **Inter-State (`IGST`)** from customer state code; resets cleanly back to Intra-State on Walk-in.
 - Instant **Tax-Inclusive (MRP)** vs **Tax-Exclusive** billing toggle persisted per held bill.
 - Sequential **Invoice (`INV-YYYY-NNNN`)** rollover past `9999`, never longer than the **16 characters** GST allows (a long prefix switches to a 2-digit year), and sequential **Credit Notes (`CN-YYYY-NNNN`)** on returns/refunds.

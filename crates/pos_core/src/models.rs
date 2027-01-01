@@ -582,6 +582,9 @@ pub struct QuoteRequest {
     pub tax_inclusive: Option<bool>,
     #[serde(default)]
     pub no_gst: bool,
+    /// Round this bill to the nearest rupee. None follows the store setting.
+    #[serde(default)]
+    pub round_off: Option<bool>,
 }
 
 fn default_supply() -> SupplyType {
@@ -607,6 +610,9 @@ pub struct CheckoutRequest {
     pub tax_inclusive: Option<bool>,
     #[serde(default)]
     pub no_gst: bool,
+    /// Round this bill to the nearest rupee. None follows the store setting.
+    #[serde(default)]
+    pub round_off: Option<bool>,
     /// "cash" | "upi" | "card" | "split"
     pub payment_method: String,
     #[serde(default)]
@@ -721,6 +727,19 @@ pub struct SaleRecord {
     pub hsn_summary: Vec<HsnSummaryRow>,
 }
 
+impl SaleRecord {
+    /// Whether the bill was rounded off. None when its total was whole rupees anyway, so it cannot be told.
+    pub fn was_rounded(&self) -> Option<bool> {
+        if self.round_off_paise != 0 {
+            Some(true)
+        } else if self.grand_total_paise % 100 != 0 {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
 fn default_payment_status() -> String {
     "paid".to_string()
 }
@@ -764,6 +783,9 @@ pub struct UpdateSaleRequest {
     pub tax_inclusive: Option<bool>,
     #[serde(default)]
     pub no_gst: bool,
+    /// Round this bill to the nearest rupee. None follows the store setting.
+    #[serde(default)]
+    pub round_off: Option<bool>,
     pub payment_method: String,
     #[serde(default)]
     pub cash_paise: i64,
@@ -794,6 +816,9 @@ pub struct HoldBillRequest {
     pub tax_inclusive: Option<bool>,
     #[serde(default)]
     pub no_gst: bool,
+    /// Round this bill to the nearest rupee. None follows the store setting.
+    #[serde(default)]
+    pub round_off: Option<bool>,
     #[serde(default)]
     pub notes: String,
 }
@@ -813,6 +838,9 @@ pub struct HeldBill {
     pub tax_inclusive: bool,
     #[serde(default)]
     pub no_gst: bool,
+    /// Round this bill to the nearest rupee. None follows the store setting.
+    #[serde(default)]
+    pub round_off: Option<bool>,
     #[serde(default)]
     pub has_unavailable_items: bool,
     pub notes: String,

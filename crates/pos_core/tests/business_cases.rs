@@ -73,6 +73,7 @@ fn cash_checkout_req(items: Vec<CartLineInput>, tendered_paise: i64) -> Checkout
         discount_value: 0.0,
         tax_inclusive: Some(true),
         no_gst: false,
+        round_off: None,
         payment_method: "cash".into(),
         cash_paise: 0,
         upi_paise: 0,
@@ -372,6 +373,7 @@ fn edit_bill_credits_back_original_qty_for_stock_validation() {
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 payment_method: "cash".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -401,6 +403,7 @@ fn edit_bill_credits_back_original_qty_for_stock_validation() {
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 payment_method: "cash".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -731,6 +734,7 @@ fn multi_user_cashier_isolation_and_deleted_held_bill_returns_not_found() {
                 supply_type: SupplyType::Intra,
                 tax_inclusive: None,
                 no_gst: false,
+                round_off: None,
                 notes: String::new(),
             },
         )
@@ -770,6 +774,7 @@ fn end_to_end_retail_day_sales_expenses_refunds_and_net_cash_flow() {
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 payment_method: "split".into(),
                 cash_paise: 40000,
                 upi_paise: 30000,
@@ -800,6 +805,7 @@ fn end_to_end_retail_day_sales_expenses_refunds_and_net_cash_flow() {
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 payment_method: "card".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -1151,6 +1157,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 discount_value: 25.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 payment_method: "cash".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -1182,6 +1189,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 supply_type: SupplyType::Intra,
                 tax_inclusive: None,
                 no_gst: false,
+                round_off: None,
                 notes: String::new(),
             },
         )
@@ -1203,6 +1211,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
             },
         )
         .is_err());
@@ -1223,6 +1232,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 discount_value: 99.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
             },
         )
         .unwrap();
@@ -1242,6 +1252,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 discount_value: 99.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 payment_method: "split".into(),
                 cash_paise: -100,
                 upi_paise: q.grand_total_paise + 100,
@@ -1272,6 +1283,7 @@ fn checkout_hold_split_customer_discount_and_report_guards() {
                 discount_value: 99.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 payment_method: "upi".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -1397,6 +1409,7 @@ fn credit_note_repurchase_preserves_raw_line_discount_and_no_double_discount() {
                 discount_value: 5.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 payment_method: "cash".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -1492,6 +1505,7 @@ fn held_bill_double_checkout_conflict_and_customer_delete_guard() {
                 supply_type: SupplyType::Intra,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 notes: String::new(),
             },
         )
@@ -1512,6 +1526,7 @@ fn held_bill_double_checkout_conflict_and_customer_delete_guard() {
             discount_value: 0.0,
             tax_inclusive: Some(true),
             no_gst: false,
+            round_off: None,
             payment_method: "upi".into(),
             cash_paise: 0,
             upi_paise: 0,
@@ -1541,6 +1556,7 @@ fn held_bill_double_checkout_conflict_and_customer_delete_guard() {
             discount_value: 0.0,
             tax_inclusive: Some(true),
             no_gst: false,
+            round_off: None,
             payment_method: "upi".into(),
             cash_paise: 0,
             upi_paise: 0,
@@ -1805,6 +1821,7 @@ fn expense_installments_and_customer_credit_partial_ledgers() {
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 payment_method: "credit".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -1834,6 +1851,7 @@ fn expense_installments_and_customer_credit_partial_ledgers() {
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 payment_method: "partial".into(),
                 cash_paise: 5000,
                 upi_paise: 0,
@@ -1905,6 +1923,7 @@ fn backdated_invoices_delete_user_activity_logs_and_error_queue() {
         discount_value: 0.0,
         tax_inclusive: Some(true),
         no_gst: false,
+        round_off: None,
         payment_method: "cash".into(),
         cash_paise: 0,
         upi_paise: 0,
@@ -1987,6 +2006,7 @@ fn v4_void_partial_return_and_refund_requests_workflow() {
         supply_type: SupplyType::Intra,
         tax_inclusive: Some(true),
         no_gst: false,
+        round_off: None,
         discount_type: DiscountType::None,
         discount_value: 0.0,
         payment_method: "cash".into(),
@@ -2245,6 +2265,7 @@ fn v4_shifts_day_end_lock_and_cashier_customer_installment_rule() {
                 supply_type: SupplyType::Intra,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 payment_method: "partial".into(),
@@ -2320,6 +2341,7 @@ fn v4_shifts_day_end_lock_and_cashier_customer_installment_rule() {
                 supply_type: SupplyType::Intra,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 discount_type: DiscountType::None,
                 discount_value: 0.0,
                 payment_method: "cash".into(),
@@ -2949,6 +2971,7 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                 supply_type: SupplyType::Intra,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 notes: String::new(),
             },
         )
@@ -3018,6 +3041,7 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 payment_method: "credit".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -3118,6 +3142,7 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
                 discount_value: 0.0,
                 tax_inclusive: Some(true),
                 no_gst: false,
+                round_off: None,
                 payment_method: "cash".into(),
                 cash_paise: 0,
                 upi_paise: 0,
@@ -3401,6 +3426,7 @@ fn test_main_bill_no_gst_mode() {
                 discount_value: 0.0,
                 tax_inclusive: Some(false),
                 no_gst: true,
+                round_off: None,
             },
         )
         .unwrap();
@@ -3430,6 +3456,7 @@ fn test_main_bill_no_gst_mode() {
                 supply_type: SupplyType::Intra,
                 tax_inclusive: Some(true),
                 no_gst: true,
+                round_off: None,
                 notes: String::new(),
             },
         )
@@ -3455,6 +3482,7 @@ fn test_main_bill_no_gst_mode() {
                 discount_value: 0.0,
                 tax_inclusive: Some(false),
                 no_gst: true,
+                round_off: None,
                 payment_method: "cash".into(),
                 cash_paise: 20_000,
                 upi_paise: 0,
@@ -3917,4 +3945,46 @@ fn every_price_change_is_in_the_price_history() {
     assert_eq!(list(serde_json::json!({"to": "2020-01-01"})).len(), 0);
     let cashier = svc.login("cashier", "cashier123").unwrap().token;
     assert!(svc.list_price_changes(&cashier, PriceChangeFilter::default()).is_err(), "cost prices are for admins");
+}
+
+#[test]
+fn round_off_can_be_chosen_for_one_bill() {
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let t = svc.login("admin", "admin123").unwrap().token;
+    let pid = svc.list_products(&t, None, None, false, false).unwrap()[0].id;
+    let body = |round: Option<bool>, price: i64| {
+        serde_json::json!({"items": [{"product_id": pid, "qty": 1.0, "unit_price_paise": price}], "no_gst": true,
+            "payment_method": "cash", "round_off": round})
+    };
+    let setting = |on: bool| {
+        let mut s = svc.get_settings(&t).unwrap();
+        s.round_off = on;
+        svc.update_settings(&t, s).unwrap();
+    };
+    let sell = |round: Option<bool>, price: i64| svc.checkout(&t, serde_json::from_value(body(round, price)).unwrap()).unwrap();
+    let edit = |id: i64, round: Option<bool>| {
+        let mut b = body(round, 10040);
+        b["id"] = id.into();
+        svc.update_sale(&t, serde_json::from_value(b).unwrap()).unwrap().grand_total_paise
+    };
+
+    setting(true);
+    assert_eq!(sell(None, 10040).grand_total_paise, 10000, "the store setting");
+    let exact = sell(Some(false), 10040);
+    assert_eq!((exact.grand_total_paise, exact.round_off_paise), (10040, 0));
+    assert_eq!(edit(exact.id, None), 10040, "an edit that says nothing keeps the bill's own choice");
+    assert_eq!(edit(exact.id, Some(true)), 10000);
+
+    setting(false);
+    assert_eq!(sell(None, 10040).grand_total_paise, 10040);
+    let rounded = sell(Some(true), 10060);
+    assert_eq!((rounded.grand_total_paise, rounded.round_off_paise), (10100, 40));
+    assert_eq!(edit(rounded.id, None), 10000);
+
+    for round in [None, Some(true), Some(false)] {
+        svc.hold_bill(&t, serde_json::from_value(body(round, 10040)).unwrap()).unwrap();
+        let held = svc.list_held_bills(&t).unwrap().remove(0);
+        assert_eq!(held.round_off, round);
+        assert_eq!(held.estimated_total_paise, if round == Some(true) { 10000 } else { 10040 });
+    }
 }
