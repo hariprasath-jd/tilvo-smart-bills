@@ -11,7 +11,7 @@
 [![Platform](https://img.shields.io/badge/platform-Win%207%20SP1%20%7C%208.1%20%7C%2010%20%7C%2011%20%7C%20Linux-1d4ed8?style=flat-square)](#windows-7-sp1-compatibility)
 [![Rust](https://img.shields.io/badge/rust-1.77.2%20(static%20CRT)-b7410e?style=flat-square)](#building--testing-from-source)
 [![Encryption](https://img.shields.io/badge/database-AES--256--GCM%20%2B%20DPAPI-0f172a?style=flat-square)](#security--encryption)
-[![Tests](https://img.shields.io/badge/tests-61%20passing-0d7a5f?style=flat-square)](#building--testing-from-source)
+[![Tests](https://img.shields.io/badge/tests-154%20passing-0d7a5f?style=flat-square)](#building--testing-from-source)
 
 [Download v2.0.3](#-download-latest-release-v203) · [Screenshots](#-screenshots) · [Features](#-key-features) · [Roles](#-role-based-access-control) · [Security](#-security--encryption) · [Build from Source](#-building--testing-from-source)
 
@@ -67,6 +67,20 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
   </tr>
 </table>
 
+### Buying Stock & Supplier Accounts
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/12-stock-in.png" alt="New Stock-In Bill with products, transport cost and part payment" />
+      <br /><sub><b>Stock-In Bill</b> (scan or search products, discounts, transport cost, part payment)</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/13-supplier.png" alt="Supplier account with bills and balance due" />
+      <br /><sub><b>Supplier Account</b> (products, bills, payments and balance due)</sub>
+    </td>
+  </tr>
+</table>
+
 ### Daily GST Reports & Shop Appearance
 <table>
   <tr>
@@ -86,11 +100,11 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
   <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/10-su-admin-backups.png" alt="Encrypted Backups and Restore" />
-      <br /><sub><b>Backup & Restore</b> (daily scheduled AES-256-GCM backups + password-protected restore)</sub>
+      <br /><sub><b>Backup & Restore</b> (daily encrypted backups, backup password, password-protected restore)</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/11-su-admin-logs.png" alt="Structured Application Log Viewer" />
-      <br /><sub><b>Application Logs</b> (filterable by level, module, and search text)</sub>
+      <img src="docs/screenshots/11-su-admin-logs.png" alt="User Activity Log" />
+      <br /><sub><b>User Activity Logs</b> (who did what, and when; beside application logs and error reports)</sub>
     </td>
   </tr>
 </table>
@@ -112,11 +126,11 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
   <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/06-inventory.png" alt="Inventory and Stock Management" />
-      <br /><sub><b>Inventory & Stock</b> (low-stock badges, categories, CSV import/export)</sub>
+      <br /><sub><b>Inventory & Stock</b> (sort by any column, filters, column chooser, CSV import/export)</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/08-expenses.png" alt="Shop Expenses Tracker" />
-      <br /><sub><b>Shop Expenses Tracker</b> (category filters, cash vs digital split)</sub>
+      <br /><sub><b>Shop Expenses Tracker</b> (part payments, balance due, category filters)</sub>
     </td>
   </tr>
 </table>
@@ -134,6 +148,14 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 ---
 
 ## Key Features
+
+### New in the Redesign
+- **New Look:** Every screen is rebuilt with one clean design, soft motion, and light and dark themes. Motion can be turned down or off.
+- **Better Lists:** Click a column name to sort. **Filter**, **Columns** and pages work the same way in every list, and each PC remembers your columns.
+- **Own Calendar:** The same light date picker everywhere, with month and year jump and full keyboard use.
+- **Quick Category Bar:** Arrow buttons bring hidden categories into view on the Billing screen.
+- **Clear GST Options:** Tax type (`CGST + SGST` or `IGST`) and price options (`Incl. GST`, `No GST`) are two separate controls in the cart.
+- **More Safety:** Backup password, restore on a new PC from the first setup screen, auto-lock, own password change under **Settings → My Account**, and limits on what a cashier can change.
 
 ### Billing & Checkout
 - **USB Barcode Scanner Ready:** Scan or type SKU/barcode and press `Enter` to instantly add items.
@@ -157,6 +179,12 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 - Sequential **Invoice (`INV-YYYY-NNNN`)** rollover past `9999`, never longer than the **16 characters** GST allows (a long prefix switches to a 2-digit year), and sequential **Credit Notes (`CN-YYYY-NNNN`)** on returns/refunds.
 - Strict validation for GSTIN (including its **check digit**) and state code match, invoice prefix, `NaN`/`Infinity`, negative quantities, and `>100%` discounts.
 
+### Stock-In Bills & Suppliers
+- **Stock-In Bill:** Enter a supplier's bill by scanning or searching, with quantity, unit cost, item discounts and extra costs such as transport. Stock goes up and the cost price can update when you save.
+- **New Product Inside the Bill:** Add a product that is not in your list without leaving the bill.
+- **Supplier Accounts:** Opening balance, linked products, all bills, part payments and the balance due for each supplier.
+- **Corrections:** Void a wrong stock-in bill, or void one payment, and the stock and balance follow.
+
 ### Inventory, Categories & Stock Protection
 - Category dropdown with inline **`+ Add New Category...`** creation and full **Settings → Categories** manager (rename propagates to all products; delete blocked while in use).
 - Overselling / negative stock blocked by default (configurable via **Allow Negative Stock Sales**).
@@ -169,7 +197,7 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 - **Day-End Close (Z-Report):** Preview daily totals and close/lock a business date to prevent new bills, edits, voids, or returns on closed days.
 - **Daily Sales & GST Reports:** Gross Sales, GST Collected, Average Bill, Voids, Refunds & Returns (with cash refunded), **Total Expenses**, **Net Cash Flow (Sales − Expenses)**, Payment Split bar (`Cash`, `UPI`, `Card`, `Bank`), GST Slab Summary, HSN Summary, and Top Selling Products. A refund counts on the day it is given, so a month already filed never changes.
 - **Shop Expenses Tracker:** Track rent, utilities, salaries, packaging, maintenance, and custom categories with **installment payments**, due tracking, cash vs digital KPIs, and CSV export.
-- **Responsive UI & Appearance:** Per-user **Theme** (`Light`, `Dark`, `Auto`), **Colour**, **Sidebar** style, **Bill Position** (left / right), **List Rows** spacing and **Animations** (kept on that PC), **Text Size** (`Small`, `Normal`, `Large`, `X-Large` saved in DB), **App Size** (`90%`, `100%`, `110%`, `120%`), collapsible sidebar with floating **profile hover card**, and responsive breakpoints down to `1024×600` / narrow screens.
+- **Appearance:** Per-user **Theme** (`Light`, `Dark`, `Auto`), **Colour**, **Sidebar** style, **Bill Position** (left / right), **List Rows** spacing and **Animations** (kept on that PC), **Text Size** (`Small`, `Normal`, `Large`, `X-Large` saved in DB), **App Size** (`90%`, `100%`, `110%`, `120%`), collapsible sidebar with floating **profile hover card**, and responsive breakpoints down to `1024×600` / narrow screens.
 - **Built-in Bug Report, Feedback & Crash Queue:** Cashiers and Admins submit feedback inside **Settings → Feedback**. Unhandled exceptions prompt the user to send a scrubbed diagnostic report (stripping local usernames and home paths) to GitHub Issues with offline DB queueing and automatic retry.
 - **Automatic Data Upgrade:** Opening a data file from any earlier release (v1.0.0 onwards) moves it to the new structure in memory, checks that no records or money totals changed, and only then saves. The original stays beside it as `*.db.enc.before_upgrade`.
 - **Auto-Update System:** Checks GitHub Releases for matching edition (`retail`/`demo`) and architecture (`x64`/`x86`), fails closed without a valid `sha256:` digest, streams with a 100 MB cap, verifies exact file size, **SHA-256 digest**, and PE header (`MZ`), drains active HTTP requests before restart, and runs a hardened Windows self-update script with PID wait, `.bak` rollback, and full log tracing.
@@ -231,9 +259,10 @@ flowchart LR
 tilvo-smart-bills/
 ├── crates/
 │   ├── pos_core/           # Pure Rust + bundled SQLite (schema v8), GST engine, crypto, RBAC, 78 tests
-│   └── pos_server/         # Embedded frontend HTTP server, auto-updater, Win7-11 shortcuts, 10 tests
+│   └── pos_server/         # Embedded frontend HTTP server, auto-updater, Win7-11 shortcuts, 12 tests
 ├── src-tauri/              # Tauri v1.6 desktop shell pinned for Windows 7 SP1 WebView2 109
 ├── frontend/               # Zero-dependency ES2019 UI + 58mm / 80mm / A4 offline print engine
+├── tests/ui/               # 64 browser tests (Playwright) for the whole app
 ├── docs/
 │   ├── screenshots/        # UI screenshots used in this README
 │   └── sample_products.csv # Sample CSV template for bulk product import
