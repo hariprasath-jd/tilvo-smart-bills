@@ -30,7 +30,13 @@
 
   function fmtQty(q) {
     var n = Number(q || 0);
-    return (Math.round(n * 1000) / 1000).toString();
+    return addCommas((Math.round(n * 1000) / 1000).toString());
+  }
+
+  // 125000.5 becomes 1,25,000.5. Anything that is not a plain number stays as it is.
+  function addCommas(text) {
+    var m = /^(-?)(\d{4,})(\.\d*)?$/.exec(String(text));
+    return m ? m[1] + m[2].replace(/(\d)(?=(\d\d)+\d$)/g, '$1,') + (m[3] || '') : String(text);
   }
 
   function numberToIndianWords(paise) {
@@ -393,6 +399,7 @@
     },
     fmtNum: fmtNum,
     fmtPct: fmtPct,
-    fmtQty: fmtQty
+    fmtQty: fmtQty,
+    addCommas: addCommas
   };
 })(window);

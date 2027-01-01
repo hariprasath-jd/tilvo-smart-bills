@@ -79,6 +79,68 @@
     return (state.settings && state.settings.currency_symbol) || 'Rs.';
   }
 
+  function count(n) { return printer.addCommas(n || 0); }
+
+  function boxQty(q) { return String(Math.round(Number(q || 0) * 1000) / 1000); }
+
+  // Number boxes show 1,25,000 until they are clicked. Browsers refuse commas in a number box, so it
+  // is a text box meanwhile; code that reads its value always gets the plain number.
+  var boxValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+
+  function restBox(el) {
+    if (el.type === 'number' && document.activeElement === el) return;
+    var plain = el.value;
+    var text = printer.addCommas(plain);
+    if (text === plain) return editBox(el);
+    el.type = 'text';
+    boxValue.set.call(el, text);
+  }
+
+  function editBox(el) {
+    if (el.type === 'number') return;
+    var plain = el.value;
+    el.type = 'number';
+    boxValue.set.call(el, plain);
+  }
+
+  function adoptBoxes(root) {
+    Array.prototype.forEach.call(root.querySelectorAll('input[type="number"]'), function (el) {
+      if (el.commaBox) return;
+      el.commaBox = true;
+      Object.defineProperty(el, 'value', {
+        configurable: true,
+        get: function () {
+          var v = boxValue.get.call(el);
+          return el.type === 'text' ? v.replace(/,/g, '') : v;
+        },
+        set: function (v) {
+          editBox(el);
+          boxValue.set.call(el, v);
+          restBox(el);
+        }
+      });
+      el.classList.add('num-box');
+      restBox(el);
+    });
+  }
+
+  function startCommaBoxes() {
+    adoptBoxes(document);
+    new MutationObserver(function (changes) {
+      changes.forEach(function (c) {
+        Array.prototype.forEach.call(c.addedNodes, function (n) { if (n.nodeType === 1) adoptBoxes(n); });
+      });
+    }).observe(document.body, { childList: true, subtree: true });
+    document.addEventListener('focusin', function (e) {
+      var el = e.target;
+      if (el.commaBox) editBox(el);
+    }, true);
+    document.addEventListener('focusout', function (e) {
+      var el = e.target;
+      if (el.commaBox) setTimeout(function () { restBox(el); }, 0);
+    }, true);
+  }
+
   function money(paise) {
     var n = Number(paise || 0);
     var neg = n < 0;
@@ -581,9 +643,9 @@
     };
     t.foot.querySelector('.tt-info').innerHTML = !rows.length ? '' :
       (shown.length
-        ? (from + 1) + '-' + Math.min(from + size, shown.length) + ' of ' + shown.length + (active.length ? ' matching' : '')
+        ? count(from + 1) + '-' + count(Math.min(from + size, shown.length)) + ' of ' + count(shown.length) + (active.length ? ' matching' : '')
         : 'Nothing matches the filter') +
-      (more ? ' <span class="muted">(latest ' + rows.length + ' records loaded)</span>' : '');
+      (more ? ' <span class="muted">(latest ' + count(rows.length) + ' records loaded)</span>' : '');
     t.foot.querySelector('.tt-acts').innerHTML = !rows.length ? '' :
       (active.length ? button('clear', 'Clear filter') : '') + (canLoad ? button('older', 'Load older') : '');
     t.foot.querySelector('.tt-pages').classList.toggle('hidden', rows.length <= TABLE_PAGE_SIZES[0]);
@@ -2075,7 +2137,7 @@
           '<div class="cart-line-ctrl">' +
             '<div class="qty-stepper">' +
               '<button type="button" data-qdec="' + idx + '" title="Decrease quantity" aria-label="Decrease quantity">' + ICONS.minus + '</button>' +
-              '<input type="number" step="any" min="0.001" value="' + printer.fmtQty(line.qty) + '" data-qinp="' + idx + '" aria-label="Quantity or weight" />' +
+              '<input type="number" step="any" min="0.001" value="' + boxQty(line.qty) + '" data-qinp="' + idx + '" aria-label="Quantity or weight" />' +
               '<button type="button" data-qinc="' + idx + '" title="Increase quantity" aria-label="Increase quantity">' + ICONS.plus + '</button>' +
             '</div>' +
             '<button type="button" class="wt-btn" data-qwt="' + idx + '" title="Enter custom weight / qty">Wt</button>' +
@@ -3465,7 +3527,7 @@
           '<div class="kpi-card"><div class="kpi-label">Total Stock-In Billed</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">' + activeBills + ' active purchase bill(s)</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--ok);">' + money(totalPaid) + '</div><div class="kpi-sub">Paid to suppliers</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">' + unpaidCount + ' unpaid/partial bill(s)</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Bulk Restock</div><div class="kpi-value">' + activeItems + '</div><div class="kpi-sub">Line items stocked in</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">Bulk Restock</div><div class="kpi-value">' + count(activeItems) + '</div><div class="kpi-sub">Line items stocked in</div></div>';
       }
       var tb = $('purchases-tbody');
       if (!tb) return;
@@ -3495,7 +3557,7 @@
             '<td class="small" style="white-space:nowrap;">' + esc(p.purchase_date) + '</td>' +
             '<td class="mono"><strong>' + esc(p.bill_no || ('PO-' + p.id)) + '</strong></td>' +
             '<td>' + supHtml + (supSub.length ? '<div class="small muted">' + esc(supSub.join(' | ')) + '</div>' : '') + '</td>' +
-            '<td class="text-right tabular">' + (p.item_count || 0) + '</td>' +
+            '<td class="text-right tabular">' + count(p.item_count) + '</td>' +
             '<td class="text-right tabular"><strong>' + money(p.total_paise) + '</strong></td>' +
             '<td class="text-right tabular">' + money(p.paid_amount_paise) + '</td>' +
             '<td class="text-right tabular" style="' + (!isVoid && (p.balance_due_paise || 0) > 0 ? 'color:var(--danger);font-weight:700;' : '') + '">' + money(p.balance_due_paise) + '</td>' +
@@ -3774,8 +3836,8 @@
       });
       if ($('sup-kpis')) {
         $('sup-kpis').innerHTML =
-          '<div class="kpi-card"><div class="kpi-label">Suppliers</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Active supplier / receiver profiles</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Linked Products</div><div class="kpi-value">' + totalLinks + '</div><div class="kpi-sub">Product-supplier mappings</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Suppliers</div><div class="kpi-value">' + count(list.length) + '</div><div class="kpi-sub">Active supplier / receiver profiles</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Linked Products</div><div class="kpi-value">' + count(totalLinks) + '</div><div class="kpi-sub">Product-supplier mappings</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Purchased</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">All stock-in bills</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Pending supplier payouts</div></div>';
       }
@@ -3792,8 +3854,8 @@
             '<td><a href="#" class="cust-link" data-open-sup="' + s.id + '">' + esc(s.name) + '</a>' + (s.address ? '<div class="small muted">' + esc(s.address) + '</div>' : '') + '</td>' +
             '<td class="small">' + esc(s.phone || '-') + '</td>' +
             '<td class="mono small">' + esc(s.gstin || '-') + '</td>' +
-            '<td class="text-right tabular"><span class="badge badge-blue">' + (s.product_count || 0) + '</span></td>' +
-            '<td class="text-right tabular">' + (s.bill_count || 0) + '</td>' +
+            '<td class="text-right tabular"><span class="badge badge-blue">' + count(s.product_count) + '</span></td>' +
+            '<td class="text-right tabular">' + count(s.bill_count) + '</td>' +
             '<td class="text-right tabular"><strong>' + money(s.total_billed_paise) + '</strong>' + (s.opening_balance_paise > 0 ? '<div class="small muted">OB: ' + money(s.opening_balance_paise) + '</div>' : '') + '</td>' +
             '<td class="text-right tabular">' + (due > 0 ? '<span class="badge badge-red">' + money(due) + '</span>' : (due < 0 ? '<span class="badge badge-green">Adv ' + money(Math.abs(due)) + '</span>' : '<span class="badge badge-gray">Rs. 0.00</span>')) + '</td>' +
             '<td class="text-right" style="white-space:nowrap;">' +
@@ -3907,7 +3969,7 @@
         var dueLabel = totalDue < 0 ? 'Advance Credit' : 'Balance Due';
         var dueSub = totalDue < 0 ? 'Overpaid / advance to supplier' : ('Bills + Opening Due (' + money(obDue) + ')');
         $('sd-kpis').innerHTML =
-          '<div class="kpi-card"><div class="kpi-label">Supplied Products</div><div class="kpi-value">' + (d.products || []).length + '</div><div class="kpi-sub">Linked SKUs</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Supplied Products</div><div class="kpi-value">' + count((d.products || []).length) + '</div><div class="kpi-sub">Linked SKUs</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Opening Balance</div><div class="kpi-value">' + money(obPaise) + '</div><div class="kpi-sub">' + esc(obSub) + '</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(s.total_billed_paise) + '</div><div class="kpi-sub">' + (d.purchases || []).length + ' stock-in bill(s)</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">' + dueLabel + '</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(Math.abs(totalDue)) + '</div><div class="kpi-sub">' + esc(dueSub) + '</div></div>';
@@ -3950,7 +4012,7 @@
               return '<tr>' +
                 '<td class="small">' + esc(b.purchase_date) + '</td>' +
                 '<td class="mono"><strong>' + esc(b.bill_no) + '</strong></td>' +
-                '<td class="text-right tabular">' + b.item_count + '</td>' +
+                '<td class="text-right tabular">' + count(b.item_count) + '</td>' +
                 '<td class="text-right tabular"><strong>' + money(b.total_paise) + '</strong></td>' +
                 '<td class="text-right tabular">' + money(b.paid_amount_paise) + '</td>' +
                 '<td class="text-right tabular">' + money(b.balance_due_paise) + '</td>' +
@@ -5397,10 +5459,10 @@
       });
       if ($('cust-kpis')) {
         $('cust-kpis').innerHTML =
-          '<div class="kpi-card"><div class="kpi-label">Customers</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Registered customer profiles</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Customers</div><div class="kpi-value">' + count(list.length) + '</div><div class="kpi-sub">Registered customer profiles</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(totalSpent) + '</div><div class="kpi-sub">Lifetime customer sales</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Unpaid Receivables</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">Unpaid bills and opening balances</div></div>' +
-          '<div class="kpi-card"><div class="kpi-label">Accounts with Due</div><div class="kpi-value">' + dueCustomers + '</div><div class="kpi-sub">Click a row to collect</div></div>';
+          '<div class="kpi-card"><div class="kpi-label">Accounts with Due</div><div class="kpi-value">' + count(dueCustomers) + '</div><div class="kpi-sub">Click a row to collect</div></div>';
       }
       var tb = $('customers-tbody');
       if (!list.length) {
@@ -5472,7 +5534,7 @@
       }
       if ($('cd-kpis')) {
         $('cd-kpis').innerHTML =
-          '<div class="kpi-card"><div class="kpi-label">Total Purchases</div><div class="kpi-value">' + d.total_bills + '</div><div class="kpi-sub">Active bills</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">Total Purchases</div><div class="kpi-value">' + count(d.total_bills) + '</div><div class="kpi-sub">Active bills</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(d.total_spent_paise) + '</div><div class="kpi-sub">Lifetime billed value</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--ok);">' + money(d.total_paid_paise) + '</div><div class="kpi-sub">' + ((d.payments || []).length + (d.opening_payments || []).length) + ' payment entries</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (d.total_due_paise > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(d.total_due_paise) + '</div><div class="kpi-sub">' + d.unpaid_bill_count + ' unpaid/partial bill(s)' + (c.opening_due_paise > 0 ? ' + opening balance' : '') + '</div></div>';
@@ -5843,7 +5905,7 @@
             '<div><strong>Business Date:</strong> <span class="mono">' + esc(p.business_date) + '</span> &nbsp; ' + statusHtml + '</div>' +
           '</div>' +
           '<div class="kpi-grid" style="margin-bottom:12px;">' +
-            '<div class="kpi-card"><div class="kpi-label">Bills / Voids / Returns</div><div class="kpi-value">' + p.bill_count + ' / ' + p.void_count + ' / ' + p.refund_count + '</div></div>' +
+            '<div class="kpi-card"><div class="kpi-label">Bills / Voids / Returns</div><div class="kpi-value">' + count(p.bill_count) + ' / ' + count(p.void_count) + ' / ' + count(p.refund_count) + '</div></div>' +
             '<div class="kpi-card"><div class="kpi-label">Gross Sales</div><div class="kpi-value">' + money(p.gross_sales_paise) + '</div></div>' +
             '<div class="kpi-card"><div class="kpi-label">Net Sales</div><div class="kpi-value" style="color:var(--ok);">' + money(p.net_sales_paise) + '</div><div class="kpi-sub">GST: ' + money(p.total_tax_paise) + '</div></div>' +
             '<div class="kpi-card"><div class="kpi-label">Refunds Paid</div><div class="kpi-value" style="color:var(--danger);">' + money(p.refunds_paid_paise) + '</div><div class="kpi-sub">Expenses: ' + money(p.expenses_paid_paise) + '</div></div>' +
@@ -5881,9 +5943,9 @@
               return '<tr>' +
                 '<td class="mono"><strong>' + esc(d.business_date) + '</strong></td>' +
                 '<td>' + esc(d.closed_by) + '<div class="small muted">' + esc(d.closed_at) + '</div></td>' +
-                '<td class="text-right tabular">' + d.bill_count + '</td>' +
-                '<td class="text-right tabular">' + d.void_count + '</td>' +
-                '<td class="text-right tabular">' + d.refund_count + '</td>' +
+                '<td class="text-right tabular">' + count(d.bill_count) + '</td>' +
+                '<td class="text-right tabular">' + count(d.void_count) + '</td>' +
+                '<td class="text-right tabular">' + count(d.refund_count) + '</td>' +
                 '<td class="text-right tabular">' + money(d.gross_sales_paise) + '</td>' +
                 '<td class="text-right tabular"><strong>' + money(d.net_sales_paise) + '</strong></td>' +
                 '<td class="text-right tabular">' + money(d.refunds_paid_paise) + '</td>' +
@@ -6042,7 +6104,7 @@
         '<div class="kpi-card"><div class="kpi-label">Total Billed</div><div class="kpi-value">' + money(totalBilled) + '</div><div class="kpi-sub">' + list.length + ' bill(s)' + truncNote + '</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="color:var(--ok);">' + money(totalPaid) + '</div><div class="kpi-sub">Installments paid so far</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">Balance Due</div><div class="kpi-value" style="color:' + (totalDue > 0 ? 'var(--danger)' : 'var(--ok)') + ';">' + money(totalDue) + '</div><div class="kpi-sub">' + dueCount + ' unpaid/partial bill(s)</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Entries</div><div class="kpi-value">' + list.length + '</div><div class="kpi-sub">Click Pay Due to log installment</div></div>';
+        '<div class="kpi-card"><div class="kpi-label">Entries</div><div class="kpi-value">' + count(list.length) + '</div><div class="kpi-sub">Click Pay Due to log installment</div></div>';
 
       var tb = $('expenses-tbody');
       if (!list.length) {
@@ -6779,7 +6841,7 @@
 
     if ($('logs-summary')) {
       $('logs-summary').innerHTML =
-        '<span class="logs-stat">' + filtered.length + ' shown / ' + parsed.length + ' loaded</span>' +
+        '<span class="logs-stat">' + count(filtered.length) + ' shown / ' + count(parsed.length) + ' loaded</span>' +
         '<span class="logs-stat' + (errCount > 0 ? ' err' : '') + '">' + errCount + ' errors</span>' +
         '<span class="logs-stat' + (warnCount > 0 ? ' warn' : '') + '">' + warnCount + ' warnings</span>' +
         '<span class="logs-stat upd">' + updCount + ' update events</span>';
@@ -7479,12 +7541,12 @@
           if (!allowNegativeStock() && v > avail + 1e-6) {
             toast('Only ' + printer.fmtQty(avail) + ' ' + line.product.unit + ' of ' + line.product.name + ' in stock', 'warn');
             if (avail > 0) line.qty = avail;
-            e.target.value = printer.fmtQty(line.qty);
+            e.target.value = boxQty(line.qty);
           } else {
             line.qty = Math.round(v * 1000) / 1000;
           }
         } else {
-          e.target.value = printer.fmtQty(line.qty);
+          e.target.value = boxQty(line.qty);
         }
         setTimeout(refreshCartQuote, 0);
       } else if (e.target.hasAttribute('data-ldisc')) {
@@ -8181,17 +8243,22 @@
       if (isModalOpen() && $('app-shell').contains(e.target)) restoreFocus(null);
     });
 
+    startCommaBoxes();
+
     // Auto-select value on focus for numeric/amount inputs so typing replaces immediately
     document.addEventListener('focusin', function (e) {
       var el = e.target;
       if (!el || el.tagName !== 'INPUT' || (el.type || '').toLowerCase() !== 'number') return;
       if (el.readOnly || el.disabled) return;
+      // At once, so nothing typed can join the old number. Again after a click, which puts the cursor
+      // somewhere, but not once typing has begun: the next digit would replace what was typed.
+      var typing = false;
+      function typed() { typing = true; }
+      el.addEventListener('beforeinput', typed);
+      el.select();
       setTimeout(function () {
-        try {
-          if (document.activeElement === el && typeof el.select === 'function') {
-            el.select();
-          }
-        } catch (_err) { /* ignore */ }
+        el.removeEventListener('beforeinput', typed);
+        if (document.activeElement === el && !typing) el.select();
       }, 0);
     });
 
@@ -8221,6 +8288,14 @@
       }
       el.value = /\.\d\d$/.test(raw) ? next.toFixed(2) : String(next);
       el.dispatchEvent(new Event('input', { bubbles: true }));
+      // Browsers send no change event for a value set by code, and the cart waits for one.
+      if (!el.stepped) {
+        el.stepped = true;
+        el.addEventListener('blur', function () {
+          el.stepped = false;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }, { once: true });
+      }
     });
 
     // Global keyboard guard: preserve POS shortcuts and text editing in inputs,

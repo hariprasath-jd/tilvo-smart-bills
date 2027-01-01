@@ -61,6 +61,21 @@ const MAX_AMOUNT_PAISE: i64 = 1_000_000_000_000;
 const MAX_STOCK_QTY: f64 = 1_000_000_000.0;
 /// Daily backups that are always kept, however old they look. Protects them from a wrong PC clock.
 const MIN_DAILY_BACKUPS: usize = 7;
+/// Rupees with Indian commas for messages and logs: 12345678 paise is "1,23,456.78".
+fn rs(paise: i64) -> String {
+    let rupees = (paise.unsigned_abs() / 100).to_string();
+    let n = rupees.len();
+    let mut out = String::from(if paise < 0 { "-" } else { "" });
+    for (i, c) in rupees.chars().enumerate() {
+        let left = n - i;
+        if i > 0 && (left == 3 || (left > 3 && left % 2 == 1)) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    format!("{}.{:02}", out, paise.unsigned_abs() % 100)
+}
+
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 impl PosService {
@@ -2125,13 +2140,13 @@ impl PosService {
             &id.to_string(),
             &match before {
                 Some((price, cost, gst, was_active)) => format!(
-                    "Updated product '{}' ({}) price=Rs.{:.2} -> Rs.{:.2} cost=Rs.{:.2} -> Rs.{:.2} gst={}% -> {}%{}",
+                    "Updated product '{}' ({}) price=Rs.{} -> Rs.{} cost=Rs.{} -> Rs.{} gst={}% -> {}%{}",
                     name,
                     sku,
-                    price as f64 / 100.0,
-                    req.price_paise as f64 / 100.0,
-                    cost as f64 / 100.0,
-                    req.cost_paise as f64 / 100.0,
+                    rs(price),
+                    rs(req.price_paise),
+                    rs(cost),
+                    rs(req.cost_paise),
                     gst as f64 / 100.0,
                     req.gst_rate_bps as f64 / 100.0,
                     match (was_active, req.active) {
@@ -2141,11 +2156,11 @@ impl PosService {
                     }
                 ),
                 None => format!(
-                    "Added product '{}' ({}) price=Rs.{:.2} cost=Rs.{:.2} stock={}",
+                    "Added product '{}' ({}) price=Rs.{} cost=Rs.{} stock={}",
                     name,
                     sku,
-                    req.price_paise as f64 / 100.0,
-                    req.cost_paise as f64 / 100.0,
+                    rs(req.price_paise),
+                    rs(req.cost_paise),
                     stock_qty
                 ),
             },
@@ -2914,9 +2929,9 @@ impl PosService {
         }
         if req.amount_paise > customer.opening_due_paise {
             return Err(PosError::Validation(format!(
-                "Payment (Rs.{:.2}) exceeds the opening balance due (Rs.{:.2})",
-                req.amount_paise as f64 / 100.0,
-                customer.opening_due_paise as f64 / 100.0
+                "Payment (Rs.{}) exceeds the opening balance due (Rs.{})",
+                rs(req.amount_paise),
+                rs(customer.opening_due_paise)
             )));
         }
         let tx = conn.unchecked_transaction()?;
@@ -2942,8 +2957,8 @@ impl PosService {
             "customer",
             &customer.id.to_string(),
             &format!(
-                "Collected Rs.{:.2} via {} against the opening balance of '{}'",
-                req.amount_paise as f64 / 100.0,
+                "Collected Rs.{} via {} against the opening balance of '{}'",
+                rs(req.amount_paise),
                 method,
                 customer.name
             ),
@@ -2985,7 +3000,7 @@ impl PosService {
             "CUSTOMER_PAYMENT_VOID",
             "customer",
             &customer_id.to_string(),
-            &format!("Voided opening balance payment #{} (Rs.{:.2}): {}", req.payment_id, amount_paise as f64 / 100.0, reason),
+            &format!("Voided opening balance payment #{} (Rs.{}): {}", req.payment_id, rs(amount_paise), reason),
         );
         tx.commit()?;
         self.persist_or_reload(&mut conn)?;
@@ -3028,8 +3043,8 @@ impl PosService {
             }
             if opening < stored.2 {
                 return Err(PosError::Validation(format!(
-                    "Opening balance cannot be less than the Rs.{:.2} already collected against it",
-                    stored.2 as f64 / 100.0
+                    "Opening balance cannot be less than the Rs.{} already collected against it",
+                    rs(stored.2)
                 )));
             }
             if opening_date > Self::today_str() {
@@ -3089,7 +3104,7 @@ impl PosService {
                 if is_edit { "Updated" } else { "Created" },
                 name,
                 if opening != stored.0 {
-                    format!(" (opening balance Rs.{:.2} -> Rs.{:.2})", stored.0 as f64 / 100.0, opening as f64 / 100.0)
+                    format!(" (opening balance Rs.{} -> Rs.{})", rs(stored.0), rs(opening))
                 } else {
                     String::new()
                 }
@@ -3139,8 +3154,8 @@ impl PosService {
         }
         if customer.opening_due_paise > 0 {
             return Err(PosError::Conflict(format!(
-                "This customer still owes an opening balance of Rs.{:.2}. Set it to 0 first if it is not due.",
-                customer.opening_due_paise as f64 / 100.0
+                "This customer still owes an opening balance of Rs.{}. Set it to 0 first if it is not due.",
+                rs(customer.opening_due_paise)
             )));
         }
         let tx = conn.unchecked_transaction()?;
@@ -3466,9 +3481,9 @@ impl PosService {
                     .ok_or_else(|| PosError::Validation("Split payment overflow".into()))?;
                 if sum != total {
                     return Err(PosError::Validation(format!(
-                        "Split payments ({:.2}) must equal grand total ({:.2})",
-                        sum as f64 / 100.0,
-                        total as f64 / 100.0
+                        "Split payments ({}) must equal grand total ({})",
+                        rs(sum),
+                        rs(total)
                     )));
                 }
                 (cash_paise, upi_paise, card_paise, 0, total, 0, total, 0, "paid")
@@ -3760,11 +3775,11 @@ impl PosService {
             "sale",
             &invoice_no,
             &format!(
-                "Created invoice {} total=Rs.{:.2} paid=Rs.{:.2} due=Rs.{:.2} method={} date={}",
+                "Created invoice {} total=Rs.{} paid=Rs.{} due=Rs.{} method={} date={}",
                 invoice_no,
-                total as f64 / 100.0,
-                paid_p as f64 / 100.0,
-                bal_p as f64 / 100.0,
+                rs(total),
+                rs(paid_p),
+                rs(bal_p),
                 method,
                 bill_date
             ),
@@ -4305,12 +4320,12 @@ impl PosService {
             "sale",
             &existing.invoice_no,
             &format!(
-                "Edited invoice {} total Rs.{:.2} -> Rs.{:.2}, paid Rs.{:.2} -> Rs.{:.2}, items {} -> {}",
+                "Edited invoice {} total Rs.{} -> Rs.{}, paid Rs.{} -> Rs.{}, items {} -> {}",
                 existing.invoice_no,
-                existing.grand_total_paise as f64 / 100.0,
-                total as f64 / 100.0,
-                existing.paid_amount_paise as f64 / 100.0,
-                paid_p as f64 / 100.0,
+                rs(existing.grand_total_paise),
+                rs(total),
+                rs(existing.paid_amount_paise),
+                rs(paid_p),
                 existing.items.len(),
                 quote.lines.len()
             ),
@@ -4574,11 +4589,11 @@ impl PosService {
             "sale",
             &sale.invoice_no,
             &format!(
-                "Refunded {} (credit_note={}, reversal=Rs.{:.2}, cash_refund=Rs.{:.2}, method={}, reason={})",
+                "Refunded {} (credit_note={}, reversal=Rs.{}, cash_refund=Rs.{}, method={}, reason={})",
                 sale.invoice_no,
                 credit_note_no,
-                remaining_reversal as f64 / 100.0,
-                cash_refund as f64 / 100.0,
+                rs(remaining_reversal),
+                rs(cash_refund),
                 chosen_method,
                 reason.trim()
             ),
@@ -4637,9 +4652,9 @@ impl PosService {
         }
         if req.amount_paise > sale.balance_due_paise {
             return Err(PosError::Validation(format!(
-                "Payment (Rs.{:.2}) exceeds remaining balance (Rs.{:.2})",
-                req.amount_paise as f64 / 100.0,
-                sale.balance_due_paise as f64 / 100.0
+                "Payment (Rs.{}) exceeds remaining balance (Rs.{})",
+                rs(req.amount_paise),
+                rs(sale.balance_due_paise)
             )));
         }
         let new_paid = sale
@@ -4682,11 +4697,11 @@ impl PosService {
             "sale",
             &sale.invoice_no,
             &format!(
-                "Collected installment Rs.{:.2} via {} for {} (remaining=Rs.{:.2})",
-                req.amount_paise as f64 / 100.0,
+                "Collected installment Rs.{} via {} for {} (remaining=Rs.{})",
+                rs(req.amount_paise),
                 method,
                 sale.invoice_no,
-                new_bal as f64 / 100.0
+                rs(new_bal)
             ),
         );
         tx.commit()?;
@@ -5446,9 +5461,9 @@ impl PosService {
                 .ok_or_else(|| PosError::NotFound("Expense record not found".into()))?;
             if req.amount_paise < cur_paid {
                 return Err(PosError::Validation(format!(
-                    "Total bill amount (Rs.{:.2}) cannot be less than already paid installments (Rs.{:.2})",
-                    req.amount_paise as f64 / 100.0,
-                    cur_paid as f64 / 100.0
+                    "Total bill amount (Rs.{}) cannot be less than already paid installments (Rs.{})",
+                    rs(req.amount_paise),
+                    rs(cur_paid)
                 )));
             }
             let bal = (req.amount_paise - cur_paid).max(0);
@@ -5545,10 +5560,10 @@ impl PosService {
             "expense",
             &id.to_string(),
             &format!(
-                "{} expense '{}' Rs.{:.2} ({})",
+                "{} expense '{}' Rs.{} ({})",
                 if is_edit { "Updated" } else { "Added" },
                 description,
-                req.amount_paise as f64 / 100.0,
+                rs(req.amount_paise),
                 category
             ),
         );
@@ -5624,9 +5639,9 @@ impl PosService {
         }
         if req.amount_paise > exp.balance_due_paise {
             return Err(PosError::Validation(format!(
-                "Payment (Rs.{:.2}) exceeds remaining balance (Rs.{:.2})",
-                req.amount_paise as f64 / 100.0,
-                exp.balance_due_paise as f64 / 100.0
+                "Payment (Rs.{}) exceeds remaining balance (Rs.{})",
+                rs(req.amount_paise),
+                rs(exp.balance_due_paise)
             )));
         }
         let new_paid = exp
@@ -5663,11 +5678,11 @@ impl PosService {
             "expense",
             &exp.id.to_string(),
             &format!(
-                "Paid installment Rs.{:.2} via {} for '{}' (remaining=Rs.{:.2})",
-                req.amount_paise as f64 / 100.0,
+                "Paid installment Rs.{} via {} for '{}' (remaining=Rs.{})",
+                rs(req.amount_paise),
                 method,
                 exp.description,
-                new_bal as f64 / 100.0
+                rs(new_bal)
             ),
         );
         tx.commit()?;
@@ -7607,7 +7622,7 @@ impl PosService {
             "SALE_VOID",
             "sale",
             &sale.invoice_no,
-            &format!("Voided invoice {} (reversed=Rs.{:.2}, reason={})", sale.invoice_no, total_reversed_cash as f64 / 100.0, reason),
+            &format!("Voided invoice {} (reversed=Rs.{}, reason={})", sale.invoice_no, rs(total_reversed_cash), reason),
         );
         tx.commit()?;
         self.persist_or_reload(&mut conn)?;
@@ -7955,12 +7970,12 @@ impl PosService {
             "sale",
             &sale.invoice_no,
             &format!(
-                "Return {} ({}) on {} reversal=Rs.{:.2} cash_refund=Rs.{:.2} method={}",
+                "Return {} ({}) on {} reversal=Rs.{} cash_refund=Rs.{} method={}",
                 return_no,
                 kind_str,
                 sale.invoice_no,
-                total_reversal as f64 / 100.0,
-                cash_refund_paise as f64 / 100.0,
+                rs(total_reversal),
+                rs(cash_refund_paise),
                 chosen_method
             ),
         );
@@ -8528,7 +8543,7 @@ impl PosService {
             "SHIFT_OPEN",
             "shift",
             &id.to_string(),
-            &format!("Opened shift #{} with float Rs.{:.2}", id, req.opening_float_paise as f64 / 100.0),
+            &format!("Opened shift #{} with float Rs.{}", id, rs(req.opening_float_paise)),
         );
         tx.commit()?;
         self.persist_or_reload(&mut conn)?;
@@ -8616,7 +8631,7 @@ impl PosService {
             "SHIFT_CASH_MOVE",
             "shift",
             &shift_id.to_string(),
-            &format!("Shift #{} {} Rs.{:.2} ({})", shift_id, kind, req.amount_paise as f64 / 100.0, req.reason.trim()),
+            &format!("Shift #{} {} Rs.{} ({})", shift_id, kind, rs(req.amount_paise), req.reason.trim()),
         );
         tx.commit()?;
         self.persist_or_reload(&mut conn)?;
@@ -8697,11 +8712,11 @@ impl PosService {
             "shift",
             &hydrated.id.to_string(),
             &format!(
-                "Closed shift #{} expected=Rs.{:.2} counted=Rs.{:.2} variance=Rs.{:.2}",
+                "Closed shift #{} expected=Rs.{} counted=Rs.{} variance=Rs.{}",
                 hydrated.id,
-                expected as f64 / 100.0,
-                req.counted_cash_paise as f64 / 100.0,
-                variance as f64 / 100.0
+                rs(expected),
+                rs(req.counted_cash_paise),
+                rs(variance)
             ),
         );
         tx.commit()?;
@@ -8990,11 +9005,11 @@ impl PosService {
             "day_close",
             &date,
             &format!(
-                "Closed day {} (bills={}, gross=Rs.{:.2}, net=Rs.{:.2})",
+                "Closed day {} (bills={}, gross=Rs.{}, net=Rs.{})",
                 date,
                 preview.bill_count,
-                preview.gross_sales_paise as f64 / 100.0,
-                preview.net_sales_paise as f64 / 100.0
+                rs(preview.gross_sales_paise),
+                rs(preview.net_sales_paise)
             ),
         );
         tx.commit()?;
@@ -9292,9 +9307,9 @@ impl PosService {
         let net_due = due_paise + opening_due;
         if due_paise > 0 || opening_due > 0 {
             return Err(PosError::Conflict(format!(
-                "Cannot delete supplier '{}' with unpaid balance due of Rs.{:.2}. Settle or void open bills/opening balance first.",
+                "Cannot delete supplier '{}' with unpaid balance due of Rs.{}. Settle or void open bills/opening balance first.",
                 name,
-                net_due.max(due_paise.max(opening_due)) as f64 / 100.0
+                rs(net_due.max(due_paise.max(opening_due)))
             )));
         }
         if bill_count > 0 || direct_pay_count > 0 {
@@ -9706,9 +9721,9 @@ impl PosService {
                 .map_err(|_| PosError::Validation("Line total exceeds supported range".into()))?;
             if it.discount_paise < 0 || it.discount_paise > gross {
                 return Err(PosError::Validation(format!(
-                    "Discount on '{}' must be between 0 and Rs.{:.2}",
+                    "Discount on '{}' must be between 0 and Rs.{}",
                     name,
-                    gross as f64 / 100.0
+                    rs(gross)
                 )));
             }
             let line_total = gross - it.discount_paise;
@@ -9788,9 +9803,9 @@ impl PosService {
 
         if let Some(o) = old.as_ref().filter(|o| o.paid_amount_paise > total_paise) {
             return Err(PosError::Validation(format!(
-                "Rs.{:.2} is already paid on this bill, more than its new total of Rs.{:.2}. Void a payment first.",
-                o.paid_amount_paise as f64 / 100.0,
-                total_paise as f64 / 100.0
+                "Rs.{} is already paid on this bill, more than its new total of Rs.{}. Void a payment first.",
+                rs(o.paid_amount_paise),
+                rs(total_paise)
             )));
         }
         let initial_paid = match &old {
@@ -10003,22 +10018,22 @@ impl PosService {
             &bill_no,
             &match &old {
                 Some(o) => format!(
-                    "Edited stock-in bill {} of {} from {} ({} to {} item(s), total Rs.{:.2} to Rs.{:.2})",
+                    "Edited stock-in bill {} of {} from {} ({} to {} item(s), total Rs.{} to Rs.{})",
                     o.bill_no,
                     o.purchase_date,
                     o.supplier_name,
                     o.items.len(),
                     lines.len() + o.items.iter().filter(|it| it.product_id.is_none()).count(),
-                    o.total_paise as f64 / 100.0,
-                    total_paise as f64 / 100.0
+                    rs(o.total_paise),
+                    rs(total_paise)
                 ),
                 None => format!(
-                    "Stock-in bill {} from {} ({} item(s), total Rs.{:.2}, paid Rs.{:.2})",
+                    "Stock-in bill {} from {} ({} item(s), total Rs.{}, paid Rs.{})",
                     bill_no,
                     sup_name,
                     lines.len(),
-                    total_paise as f64 / 100.0,
-                    initial_paid as f64 / 100.0
+                    rs(total_paise),
+                    rs(initial_paid)
                 ),
             },
         );
@@ -10148,8 +10163,8 @@ impl PosService {
             .ok_or_else(|| PosError::Validation("Payment overflow".into()))?;
         if new_paid > total {
             return Err(PosError::Validation(format!(
-                "Payment exceeds remaining due of Rs.{:.2}",
-                (total - cur_paid).max(0) as f64 / 100.0
+                "Payment exceeds remaining due of Rs.{}",
+                rs((total - cur_paid).max(0))
             )));
         }
         let new_bal = total - new_paid;
@@ -10171,7 +10186,7 @@ impl PosService {
             "STOCK_IN_PAYMENT",
             "stock_purchase",
             &bill_no,
-            &format!("Paid Rs.{:.2} via {} on {}", req.amount_paise as f64 / 100.0, method, bill_no),
+            &format!("Paid Rs.{} via {} on {}", rs(req.amount_paise), method, bill_no),
         );
         tx.commit()?;
         self.persist_or_reload(&mut conn)?;
@@ -10335,7 +10350,7 @@ impl PosService {
             "STOCK_IN_PAYMENT_VOID",
             "stock_purchase",
             &bill_no,
-            &format!("Voided supplier payment #{} (Rs.{:.2}): {}", req.payment_id, amount_paise as f64 / 100.0, reason),
+            &format!("Voided supplier payment #{} (Rs.{}): {}", req.payment_id, rs(amount_paise), reason),
         );
         tx.commit()?;
         self.persist_or_reload(&mut conn)?;
@@ -10406,7 +10421,7 @@ impl PosService {
             "EXPENSE_PAYMENT_VOID",
             "expense",
             &expense_id.to_string(),
-            &format!("Voided expense payment #{} (Rs.{:.2}): {}", req.payment_id, amount_paise as f64 / 100.0, reason),
+            &format!("Voided expense payment #{} (Rs.{}): {}", req.payment_id, rs(amount_paise), reason),
         );
         tx.commit()?;
         self.persist_or_reload(&mut conn)?;
@@ -10497,7 +10512,7 @@ impl PosService {
             "SALE_PAYMENT_VOID",
             "sale",
             &inv_no,
-            &format!("Voided customer payment #{} (Rs.{:.2}): {}", req.payment_id, amount_paise as f64 / 100.0, reason),
+            &format!("Voided customer payment #{} (Rs.{}): {}", req.payment_id, rs(amount_paise), reason),
         );
         tx.commit()?;
         self.persist_or_reload(&mut conn)?;
@@ -10608,9 +10623,9 @@ impl PosService {
             "supplier",
             &req.supplier_id.to_string(),
             &format!(
-                "Recorded {} payment of Rs.{:.2} to {} ({})",
+                "Recorded {} payment of Rs.{} to {} ({})",
                 if req.is_historical { "previous" } else { "direct" },
-                req.amount_paise as f64 / 100.0,
+                rs(req.amount_paise),
                 sup_name,
                 method
             ),
@@ -10670,7 +10685,7 @@ impl PosService {
             "SUPPLIER_PAYMENT_VOID",
             "supplier",
             &sup_id.to_string(),
-            &format!("Voided supplier payment #{} of Rs.{:.2}: {}", req.payment_id, amount as f64 / 100.0, reason),
+            &format!("Voided supplier payment #{} of Rs.{}: {}", req.payment_id, rs(amount), reason),
         );
         tx.commit()?;
         self.persist_or_reload(&mut conn)?;
@@ -10997,6 +11012,14 @@ impl PosService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amounts_in_messages_have_indian_commas() {
+        for (paise, text) in [(0, "0.00"), (5, "0.05"), (99_999, "999.99"), (100_000, "1,000.00"), (1_234_567, "12,345.67"),
+            (12_345_678, "1,23,456.78"), (1_000_000_000_000, "10,00,00,00,000.00"), (-250_000, "-2,500.00")] {
+            assert_eq!(rs(paise), text);
+        }
+    }
 
     fn cash_bill(svc: &PosService, t: &str, items: serde_json::Value) -> SaleRecord {
         let req = serde_json::json!({"items": items, "payment_method": "cash", "tendered_paise": 90_000_000});
