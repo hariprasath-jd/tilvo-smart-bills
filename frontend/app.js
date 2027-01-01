@@ -428,6 +428,9 @@
     refresh: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.7-4L13.5 5.5M13.5 2.3v3.2h-3.2"/></svg>',
     prev: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 3.8L5.6 8l4.2 4.2"/></svg>',
     next: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 3.8L10.4 8l-4.2 4.2"/></svg>',
+    edit: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10.8 2.7a1.6 1.6 0 0 1 2.3 0l.2.2a1.6 1.6 0 0 1 0 2.3L5.9 12.6l-3.2.7.7-3.2z"/><path d="M9.4 4.1l2.5 2.5"/></svg>',
+    adjust: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 2.2v5.6M2.2 5h5.6M8.8 11.2h5M3.2 13.2l9.6-10.4"/></svg>',
+    history: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 6.2A5.7 5.7 0 1 1 2.3 8.6"/><path d="M2.2 3v3.3h3.3M8 5v3.2l2.2 1.4"/></svg>',
     trash: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="2.5 4.5 13.5 4.5"/><path d="M5.5 4.5V3a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5"/><path d="M4 4.5l.8 9a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.8-9"/></svg>'
   };
 
@@ -4964,9 +4967,9 @@
             '<td>' + st + '</td>' +
             (isAdmin()
               ? '<td class="text-right" style="white-space:nowrap;">' +
-                  '<button type="button" class="btn btn-sm" data-adjust-prod="' + p.id + '" title="Correct the stock quantity">Adjust</button> ' +
-                  '<button type="button" class="btn btn-sm" data-price-prod="' + p.id + '" title="Selling and cost price changes">Prices</button> ' +
-                  '<button type="button" class="btn btn-sm" data-edit-prod="' + p.id + '">Edit</button>' +
+                  '<button type="button" class="btn btn-sm btn-icon" data-adjust-prod="' + p.id + '" title="Adjust stock" aria-label="Adjust stock of ' + esc(p.name) + '">' + ICONS.adjust + '</button> ' +
+                  '<button type="button" class="btn btn-sm btn-icon" data-price-prod="' + p.id + '" title="Price history" aria-label="Price history of ' + esc(p.name) + '">' + ICONS.history + '</button> ' +
+                  '<button type="button" class="btn btn-sm btn-icon" data-edit-prod="' + p.id + '" title="Edit product" aria-label="Edit ' + esc(p.name) + '">' + ICONS.edit + '</button>' +
                 '</td>'
               : '') +
           '</tr>'

@@ -379,6 +379,8 @@ h1, h2, h3 { text-wrap: balance; }
 .btn:active:not(:disabled) { transform: scale(0.96); transition-duration: var(--t-instant); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn-sm { padding: 5px 12px; font-size: 12px; }
+.btn-icon { width: 32px; height: 32px; padding: 0; }
+.btn-icon .ico { width: 16px; height: 16px; vertical-align: 0; }
 .btn-lg { padding: 11px 20px; font-size: 14px; }
 .btn-primary { background: var(--accent); color: #fff; }
 .btn-primary:hover:not(:disabled) { background: var(--accent-hover); box-shadow: 0 4px 14px var(--accent-glow); }

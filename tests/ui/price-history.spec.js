@@ -14,7 +14,7 @@ test('price history shows who changed a selling or cost price, and where', async
   const rows = page.locator('#ph-rows tr');
 
   // One product
-  await page.locator('#inventory-tbody tr', { hasText: p.a.sku }).getByRole('button', { name: 'Prices' }).click();
+  await page.locator('#inventory-tbody tr', { hasText: p.a.sku }).getByRole('button', { name: 'Price history of' }).click();
   await expect(rows).toHaveCount(3);
   await expect(rows.nth(0)).toContainText('Stock-In Bill');
   await expect(rows.nth(0)).toContainText('PH-1');
