@@ -62,7 +62,7 @@ test('a product that was switched off stays on the bill when it is edited', asyn
   await expect(page.getByText('Stock-in bill UI-2 updated')).toBeVisible();
 });
 
-test('adding stock shows what is already due to the supplier', async ({ page, login }) => {
+test('adding stock shows the total due to the supplier', async ({ page, login }) => {
   await login();
   const sku = await page.evaluate(async () => {
     const ps = await window.PosApi.listProducts({});
@@ -73,27 +73,24 @@ test('adding stock shows what is already due to the supplier', async ({ page, lo
   });
   await page.click('.nav-btn[data-view="inventory"]');
   await page.click('#btn-prod-add');
-  const note = page.locator('#po-sup-due');
-  await expect(note).toBeHidden();
+  const total = page.locator('#po-sup-total');
+  await expect(total).toBeHidden();
   await page.fill('#po-sup-name', 'owed traders');
-  await expect(note).toHaveText('Rs. 150.00 is already due to Owed Traders');
+  await expect(total).toHaveText('Rs. 150.00');
   await page.fill('#po-find', sku);
   await page.click('#btn-po-add-row');
   await page.fill('.po-row-cost', '40');
   await page.fill('#po-init-paid', '10');
-  await expect(page.locator('#po-sup-before')).toHaveText('Rs. 150.00');
-  await expect(page.locator('#po-sup-after')).toHaveText('Rs. 180.00');
+  await expect(total).toHaveText('Rs. 180.00');
   await page.fill('#po-sup-name', 'Clear Traders');
-  await expect(note).toHaveText('Nothing is due to Clear Traders');
-  await expect(page.locator('#po-sup-after')).toBeHidden();
+  await expect(total).toHaveText('Rs. 30.00');
   await page.fill('#po-sup-name', 'Someone New');
-  await expect(note).toBeHidden();
+  await expect(total).toBeHidden();
   await page.click('.modal-foot [data-close-modal]');
   if (await page.locator('#tcf-ok').isVisible()) await page.click('#tcf-ok');
 
   // While editing, the bill's own due is not counted twice.
   await page.click('[data-inv-tab="purchases"]');
   await page.locator('#purchases-tbody tr', { hasText: 'D-1' }).getByRole('button', { name: 'Edit' }).click();
-  await expect(note).toHaveText('Rs. 50.00 is already due to Owed Traders, without this bill');
-  await expect(page.locator('#po-sup-after')).toHaveText('Rs. 150.00');
+  await expect(total).toHaveText('Rs. 150.00');
 });

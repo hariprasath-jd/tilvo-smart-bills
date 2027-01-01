@@ -4122,7 +4122,6 @@
               '<div class="field"><label for="po-date">Bill Date *</label><input id="po-date" class="input" type="date" max="' + todayIso() + '" value="' + esc(d.purchase_date || todayIso()) + '" /></div>' +
               '<div class="field"><label for="po-bill-no">Supplier Bill #</label><input id="po-bill-no" class="input mono" value="' + esc(d.bill_no || '') + '" placeholder="Auto if blank" /></div>' +
             '</div>' +
-            '<div id="po-sup-due" class="po-sup-due hidden" role="status"></div>' +
             '<details class="po-more"><summary>Phone, GSTIN and address <span class="muted" id="po-sup-brief"></span></summary>' +
               '<div class="po-grid po-grid-3">' +
                 '<div class="field"><label for="po-sup-phone">Phone</label><input id="po-sup-phone" class="input" value="' + esc(d.supplier_phone || '') + '" /></div>' +
@@ -4173,8 +4172,7 @@
             '</div>' +
             '<div class="small muted">' + (edit ? 'Payments are not changed here. Use Pay Due for what is left.' : 'Leave blank if paid in full. Enter 0 to pay later.') + '</div>' +
             '<div class="po-sum"><div><span>Balance Due</span><strong id="po-grand-due" class="tabular"></strong></div>' +
-              '<div class="po-owed hidden"><span>Supplier\'s earlier due</span><span id="po-sup-before" class="tabular"></span></div>' +
-              '<div class="po-owed po-sum-total hidden"><span>Total due to supplier</span><span id="po-sup-after" class="tabular"></span></div></div>' +
+              '<div id="po-owed" class="po-sum-total hidden"><span>Total due to supplier</span><span id="po-sup-total" class="tabular"></span></div></div>' +
             '<div class="field hidden" id="po-due-wrap"><label for="po-due">Balance Due Date (optional)</label><input id="po-due" class="input" type="date" value="' + esc(d.due_date || '') + '" /></div>' +
           '</div>' +
         '</div>' +
@@ -4219,21 +4217,13 @@
         return suppliers.filter(function (s) { return sid ? s.id === sid : (name && s.name.trim().toLowerCase() === name); })[0] || null;
       }
 
-      // What the shop already owes this supplier, opening balance included. Below zero is an advance.
+      // All the shop owes this supplier once this bill is saved, opening balance included. Below zero is an advance.
       function showSupplierDue(billDue) {
         var sup = currentSupplier();
-        var before = sup ? sup.total_due_paise || 0 : 0;
-        if (sup && edit && edit.supplier_id === sup.id) before -= edit.balance_due_paise;
-        function amount(v) { return v < 0 ? 'Advance ' + money(-v) : money(v); }
-        var note = $('po-sup-due');
-        note.classList.toggle('hidden', !sup);
-        note.classList.toggle('owed', before > 0);
-        note.textContent = !sup ? '' : (before > 0
-          ? money(before) + ' is already due to ' + sup.name
-          : (before < 0 ? money(-before) + ' advance is with ' + sup.name : 'Nothing is due to ' + sup.name)) + (edit ? ', without this bill' : '');
-        document.querySelectorAll('.po-owed').forEach(function (el) { el.classList.toggle('hidden', !before); });
-        $('po-sup-before').textContent = amount(before);
-        $('po-sup-after').textContent = amount(before + billDue);
+        var total = (sup ? sup.total_due_paise || 0 : 0) + billDue;
+        if (sup && edit && edit.supplier_id === sup.id) total -= edit.balance_due_paise;
+        $('po-owed').classList.toggle('hidden', !sup);
+        $('po-sup-total').textContent = total < 0 ? 'Advance ' + money(-total) : money(total);
       }
 
       function recalcPoTotal() {
