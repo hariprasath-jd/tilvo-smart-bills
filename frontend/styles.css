@@ -1664,9 +1664,15 @@ table.data-table td.text-center.muted[colspan] { padding: 34px 16px; }
 .po-main { min-width: 0; }
 .po-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
 .po-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 8px; }
-.po-extra { grid-template-columns: minmax(0, 1fr) 92px; gap: 8px; }
+.po-extra { display: grid; grid-template-columns: minmax(0, 1fr) 84px 30px; gap: 6px; align-items: center; }
+.po-extra + .po-extra { margin-top: 6px; }
+.po-extra .input { min-width: 0; padding-left: 10px; padding-right: 8px; }
+.po-extra .btn { padding: 0; }
+.po-extra:only-child { grid-template-columns: minmax(0, 1fr) 84px; }
+.po-extra:only-child .po-extra-del { display: none; }
+.po-extra-add { align-self: flex-start; }
 /* The browser's hidden list arrow would cut off the text; suggestions still open on typing or click */
-#po-extra-note::-webkit-calendar-picker-indicator, #po-find::-webkit-calendar-picker-indicator { display: none !important; }
+.po-extra-note::-webkit-calendar-picker-indicator, #po-find::-webkit-calendar-picker-indicator { display: none !important; }
 .po-more { margin: 10px 0 14px; font-size: 12.5px; }
 .po-more summary { display: flex; align-items: center; gap: 6px; list-style: none; cursor: pointer; font-weight: 600; color: var(--ink-2); border-radius: 8px; }
 .po-more summary::-webkit-details-marker { display: none; }
@@ -1717,6 +1723,9 @@ table.data-table td.text-center.muted[colspan] { padding: 34px 16px; }
 .po-side-title { font-size: 13px; font-weight: 700; }
 .po-sum { font-size: 12.5px; color: var(--ink-2); }
 .po-sum > div { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+.po-round { align-items: center; min-height: 32px; }
+.po-round label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.po-round .input { width: 84px; }
 .po-sum-total { margin-top: 5px; padding-top: 7px !important; border-top: 1px dashed var(--border-strong); color: var(--ink); font-weight: 700; align-items: baseline; }
 .po-sum-total strong { font-size: 18px; letter-spacing: -0.02em; }
 @media (max-width: 860px) {

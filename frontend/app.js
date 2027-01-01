@@ -4069,8 +4069,8 @@
         bill_no: p.bill_no,
         due_date: p.due_date,
         payment_method: p.payment_method,
-        extra_note: p.extra_expense_note,
-        extra_amount: p.extra_expense_paise ? (p.extra_expense_paise / 100).toFixed(2) : '',
+        extras: p.extra_expenses.map(function (x) { return { note: x.note, amount: (x.amount_paise / 100).toFixed(2) }; }),
+        round_off: p.round_off_paise ? (p.round_off_paise / 100).toFixed(2) : '',
         notes: p.notes,
         items: p.items.filter(function (it) { return it.product_id; }).map(function (it) {
           return {
@@ -4151,13 +4151,15 @@
           '</div>' +
           '<div class="po-side">' +
             '<div class="po-side-title">Extra Expense</div>' +
-            '<div class="po-grid po-extra"><div class="field"><label for="po-extra-note">For</label><input id="po-extra-note" class="input" list="po-extra-list" maxlength="80" autocomplete="off" value="' + esc(d.extra_note || '') + '" placeholder="Transport" />' +
-              '<datalist id="po-extra-list"><option value="Transport"></option><option value="Loading"></option><option value="Customs duty"></option><option value="Packing"></option><option value="Insurance"></option></datalist></div>' +
-            '<div class="field"><label for="po-extra-amt">Amount (Rs.)</label><input id="po-extra-amt" class="input tabular" type="number" min="0" step="any" value="' + esc(d.extra_amount || '') + '" placeholder="0.00" /></div></div>' +
+            '<div id="po-extras"></div>' +
+            '<datalist id="po-extra-list"><option value="Transport"></option><option value="Loading"></option><option value="Customs duty"></option><option value="Packing"></option><option value="Insurance"></option></datalist>' +
+            '<button type="button" class="btn btn-sm po-extra-add" id="btn-po-extra-add">' + ICONS.plus + 'Add Expense</button>' +
             '<div class="po-sum">' +
               '<div><span>Items</span><span id="po-sum-items" class="tabular"></span></div>' +
               '<div><span>Item discounts</span><span id="po-sum-disc" class="tabular"></span></div>' +
               '<div><span>Extra expense</span><span id="po-sum-extra" class="tabular"></span></div>' +
+              '<div class="po-round"><label><input type="checkbox" class="switch" role="switch" id="po-round-on"' + (d.round_off ? ' checked' : '') + ' /> Round off</label>' +
+                '<input id="po-round" class="input tabular text-right" type="number" min="-10" max="10" step="any" aria-label="Round off (Rs.)" value="' + esc(d.round_off || '') + '" /></div>' +
               '<div class="po-sum-total"><span>Bill Total</span><strong id="po-grand-total" class="tabular"></strong></div>' +
             '</div>' +
             '<div class="po-side-title">Payment</div>' +
@@ -4184,6 +4186,7 @@
 
       modalDirty = Boolean(d.items && !d.unchanged); // back from New Product with work in progress
       var tbody = $('po-lines-tbody');
+      var roundTyped = null; // not known yet for an amount that came with the draft
       function rowsOf() { return Array.prototype.slice.call(tbody.querySelectorAll('tr')); }
 
       // All amounts of one row in paise, rounded the same way as the server. NaN marks a bad field.
@@ -4226,6 +4229,47 @@
         $('po-sup-total').textContent = total < 0 ? 'Advance ' + money(-total) : money(total);
       }
 
+      function extraRows() {
+        return Array.prototype.map.call($('po-extras').children, function (row) {
+          var note = row.querySelector('.po-extra-note');
+          var amt = row.querySelector('.po-extra-amt');
+          return { note: note.value.trim(), amtEl: amt, paise: parsePaiseExact(amt.value || '0') };
+        });
+      }
+
+      function addExtraRow(preset) {
+        var row = document.createElement('div');
+        row.className = 'po-extra';
+        row.innerHTML =
+          '<input class="input po-extra-note" list="po-extra-list" maxlength="80" autocomplete="off" aria-label="Extra expense for" placeholder="Transport" value="' + esc(preset.note || '') + '" />' +
+          '<input class="input tabular text-right po-extra-amt" type="number" min="0" step="any" aria-label="Extra expense amount (Rs.)" placeholder="0.00" value="' + esc(preset.amount || '') + '" />' +
+          '<button type="button" class="btn btn-sm btn-ghost po-extra-del" title="Remove" aria-label="Remove extra expense">' + ICONS.trash + '</button>';
+        $('po-extras').appendChild(row);
+        row.querySelector('.po-extra-amt').addEventListener('input', recalcPoTotal);
+        row.querySelector('.po-extra-del').addEventListener('click', function () {
+          row.parentNode.removeChild(row);
+          $('btn-po-extra-add').disabled = false;
+          modalDirty = true;
+          recalcPoTotal();
+          $('btn-po-extra-add').focus();
+        });
+        $('btn-po-extra-add').disabled = $('po-extras').children.length >= 20;
+        return row;
+      }
+
+      // To the nearest rupee, unless another amount was typed to match the supplier's bill. NaN marks a bad one.
+      function roundOff(total) {
+        var on = $('po-round-on').checked;
+        $('po-round').classList.toggle('hidden', !on);
+        if (!on) return 0;
+        if (roundTyped === null) roundTyped = parsePaiseExact($('po-round').value || '0') !== Math.round(total / 100) * 100 - total && $('po-round').value !== '';
+        if (!roundTyped) $('po-round').value = ((Math.round(total / 100) * 100 - total) / 100).toFixed(2);
+        var v = parsePaiseExact($('po-round').value || '0');
+        var ok = isFinite(v) && Math.abs(v) <= 1000;
+        $('po-round').classList.toggle('input-bad', !ok);
+        return ok ? v : 0;
+      }
+
       function recalcPoTotal() {
         var items = goneTotal;
         var discounts = 0;
@@ -4239,9 +4283,9 @@
           items += gross;
           discounts += disc;
         });
-        var extra = parsePaiseExact($('po-extra-amt').value || '0');
-        if (!isFinite(extra) || extra < 0) extra = 0;
+        var extra = extraRows().reduce(function (sum, x) { return sum + (x.paise > 0 ? x.paise : 0); }, 0);
         var total = items - discounts + extra;
+        total += roundOff(total);
         $('po-sum-items').textContent = money(items);
         $('po-sum-disc').textContent = (discounts > 0 ? '- ' : '') + money(discounts);
         $('po-sum-extra').textContent = money(extra);
@@ -4333,6 +4377,7 @@
         $('po-find').focus();
       }
 
+      (d.extras && d.extras.length ? d.extras : [{}]).forEach(addExtraRow);
       (d.items || []).forEach(function (it) {
         var p = productById(it.product_id);
         if (p) addPoRow(p, it);
@@ -4368,8 +4413,8 @@
           due_date: $('po-due').value || '',
           payment_method: $('po-method').value || 'cash',
           initial_paid: $('po-init-paid').value || '',
-          extra_note: $('po-extra-note').value || '',
-          extra_amount: $('po-extra-amt').value || '',
+          round_off: $('po-round-on').checked ? $('po-round').value || '0' : '',
+          extras: extraRows().map(function (x) { return { note: x.note, amount: x.amtEl.value }; }),
           notes: $('po-notes').value || '',
           items: rowsOf().map(function (tr) {
             return {
@@ -4385,7 +4430,9 @@
       }
 
       $('po-init-paid').addEventListener('input', recalcPoTotal);
-      $('po-extra-amt').addEventListener('input', recalcPoTotal);
+      $('po-round').addEventListener('input', function () { roundTyped = true; recalcPoTotal(); });
+      $('po-round-on').addEventListener('change', function () { roundTyped = false; recalcPoTotal(); });
+      $('btn-po-extra-add').addEventListener('click', function () { addExtraRow({}).querySelector('.po-extra-note').focus(); });
 
       $('btn-po-new-sku').addEventListener('click', function () {
         var poDraft = snapshotPoDraft();
@@ -4461,9 +4508,16 @@
             update_product_cost: trs[i].querySelector('.po-row-updcost').checked
           });
         }
-        var extra = parsePaiseExact($('po-extra-amt').value || '0');
-        if (!isFinite(extra) || extra < 0) return reject($('po-extra-amt'), 'Check the extra expense amount');
-        if (!extra && $('po-extra-note').value.trim()) return reject($('po-extra-amt'), 'Enter the extra expense amount, or clear what it is for');
+        var extras = extraRows();
+        var extra = 0;
+        for (var n = 0; n < extras.length; n += 1) {
+          var x = extras[n];
+          if (!isFinite(x.paise) || x.paise < 0) return reject(x.amtEl, 'Check the extra expense amount');
+          if (!x.paise && x.note) return reject(x.amtEl, 'Enter the amount for ' + x.note + ', or clear it');
+          extra += x.paise;
+        }
+        var round = $('po-round-on').checked ? parsePaiseExact($('po-round').value || '0') : 0;
+        if (!isFinite(round) || Math.abs(round) > 1000) return reject($('po-round'), 'Round off can be at most ' + money(1000) + ' up or down');
         var rawInit = String($('po-init-paid').value || '').trim();
         var initPaid = rawInit === '' ? null : parsePaiseExact(rawInit);
         if (initPaid !== null && (!isFinite(initPaid) || initPaid < 0)) {
@@ -4471,7 +4525,7 @@
         }
         var billTotal = items.reduce(function (sum, it) {
           return sum + Math.round(Math.round(it.qty * 1000) * it.unit_cost_paise / 1000) - it.discount_paise;
-        }, goneTotal + extra);
+        }, goneTotal + extra + round);
         if (edit && billTotal < edit.paid_amount_paise) {
           return toast(money(edit.paid_amount_paise) + ' is already paid on this bill, more than its new total. Void a payment in its details first.', 'warn');
         }
@@ -4489,8 +4543,8 @@
           supplier_address: $('po-sup-addr').value || '',
           save_supplier: true,
           items: items,
-          extra_expense_paise: extra,
-          extra_expense_note: $('po-extra-note').value || '',
+          extra_expenses: extras.filter(function (x) { return x.paise; }).map(function (x) { return { note: x.note, amount_paise: x.paise }; }),
+          round_off_paise: round,
           initial_paid_paise: initPaid,
           payment_method: $('po-method').value,
           notes: $('po-notes').value || ''
@@ -4550,8 +4604,10 @@
           '<td class="text-right tabular">' + money(it.unit_cost_paise) + (it.updated_cost ? ' <span class="badge badge-blue">updated</span>' : '') + '</td>' +
           '<td class="text-right tabular">' + (it.discount_paise ? '- ' + money(it.discount_paise) : '-') + '</td>' +
           '<td class="text-right tabular"><strong>' + money(it.line_total_paise) + '</strong></td></tr>';
-      }).join('') + (p.extra_expense_paise
-        ? '<tr><td colspan="4">' + esc(p.extra_expense_note || 'Extra expense') + ' <span class="small muted">(extra expense)</span></td><td class="text-right tabular"><strong>' + money(p.extra_expense_paise) + '</strong></td></tr>'
+      }).join('') + p.extra_expenses.map(function (x) {
+        return '<tr><td colspan="4">' + esc(x.note) + ' <span class="small muted">(extra expense)</span></td><td class="text-right tabular"><strong>' + money(x.amount_paise) + '</strong></td></tr>';
+      }).join('') + (p.round_off_paise
+        ? '<tr><td colspan="4">Round off</td><td class="text-right tabular"><strong>' + (p.round_off_paise < 0 ? '- ' : '') + money(Math.abs(p.round_off_paise)) + '</strong></td></tr>'
         : '');
       var payRows = (p.payments || []).length
         ? p.payments.map(function (pay) {

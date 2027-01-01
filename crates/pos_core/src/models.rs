@@ -1470,6 +1470,14 @@ pub struct StockPurchaseItemInput {
     pub update_product_cost: bool,
 }
 
+/// Transport, loading, customs or similar on a supplier's bill.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtraExpense {
+    #[serde(default)]
+    pub note: String,
+    pub amount_paise: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateStockPurchaseRequest {
     #[serde(default)]
@@ -1491,7 +1499,12 @@ pub struct CreateStockPurchaseRequest {
     #[serde(default)]
     pub save_supplier: bool,
     pub items: Vec<StockPurchaseItemInput>,
-    /// Transport, loading, customs or similar, charged on the supplier's bill.
+    #[serde(default)]
+    pub extra_expenses: Vec<ExtraExpense>,
+    /// Added to the total to match the supplier's rounded bill. Below zero rounds down.
+    #[serde(default)]
+    pub round_off_paise: i64,
+    /// One extra expense, from before there could be several. Not used when `extra_expenses` has any.
     #[serde(default)]
     pub extra_expense_paise: i64,
     #[serde(default)]
@@ -1585,12 +1598,18 @@ pub struct StockPurchaseRecord {
     pub supplier_phone: String,
     pub supplier_gstin: String,
     pub supplier_address: String,
-    /// Item totals after discount, plus the extra expense.
+    /// Item totals after discount, plus the extra expenses and the round off.
     pub total_paise: i64,
+    #[serde(default)]
+    pub round_off_paise: i64,
+    /// Sum of the extra expenses, and their names joined by commas.
     #[serde(default)]
     pub extra_expense_paise: i64,
     #[serde(default)]
     pub extra_expense_note: String,
+    /// Empty in lists of bills; filled when one bill is opened.
+    #[serde(default)]
+    pub extra_expenses: Vec<ExtraExpense>,
     pub paid_amount_paise: i64,
     pub balance_due_paise: i64,
     pub status: String,

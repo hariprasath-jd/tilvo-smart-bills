@@ -2359,6 +2359,8 @@ fn v5_suppliers_and_bulk_stock_in_purchase_bills() {
         .create_stock_purchase(
             &cashier.token,
             CreateStockPurchaseRequest {
+                extra_expenses: Vec::new(),
+                round_off_paise: 0,
                 bill_no: "SUP-1".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -2389,6 +2391,8 @@ fn v5_suppliers_and_bulk_stock_in_purchase_bills() {
         .create_stock_purchase(
             &admin.token,
             CreateStockPurchaseRequest {
+                extra_expenses: Vec::new(),
+                round_off_paise: 0,
                 bill_no: "WH-2026-09".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -2540,6 +2544,8 @@ fn v6_many_to_many_supplier_products_and_detail() {
         .create_stock_purchase(
             &admin.token,
             CreateStockPurchaseRequest {
+                extra_expenses: Vec::new(),
+                round_off_paise: 0,
                 bill_no: "BETA-101".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -2688,6 +2694,8 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
         .create_stock_purchase(
             &admin.token,
             CreateStockPurchaseRequest {
+                extra_expenses: Vec::new(),
+                round_off_paise: 0,
                 bill_no: "MISMATCH-1".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -2716,6 +2724,8 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
         .create_stock_purchase(
             &admin.token,
             CreateStockPurchaseRequest {
+                extra_expenses: Vec::new(),
+                round_off_paise: 0,
                 bill_no: "FUTURE-1".into(),
                 purchase_date: "2099-01-01".into(),
                 due_date: String::new(),
@@ -2745,6 +2755,8 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
         .create_stock_purchase(
             &admin.token,
             CreateStockPurchaseRequest {
+                extra_expenses: Vec::new(),
+                round_off_paise: 0,
                 bill_no: "ZEN-001".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -2774,6 +2786,8 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
         .create_stock_purchase(
             &admin.token,
             CreateStockPurchaseRequest {
+                extra_expenses: Vec::new(),
+                round_off_paise: 0,
                 bill_no: "zen-001".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -3131,6 +3145,8 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
         .create_stock_purchase(
             &admin.token,
             CreateStockPurchaseRequest {
+                extra_expenses: Vec::new(),
+                round_off_paise: 0,
                 bill_no: "RE-1".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -3168,6 +3184,8 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
     svc.create_stock_purchase(
         &admin.token,
         CreateStockPurchaseRequest {
+            extra_expenses: Vec::new(),
+                round_off_paise: 0,
             bill_no: "RE-2".into(),
             purchase_date: String::new(),
             due_date: String::new(),
@@ -3691,4 +3709,71 @@ fn stock_in_bill_can_be_edited() {
     let r = edit(&late, "Edit Traders", &day, serde_json::json!([line(b.id, 3.0, 500, false)])).unwrap();
     assert_eq!((r.paid_amount_paise, r.balance_due_paise, r.payments.len()), (500, 1000, 1));
     assert!(edit(&late, "Edit Traders", "2024-01-05", serde_json::json!([line(b.id, 3.0, 500, false)])).is_err());
+}
+
+#[test]
+fn stock_in_bill_takes_several_extra_expenses() {
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let t = svc.login("admin", "admin123").unwrap().token;
+    let pid = svc.list_products(&t, None, None, false, false).unwrap()[0].id;
+    let body = |extras: serde_json::Value| {
+        serde_json::json!({"bill_no": "X-1", "supplier_name": "Importer", "extra_expenses": extras,
+            "items": [{"product_id": pid, "qty": 1.0, "unit_cost_paise": 10000}]})
+    };
+    let create = |b: serde_json::Value| svc.create_stock_purchase(&t, serde_json::from_value(b).unwrap());
+    let notes = |r: &pos_core::models::StockPurchaseRecord| -> Vec<(String, i64)> {
+        r.extra_expenses.iter().map(|e| (e.note.clone(), e.amount_paise)).collect()
+    };
+    assert!(create(body(serde_json::json!([{"note": "A", "amount_paise": 500}, {"note": "B", "amount_paise": -1}]))).is_err());
+    assert!(create(body(serde_json::json!(vec![serde_json::json!({"note": "A", "amount_paise": 1}); 21]))).is_err());
+
+    let r = create(body(serde_json::json!([
+        {"note": " Transport ", "amount_paise": 5000}, {"note": "", "amount_paise": 250}, {"note": "None", "amount_paise": 0}, {"note": "Loading, unloading", "amount_paise": 1000}
+    ])))
+    .unwrap();
+    assert_eq!((r.total_paise, r.extra_expense_paise), (16250, 6250));
+    assert_eq!(r.extra_expense_note, "Transport, Extra expense, Loading, unloading");
+    assert_eq!(notes(&r), [("Transport".into(), 5000), ("Extra expense".into(), 250), ("Loading, unloading".into(), 1000)]);
+    assert_eq!(svc.list_stock_purchases(&t, None, None, None, 5).unwrap()[0].extra_expense_paise, 6250);
+
+    // An edit replaces them; going back to one leaves nothing of the others behind.
+    let mut b = body(serde_json::json!([{"note": "Customs", "amount_paise": 9000}]));
+    b["purchase_id"] = r.id.into();
+    let r = svc.update_stock_purchase(&t, serde_json::from_value(b.clone()).unwrap()).unwrap();
+    assert_eq!((r.total_paise, r.balance_due_paise), (19000, 2750));
+    assert_eq!(notes(&r), [("Customs".into(), 9000)]);
+
+    // The single expense of an earlier version still works and reads back as a list of one.
+    let old = create(serde_json::json!({"bill_no": "X-2", "supplier_name": "Importer", "extra_expense_paise": 300, "extra_expense_note": "Packing",
+        "items": [{"product_id": pid, "qty": 1.0, "unit_cost_paise": 10000}]}))
+    .unwrap();
+    assert_eq!(notes(&old), [("Packing".into(), 300)]);
+}
+
+#[test]
+fn stock_in_bill_can_be_rounded_off() {
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let t = svc.login("admin", "admin123").unwrap().token;
+    let pid = svc.list_products(&t, None, None, false, false).unwrap()[0].id;
+    let body = |no: &str, cost: i64, round: i64| {
+        serde_json::json!({"bill_no": no, "supplier_name": "Rounder", "round_off_paise": round,
+            "items": [{"product_id": pid, "qty": 1.0, "unit_cost_paise": cost, "update_product_cost": true}]})
+    };
+    let create = |b: serde_json::Value| svc.create_stock_purchase(&t, serde_json::from_value(b).unwrap());
+    let down = create(body("R-1", 10040, -40)).unwrap();
+    assert_eq!((down.total_paise, down.round_off_paise, down.status.as_str()), (10000, -40, "paid"));
+    assert_eq!(down.items[0].line_total_paise, 10040);
+    let cost = svc.list_products(&t, None, None, false, false).unwrap().into_iter().find(|p| p.id == pid).unwrap().cost_paise;
+    assert_eq!(cost, 10040, "rounding the bill does not change the cost price");
+    assert_eq!(svc.list_stock_purchases(&t, None, None, None, 5).unwrap()[0].round_off_paise, -40);
+
+    let mut b = body("R-1", 10060, 40);
+    b["purchase_id"] = down.id.into();
+    let up = svc.update_stock_purchase(&t, serde_json::from_value(b).unwrap()).unwrap();
+    assert_eq!((up.total_paise, up.round_off_paise, up.balance_due_paise), (10100, 40, 100));
+
+    assert!(create(body("R-2", 10000, 1001)).is_err());
+    assert!(create(body("R-3", 10000, i64::MAX)).is_err());
+    assert!(create(body("R-3", 10000, i64::MIN)).is_err());
+    assert!(create(body("R-4", 500, -500)).is_err(), "nothing left to pay");
 }

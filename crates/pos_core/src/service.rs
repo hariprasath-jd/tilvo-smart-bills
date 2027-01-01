@@ -9335,10 +9335,16 @@ impl PosService {
                         paid_amount_paise, balance_due_paise, status, payment_method,
                         notes, created_by, created_at,
                         COALESCE(voided_at, ''), COALESCE(void_reason, ''), COALESCE(voided_by, ''),
-                        extra_expense_paise, extra_expense_note
+                        extra_expense_paise, extra_expense_note, extra_expenses, round_off_paise
                  FROM stock_purchases WHERE id = ?1",
                 params![id],
                 |r| {
+                    let extra_paise: i64 = r.get(20)?;
+                    let extra_note: String = r.get(21)?;
+                    let mut extras: Vec<ExtraExpense> = serde_json::from_str(&r.get::<_, String>(22)?).unwrap_or_default();
+                    if extras.is_empty() && extra_paise > 0 {
+                        extras.push(ExtraExpense { note: extra_note.clone(), amount_paise: extra_paise });
+                    }
                     Ok(StockPurchaseRecord {
                         id: r.get(0)?,
                         bill_no: r.get(1)?,
@@ -9361,8 +9367,10 @@ impl PosService {
                         voided_at: r.get(17)?,
                         void_reason: r.get(18)?,
                         voided_by: r.get(19)?,
-                        extra_expense_paise: r.get(20)?,
-                        extra_expense_note: r.get(21)?,
+                        extra_expense_paise: extra_paise,
+                        extra_expense_note: extra_note,
+                        extra_expenses: extras,
+                        round_off_paise: r.get(23)?,
                         items: Vec::new(),
                         payments: Vec::new(),
                     })
@@ -9438,7 +9446,7 @@ impl PosService {
                     p.notes, p.created_by, p.created_at,
                     (SELECT COUNT(*) FROM stock_purchase_items i WHERE i.purchase_id = p.id),
                     COALESCE(p.voided_at, ''), COALESCE(p.void_reason, ''), COALESCE(p.voided_by, ''),
-                    p.extra_expense_paise, p.extra_expense_note
+                    p.extra_expense_paise, p.extra_expense_note, p.round_off_paise
              FROM stock_purchases p WHERE 1=1",
         );
         let mut args: Vec<String> = Vec::new();
@@ -9488,6 +9496,8 @@ impl PosService {
                 voided_by: r.get(20)?,
                 extra_expense_paise: r.get(21)?,
                 extra_expense_note: r.get(22)?,
+                extra_expenses: Vec::new(),
+                round_off_paise: r.get(23)?,
                 items: Vec::new(),
                 payments: Vec::new(),
             })
@@ -9701,18 +9711,33 @@ impl PosService {
                 update_product_cost: it.update_product_cost,
             });
         }
-        if req.extra_expense_paise < 0 {
-            return Err(PosError::Validation("Extra expense cannot be negative".into()));
+        let mut extras = req.extra_expenses.clone();
+        if extras.is_empty() {
+            extras.push(ExtraExpense { note: req.extra_expense_note.clone(), amount_paise: req.extra_expense_paise });
         }
-        Self::check_amount(req.extra_expense_paise, "Extra expense")?;
-        total_paise += req.extra_expense_paise;
+        extras.retain(|e| e.amount_paise != 0);
+        if extras.len() > 20 {
+            return Err(PosError::Validation("A bill can have up to 20 extra expenses".into()));
+        }
+        let mut extra_paise: i64 = 0;
+        for e in &mut extras {
+            if e.amount_paise < 0 {
+                return Err(PosError::Validation("Extra expense cannot be negative".into()));
+            }
+            Self::check_amount(e.amount_paise, "Extra expense")?;
+            extra_paise += e.amount_paise;
+            e.note = e.note.trim().chars().take(80).collect();
+            if e.note.is_empty() {
+                e.note = "Extra expense".into();
+            }
+        }
+        if !(-1000..=1000).contains(&req.round_off_paise) {
+            return Err(PosError::Validation("Round off can be at most Rs.10.00 up or down".into()));
+        }
+        total_paise += extra_paise + req.round_off_paise;
         Self::check_amount(total_paise, "Bill total")?;
-        let extra_note: String = if req.extra_expense_paise == 0 {
-            String::new()
-        } else {
-            let typed: String = req.extra_expense_note.trim().chars().take(80).collect();
-            if typed.is_empty() { "Extra expense".to_string() } else { typed }
-        };
+        let extra_note = extras.iter().map(|e| e.note.as_str()).collect::<Vec<_>>().join(", ");
+        let extras_json = if extras.len() > 1 { serde_json::to_string(&extras)? } else { String::new() };
         if total_paise <= 0 {
             return Err(PosError::Validation(
                 "Total stock-in bill amount must be greater than zero".into(),
@@ -9800,11 +9825,12 @@ impl PosService {
                 "UPDATE stock_purchases SET bill_no = ?1, purchase_date = ?2, due_date = ?3, supplier_id = ?4,
                     supplier_name = ?5, supplier_phone = ?6, supplier_gstin = ?7, supplier_address = ?8,
                     total_paise = ?9, balance_due_paise = ?10, status = ?11, notes = ?12,
-                    extra_expense_paise = ?13, extra_expense_note = ?14
-                 WHERE id = ?15",
+                    extra_expense_paise = ?13, extra_expense_note = ?14, extra_expenses = ?15,
+                    round_off_paise = ?16
+                 WHERE id = ?17",
                 params![
                     bill_no, purchase_date, due_date, supplier_id, sup_name, sup_phone, sup_gstin, sup_addr,
-                    total_paise, bal, status, req.notes.trim(), req.extra_expense_paise, extra_note, o.id
+                    total_paise, bal, status, req.notes.trim(), extra_paise, extra_note, extras_json, req.round_off_paise, o.id
                 ],
             )?;
         } else {
@@ -9813,8 +9839,9 @@ impl PosService {
                     bill_no, purchase_date, due_date, supplier_id, supplier_name,
                     supplier_phone, supplier_gstin, supplier_address, total_paise,
                     paid_amount_paise, balance_due_paise, status, payment_method,
-                    notes, created_by, created_at, extra_expense_paise, extra_expense_note
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                    notes, created_by, created_at, extra_expense_paise, extra_expense_note,
+                    extra_expenses, round_off_paise
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                 params![
                     bill_no,
                     purchase_date,
@@ -9832,8 +9859,10 @@ impl PosService {
                     req.notes.trim(),
                     admin.display_name,
                     now,
-                    req.extra_expense_paise,
-                    extra_note
+                    extra_paise,
+                    extra_note,
+                    extras_json,
+                    req.round_off_paise
                 ],
             )?;
         }
@@ -10685,7 +10714,7 @@ impl PosService {
                     p.notes, p.created_by, p.created_at,
                     (SELECT COUNT(*) FROM stock_purchase_items i WHERE i.purchase_id = p.id),
                     COALESCE(p.voided_at, ''), COALESCE(p.void_reason, ''), COALESCE(p.voided_by, ''),
-                    p.extra_expense_paise, p.extra_expense_note
+                    p.extra_expense_paise, p.extra_expense_note, p.round_off_paise
              FROM stock_purchases p
              WHERE p.supplier_id = ?1
              ORDER BY p.purchase_date DESC, p.id DESC LIMIT 200",
@@ -10716,6 +10745,8 @@ impl PosService {
                     voided_by: r.get(20)?,
                     extra_expense_paise: r.get(21)?,
                     extra_expense_note: r.get(22)?,
+                    extra_expenses: Vec::new(),
+                    round_off_paise: r.get(23)?,
                     items: Vec::new(),
                     payments: Vec::new(),
                 })

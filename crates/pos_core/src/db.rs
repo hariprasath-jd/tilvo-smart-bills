@@ -1045,6 +1045,9 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
         ("customers", "opening_balance_date", "TEXT NOT NULL DEFAULT ''"),
         ("stock_purchases", "extra_expense_paise", "INTEGER NOT NULL DEFAULT 0"),
         ("stock_purchases", "extra_expense_note", "TEXT NOT NULL DEFAULT ''"),
+        // JSON list when there are several. `extra_expense_paise` always holds their sum.
+        ("stock_purchases", "extra_expenses", "TEXT NOT NULL DEFAULT ''"),
+        ("stock_purchases", "round_off_paise", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         if !table_has_col(tbl, col)? {
             conn.execute(&format!("ALTER TABLE {} ADD COLUMN {} {}", tbl, col, ddl), [])?;
