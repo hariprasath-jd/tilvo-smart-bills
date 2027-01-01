@@ -1147,7 +1147,8 @@ table.data-table td.text-center.muted[colspan] { padding: 34px 16px; }
 .data-table.tt-th-6 > thead > tr > th:nth-child(6), .data-table.tt-td-6 > tbody > tr > td:nth-child(6):not([colspan]),
 .data-table.tt-th-7 > thead > tr > th:nth-child(7), .data-table.tt-td-7 > tbody > tr > td:nth-child(7):not([colspan]),
 .data-table.tt-th-8 > thead > tr > th:nth-child(8), .data-table.tt-td-8 > tbody > tr > td:nth-child(8):not([colspan]),
-.data-table.tt-th-9 > thead > tr > th:nth-child(9), .data-table.tt-td-9 > tbody > tr > td:nth-child(9):not([colspan]) { display: none; }
+.data-table.tt-th-9 > thead > tr > th:nth-child(9), .data-table.tt-td-9 > tbody > tr > td:nth-child(9):not([colspan]),
+.data-table.tt-th-10 > thead > tr > th:nth-child(10), .data-table.tt-td-10 > tbody > tr > td:nth-child(10):not([colspan]) { display: none; }
 
 /* ---- POS Split Layout ---- */
 .pos-catalog {

@@ -1672,6 +1672,7 @@ impl PosService {
             low_stock_threshold: r.get(11)?,
             active: r.get::<_, i64>(12)? != 0,
             updated_at: r.get(13)?,
+            suppliers: Vec::new(),
         })
     }
 
@@ -1710,10 +1711,17 @@ impl PosService {
             let qt = q.trim();
             if !qt.is_empty() {
                 sql.push_str(
-                    " AND (name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR barcode LIKE ? ESCAPE '\\' OR hsn_code LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')",
+                    " AND (name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR barcode LIKE ? ESCAPE '\\' OR hsn_code LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\'",
                 );
+                if is_admin {
+                    sql.push_str(
+                        " OR id IN (SELECT sp.product_id FROM supplier_products sp JOIN suppliers s ON s.id = sp.supplier_id
+                                    WHERE s.name LIKE ? ESCAPE '\\')",
+                    );
+                }
+                sql.push(')');
                 let pat = format!("%{}%", Self::escape_like(qt));
-                for _ in 0..5 {
+                for _ in 0..(if is_admin { 6 } else { 5 }) {
                     args.push(pat.clone());
                 }
             }
@@ -1724,7 +1732,21 @@ impl PosService {
         let mut products = stmt
             .query_map(rusqlite::params_from_iter(args.iter()), Self::row_to_product)?
             .collect::<Result<Vec<_>, _>>()?;
-        if !is_admin {
+        if is_admin {
+            let mut stmt = conn.prepare(
+                "SELECT sp.product_id, s.name FROM supplier_products sp JOIN suppliers s ON s.id = sp.supplier_id
+                 ORDER BY sp.updated_at DESC, s.name",
+            )?;
+            let mut names: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::new();
+            let links = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            for link in links {
+                let (product_id, name) = link?;
+                names.entry(product_id).or_default().push(name);
+            }
+            for p in &mut products {
+                p.suppliers = names.remove(&p.id).unwrap_or_default();
+            }
+        } else {
             for p in &mut products {
                 p.cost_paise = 0;
             }
@@ -9484,8 +9506,34 @@ impl PosService {
         token: &str,
         req: CreateStockPurchaseRequest,
     ) -> PosResult<StockPurchaseRecord> {
+        self.save_stock_purchase(token, req, None)
+    }
+
+    /// Corrects a saved bill, for example to add items that were missed. Stock moves by the difference.
+    /// Payments stay as they are, so a higher total becomes balance due.
+    pub fn update_stock_purchase(
+        &self,
+        token: &str,
+        req: UpdateStockPurchaseRequest,
+    ) -> PosResult<StockPurchaseRecord> {
+        self.save_stock_purchase(token, req.bill, Some(req.purchase_id))
+    }
+
+    fn save_stock_purchase(
+        &self,
+        token: &str,
+        req: CreateStockPurchaseRequest,
+        edit_id: Option<i64>,
+    ) -> PosResult<StockPurchaseRecord> {
         let mut conn = self.lock();
         let admin = Self::require_admin(&conn, token)?;
+        let old = match edit_id {
+            Some(id) => Some(Self::fetch_stock_purchase_by_id(&conn, id)?),
+            None => None,
+        };
+        if old.as_ref().map_or(false, |o| o.status == "voided") {
+            return Err(PosError::Conflict("A voided stock-in bill cannot be edited".into()));
+        }
         if req.items.is_empty() {
             return Err(PosError::Validation(
                 "Add at least one product line to create a stock-in bill".into(),
@@ -9502,7 +9550,21 @@ impl PosService {
                 "Stock-in bill date cannot be in the future".into(),
             ));
         }
-        Self::ensure_day_open(&conn, &purchase_date)?;
+        // A closed day counts what was paid, which an edit does not touch. Only moving the bill is locked.
+        match &old {
+            Some(o) if o.purchase_date == purchase_date => {}
+            Some(o) => {
+                Self::ensure_day_open(&conn, &o.purchase_date)?;
+                Self::ensure_day_open(&conn, &purchase_date)?;
+                if let Some(pay) = o.payments.iter().find(|p| p.voided_at.is_empty() && p.paid_at[..] < purchase_date[..]) {
+                    return Err(PosError::Validation(format!(
+                        "The bill date cannot be after its payment of {}. Void that payment first.",
+                        pay.paid_at
+                    )));
+                }
+            }
+            None => Self::ensure_day_open(&conn, &purchase_date)?,
+        }
         let due_date = if req.due_date.trim().is_empty() {
             String::new()
         } else {
@@ -9577,7 +9639,13 @@ impl PosService {
         }
 
         let mut lines: Vec<ValidLine> = Vec::with_capacity(req.items.len());
-        let mut total_paise: i64 = 0;
+        // Lines whose product no longer exists cannot be edited, so they stay on the bill.
+        let mut total_paise: i64 = old
+            .iter()
+            .flat_map(|o| &o.items)
+            .filter(|it| it.product_id.is_none())
+            .map(|it| it.line_total_paise)
+            .sum();
         for it in &req.items {
             if !it.qty.is_finite() || it.qty <= 0.0 || it.qty > 1_000_000.0 {
                 return Err(PosError::Validation(
@@ -9651,7 +9719,17 @@ impl PosService {
             ));
         }
 
-        let initial_paid = req.initial_paid_paise.unwrap_or(total_paise);
+        if let Some(o) = old.as_ref().filter(|o| o.paid_amount_paise > total_paise) {
+            return Err(PosError::Validation(format!(
+                "Rs.{:.2} is already paid on this bill, more than its new total of Rs.{:.2}. Void a payment first.",
+                o.paid_amount_paise as f64 / 100.0,
+                total_paise as f64 / 100.0
+            )));
+        }
+        let initial_paid = match &old {
+            Some(o) => o.paid_amount_paise,
+            None => req.initial_paid_paise.unwrap_or(total_paise),
+        };
         if initial_paid < 0 || initial_paid > total_paise {
             return Err(PosError::Validation(
                 "Paid Now amount must be between 0 and total bill amount".into(),
@@ -9693,16 +9771,19 @@ impl PosService {
             }
         };
 
-        let bill_no = if req.bill_no.trim().is_empty() {
-            format!("PO-{}", now.replace(['-', ':', ' '], "").chars().take(12).collect::<String>())
-        } else {
+        let bill_no = if !req.bill_no.trim().is_empty() {
             req.bill_no.trim().to_string()
+        } else if let Some(o) = &old {
+            o.bill_no.clone()
+        } else {
+            format!("PO-{}", now.replace(['-', ':', ' '], "").chars().take(12).collect::<String>())
         };
         if let Some(sid) = supplier_id {
             let dup_bill: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM stock_purchases
-                 WHERE supplier_id = ?1 AND LOWER(TRIM(bill_no)) = LOWER(TRIM(?2)) AND status != 'voided'",
-                params![sid, bill_no],
+                 WHERE supplier_id = ?1 AND LOWER(TRIM(bill_no)) = LOWER(TRIM(?2)) AND status != 'voided'
+                   AND id != ?3",
+                params![sid, bill_no, edit_id.unwrap_or(0)],
                 |r| r.get(0),
             )?;
             if dup_bill > 0 {
@@ -9713,35 +9794,50 @@ impl PosService {
             }
         }
 
-        tx.execute(
-            "INSERT INTO stock_purchases (
-                bill_no, purchase_date, due_date, supplier_id, supplier_name,
-                supplier_phone, supplier_gstin, supplier_address, total_paise,
-                paid_amount_paise, balance_due_paise, status, payment_method,
-                notes, created_by, created_at, extra_expense_paise, extra_expense_note
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-            params![
-                bill_no,
-                purchase_date,
-                due_date,
-                supplier_id,
-                sup_name,
-                sup_phone,
-                sup_gstin,
-                sup_addr,
-                total_paise,
-                initial_paid,
-                bal,
-                status,
-                method,
-                req.notes.trim(),
-                admin.display_name,
-                now,
-                req.extra_expense_paise,
-                extra_note
-            ],
-        )?;
-        let purchase_id = tx.last_insert_rowid();
+        if let Some(o) = &old {
+            Self::apply_stock_purchase_edit(&tx, o, &req.items, supplier_id, &bill_no, &admin.display_name, &now)?;
+            tx.execute(
+                "UPDATE stock_purchases SET bill_no = ?1, purchase_date = ?2, due_date = ?3, supplier_id = ?4,
+                    supplier_name = ?5, supplier_phone = ?6, supplier_gstin = ?7, supplier_address = ?8,
+                    total_paise = ?9, balance_due_paise = ?10, status = ?11, notes = ?12,
+                    extra_expense_paise = ?13, extra_expense_note = ?14
+                 WHERE id = ?15",
+                params![
+                    bill_no, purchase_date, due_date, supplier_id, sup_name, sup_phone, sup_gstin, sup_addr,
+                    total_paise, bal, status, req.notes.trim(), req.extra_expense_paise, extra_note, o.id
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO stock_purchases (
+                    bill_no, purchase_date, due_date, supplier_id, supplier_name,
+                    supplier_phone, supplier_gstin, supplier_address, total_paise,
+                    paid_amount_paise, balance_due_paise, status, payment_method,
+                    notes, created_by, created_at, extra_expense_paise, extra_expense_note
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                params![
+                    bill_no,
+                    purchase_date,
+                    due_date,
+                    supplier_id,
+                    sup_name,
+                    sup_phone,
+                    sup_gstin,
+                    sup_addr,
+                    total_paise,
+                    initial_paid,
+                    bal,
+                    status,
+                    method,
+                    req.notes.trim(),
+                    admin.display_name,
+                    now,
+                    req.extra_expense_paise,
+                    extra_note
+                ],
+            )?;
+        }
+        let purchase_id = edit_id.unwrap_or_else(|| tx.last_insert_rowid());
 
         for ln in &lines {
             tx.execute(
@@ -9761,7 +9857,29 @@ impl PosService {
                     ln.discount_paise
                 ],
             )?;
-            if let Some(sid) = supplier_id {
+            // On an edit, only what changed may set a price, and never over that of a later bill.
+            let before = old.as_ref().and_then(|o| o.items.iter().find(|it| it.product_id == Some(ln.product_id)));
+            let same_price = before.map_or(false, |it| {
+                // Discounts are whole amounts, so compare what one unit came to.
+                let net = |total: i64, qty: f64| (total as f64 / qty).round() as i64;
+                it.unit_cost_paise == ln.unit_cost_paise && net(it.line_total_paise, it.qty) == net(ln.line_total_paise, ln.qty)
+            });
+            let later_bill = |updated: bool, sid: Option<i64>| -> PosResult<bool> {
+                let Some(id) = edit_id else { return Ok(false) };
+                Ok(tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM stock_purchase_items i JOIN stock_purchases p ON p.id = i.purchase_id
+                     WHERE i.product_id = ?1 AND p.status != 'voided' AND (p.purchase_date, p.id) > (?2, ?3)
+                       AND (?4 = 0 OR i.updated_cost = 1) AND (?5 IS NULL OR p.supplier_id = ?5))",
+                    params![ln.product_id, purchase_date, id, updated as i64, sid],
+                    |r| r.get(0),
+                )?)
+            };
+            let same_supplier = old.as_ref().map_or(false, |o| o.supplier_id == supplier_id);
+            let links_supplier = !(same_price && same_supplier) && !later_bill(false, supplier_id)?;
+            let sets_cost = ln.update_product_cost
+                && !(same_price && before.map_or(false, |it| it.updated_cost))
+                && !later_bill(true, None)?;
+            if let Some(sid) = supplier_id.filter(|_| links_supplier) {
                 tx.execute(
                     "INSERT INTO supplier_products (supplier_id, product_id, last_cost_paise, supplier_sku, updated_at)
                      VALUES (?1, ?2, ?3, '', ?4)
@@ -9771,25 +9889,26 @@ impl PosService {
                     params![sid, ln.product_id, ln.net_unit_cost_paise, now],
                 )?;
             }
-            if ln.update_product_cost {
+            if sets_cost {
                 tx.execute(
-                    "UPDATE products SET stock_qty = ROUND(stock_qty + ?1, 3), cost_paise = ?2, updated_at = ?3 WHERE id = ?4",
-                    params![ln.qty, ln.net_unit_cost_paise, now, ln.product_id],
+                    "UPDATE products SET cost_paise = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![ln.net_unit_cost_paise, now, ln.product_id],
                 )?;
-            } else {
+            }
+            if edit_id.is_none() {
                 tx.execute(
                     "UPDATE products SET stock_qty = ROUND(stock_qty + ?1, 3), updated_at = ?2 WHERE id = ?3",
                     params![ln.qty, now, ln.product_id],
                 )?;
+                tx.execute(
+                    "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+                     VALUES (?1, ?2, 'Stock-In Purchase', ?3, ?4, ?5)",
+                    params![ln.product_id, ln.qty, bill_no, admin.display_name, now],
+                )?;
             }
-            tx.execute(
-                "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
-                 VALUES (?1, ?2, 'Stock-In Purchase', ?3, ?4, ?5)",
-                params![ln.product_id, ln.qty, bill_no, admin.display_name, now],
-            )?;
         }
 
-        if initial_paid > 0 {
+        if initial_paid > 0 && edit_id.is_none() {
             tx.execute(
                 "INSERT INTO stock_purchase_payments (purchase_id, amount_paise, payment_method, paid_at, notes, created_by, created_at)
                  VALUES (?1, ?2, ?3, ?4, 'Initial payment', ?5, ?6)",
@@ -9802,21 +9921,95 @@ impl PosService {
             Some(admin.id),
             &admin.username,
             admin.role.as_str(),
-            "STOCK_IN_PURCHASE",
+            if edit_id.is_some() { "STOCK_IN_EDIT" } else { "STOCK_IN_PURCHASE" },
             "stock_purchase",
             &bill_no,
-            &format!(
-                "Stock-in bill {} from {} ({} item(s), total Rs.{:.2}, paid Rs.{:.2})",
-                bill_no,
-                sup_name,
-                lines.len(),
-                total_paise as f64 / 100.0,
-                initial_paid as f64 / 100.0
-            ),
+            &match &old {
+                Some(o) => format!(
+                    "Edited stock-in bill {} of {} from {} ({} to {} item(s), total Rs.{:.2} to Rs.{:.2})",
+                    o.bill_no,
+                    o.purchase_date,
+                    o.supplier_name,
+                    o.items.len(),
+                    lines.len() + o.items.iter().filter(|it| it.product_id.is_none()).count(),
+                    o.total_paise as f64 / 100.0,
+                    total_paise as f64 / 100.0
+                ),
+                None => format!(
+                    "Stock-in bill {} from {} ({} item(s), total Rs.{:.2}, paid Rs.{:.2})",
+                    bill_no,
+                    sup_name,
+                    lines.len(),
+                    total_paise as f64 / 100.0,
+                    initial_paid as f64 / 100.0
+                ),
+            },
         );
         tx.commit()?;
         self.persist_or_reload(&mut conn)?;
         Self::fetch_stock_purchase_by_id(&conn, purchase_id)
+    }
+
+    /// Moves stock by what an edit changes, and clears the old lines for the new ones.
+    fn apply_stock_purchase_edit(
+        tx: &Connection,
+        old: &StockPurchaseRecord,
+        new_items: &[StockPurchaseItemInput],
+        supplier_id: Option<i64>,
+        bill_no: &str,
+        user_name: &str,
+        now: &str,
+    ) -> PosResult<()> {
+        let allow_negative = Self::load_settings(tx)?.allow_negative_stock;
+        let milli = |qty: f64| (qty * 1000.0).round() as i64;
+        // Product -> (new minus old quantity in thousandths, still on the bill)
+        let mut change: std::collections::BTreeMap<i64, (i64, bool)> = std::collections::BTreeMap::new();
+        for it in &old.items {
+            if let Some(pid) = it.product_id {
+                change.entry(pid).or_default().0 -= milli(it.qty);
+            }
+        }
+        for it in new_items {
+            let c = change.entry(it.product_id).or_default();
+            c.0 += milli(it.qty);
+            c.1 = true;
+        }
+        for (pid, (delta, kept)) in change {
+            if delta != 0 {
+                let delta = delta as f64 / 1000.0;
+                let (name, stock): (String, f64) =
+                    tx.query_row("SELECT name, stock_qty FROM products WHERE id = ?1", params![pid], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?;
+                if delta < 0.0 && !allow_negative && stock + delta < -1e-6 {
+                    return Err(PosError::Conflict(format!(
+                        "Cannot take {} of '{}' off this bill: only {} left in stock",
+                        -delta, name, stock
+                    )));
+                }
+                tx.execute(
+                    "UPDATE products SET stock_qty = ROUND(stock_qty + ?1, 3), updated_at = ?2 WHERE id = ?3",
+                    params![delta, now, pid],
+                )?;
+                tx.execute(
+                    "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
+                     VALUES (?1, ?2, 'Stock-In Edit', ?3, ?4, ?5)",
+                    params![pid, delta, bill_no, user_name, now],
+                )?;
+            }
+            // This bill linked the product to its supplier by mistake: undo that, unless the link has another reason.
+            if !kept || old.supplier_id != supplier_id {
+                tx.execute(
+                    "DELETE FROM supplier_products
+                     WHERE supplier_id = ?1 AND product_id = ?2 AND updated_at = ?3 AND supplier_sku = ''
+                       AND NOT EXISTS (SELECT 1 FROM stock_purchase_items i JOIN stock_purchases p ON p.id = i.purchase_id
+                                       WHERE i.product_id = ?2 AND p.supplier_id = ?1 AND p.id != ?4 AND p.status != 'voided')",
+                    params![old.supplier_id, pid, old.created_at, old.id],
+                )?;
+            }
+        }
+        tx.execute("DELETE FROM stock_purchase_items WHERE purchase_id = ?1 AND product_id IS NOT NULL", params![old.id])?;
+        Ok(())
     }
 
     pub fn record_stock_purchase_payment(

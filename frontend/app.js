@@ -441,7 +441,7 @@
 
     add('invoices-tbody', loadInvoices, ['Cashier', 'Payment', 'Status'], [300, 50000]);
     add('refund-requests-tbody', loadRefundRequestsView, ['Type', 'Requested By']);
-    add('inventory-tbody', loadInventory, ['GST', 'Status']);
+    add('inventory-tbody', loadInventory, ['Supplier', 'GST', 'Status']);
     add('purchases-tbody', loadStockPurchasesView, ['Supplier / Receiver', 'Status'], [300, 5000]);
     add('movements-tbody', loadInventory, ['Reason', 'By'], [300, 50000]);
     add('customers-tbody', loadCustomersView, ['State', 'Balance Due']);
@@ -3502,6 +3502,7 @@
             '<td>' + stBadge + '</td>' +
             '<td class="text-right" style="white-space:nowrap;">' +
               '<button type="button" class="btn btn-sm" data-po-view="' + p.id + '">Details</button> ' +
+              (isVoid ? '' : '<button type="button" class="btn btn-sm" data-po-edit="' + p.id + '">Edit</button> ') +
               (!isVoid && (p.balance_due_paise || 0) > 0
                 ? '<button type="button" class="btn btn-sm btn-amber" data-po-pay="' + p.id + '">Pay Due</button>'
                 : '') +
@@ -3521,6 +3522,9 @@
         b.addEventListener('click', function () {
           openStockPurchaseDetailModal(Number(b.getAttribute('data-po-view')));
         });
+      });
+      tb.querySelectorAll('[data-po-edit]').forEach(function (b) {
+        b.addEventListener('click', function () { editStockPurchase(Number(b.getAttribute('data-po-edit'))); });
       });
       tb.querySelectorAll('[data-po-pay]').forEach(function (b) {
         b.addEventListener('click', function () {
@@ -4051,6 +4055,37 @@
     });
   }
 
+  function editStockPurchase(id) {
+    api.getStockPurchase(id).then(function (p) {
+      openNewStockPurchaseModal({
+        edit: p,
+        unchanged: true,
+        supplier_id: p.supplier_id,
+        supplier_name: p.supplier_name,
+        supplier_phone: p.supplier_phone,
+        supplier_gstin: p.supplier_gstin,
+        supplier_address: p.supplier_address,
+        purchase_date: p.purchase_date,
+        bill_no: p.bill_no,
+        due_date: p.due_date,
+        payment_method: p.payment_method,
+        extra_note: p.extra_expense_note,
+        extra_amount: p.extra_expense_paise ? (p.extra_expense_paise / 100).toFixed(2) : '',
+        notes: p.notes,
+        items: p.items.filter(function (it) { return it.product_id; }).map(function (it) {
+          return {
+            product_id: it.product_id,
+            qty: it.qty,
+            unit_cost: (it.unit_cost_paise / 100).toFixed(2),
+            discount: it.discount_paise ? (it.discount_paise / 100).toFixed(2) : '',
+            update_product_cost: it.updated_cost
+          };
+        })
+      });
+    }).catch(function (err) { showError(err); });
+  }
+
+  // A new bill, or with `draft.edit` a saved one that is being corrected.
   function openNewStockPurchaseModal(draft) {
     Promise.all([
       api.listSuppliers(''),
@@ -4058,14 +4093,18 @@
     ]).then(function (results) {
       var suppliers = results[0] || [];
       var products = results[1] || [];
-      if (!products.length) {
+      var d = draft || {};
+      var edit = d.edit || null;
+      if (!products.length && !edit) {
         toast('Add your first product SKU to begin stocking in', 'warn');
         openProductModal(null, function (saved) {
           if (saved) openNewStockPurchaseModal();
         });
         return;
       }
-      var d = draft || {};
+      // Lines of products that no longer exist stay on the bill as they are.
+      var gone = edit ? edit.items.filter(function (it) { return !it.product_id; }) : [];
+      var goneTotal = gone.reduce(function (sum, it) { return sum + it.line_total_paise; }, 0);
       var supOpts = '<option value="">New supplier</option>' +
         suppliers.map(function (s) {
           return '<option value="' + s.id + '"' + (Number(d.supplier_id || 0) === s.id ? ' selected' : '') + '>' + esc(s.name) + (s.phone ? (' (' + esc(s.phone) + ')') : '') + '</option>';
@@ -4074,7 +4113,7 @@
       function productLabel(p) { return p.sku + ' - ' + p.name; }
 
       openModal(
-        '<div class="modal-head"><h3>New Stock-In Bill</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal aria-label="Close">' + ICONS.close + '</button></div>' +
+        '<div class="modal-head"><h3>' + (edit ? 'Edit Stock-In Bill ' + esc(edit.bill_no) : 'New Stock-In Bill') + '</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal aria-label="Close">' + ICONS.close + '</button></div>' +
         '<div class="modal-body po-layout">' +
           '<div class="po-main">' +
             '<div class="po-grid">' +
@@ -4103,6 +4142,9 @@
             '<div class="table-wrap po-lines">' +
               '<table class="data-table"><thead><tr><th>Product</th><th class="text-right">Qty</th><th class="text-right">Unit Cost (Rs.)</th><th class="text-right">Item Discount</th><th class="text-right">Total</th><th></th></tr></thead>' +
               '<tbody id="po-lines-tbody"></tbody></table>' +
+              gone.map(function (it) {
+                return '<div class="small muted">' + esc(it.name) + ' x ' + printer.fmtQty(it.qty) + ', ' + money(it.line_total_paise) + ' (deleted product, stays on the bill)</div>';
+              }).join('') +
               '<div id="po-empty" class="muted small text-center">No products added yet.</div>' +
             '</div>' +
             '<div class="field"><label for="po-notes">Notes</label><input id="po-notes" class="input" value="' + esc(d.notes || '') + '" placeholder="Batch, vehicle #, terms..." /></div>' +
@@ -4119,7 +4161,8 @@
               '<div class="po-sum-total"><span>Bill Total</span><strong id="po-grand-total" class="tabular"></strong></div>' +
             '</div>' +
             '<div class="po-side-title">Payment</div>' +
-            '<div class="po-grid">' +
+            (edit ? '<div class="po-sum"><div><span>Paid so far</span><strong class="tabular">' + money(edit.paid_amount_paise) + '</strong></div></div>' : '') +
+            '<div class="po-grid' + (edit ? ' hidden' : '') + '">' +
               '<div class="field"><label for="po-init-paid">Paid Now (Rs.)</label><input id="po-init-paid" class="input tabular" type="number" min="0" step="any" value="' + esc(d.initial_paid || '') + '" placeholder="Full amount" /></div>' +
               '<div class="field"><label for="po-method">Method</label><select id="po-method" class="select">' +
                 ['cash', 'upi', 'card', 'bank'].map(function (m) {
@@ -4127,18 +4170,18 @@
                 }).join('') +
               '</select></div>' +
             '</div>' +
-            '<div class="small muted">Leave blank if paid in full. Enter 0 to pay later.</div>' +
+            '<div class="small muted">' + (edit ? 'Payments are not changed here. Use Pay Due for what is left.' : 'Leave blank if paid in full. Enter 0 to pay later.') + '</div>' +
             '<div class="po-sum"><div><span>Balance Due</span><strong id="po-grand-due" class="tabular"></strong></div></div>' +
             '<div class="field hidden" id="po-due-wrap"><label for="po-due">Balance Due Date (optional)</label><input id="po-due" class="input" type="date" value="' + esc(d.due_date || '') + '" /></div>' +
           '</div>' +
         '</div>' +
         '<div class="modal-foot">' +
-          '<button type="button" class="btn" data-close-modal>Cancel</button><button type="button" class="btn btn-primary" id="btn-po-save">Save &amp; Add Stock</button>' +
+          '<button type="button" class="btn" data-close-modal>Cancel</button><button type="button" class="btn btn-primary" id="btn-po-save">' + (edit ? 'Save Changes' : 'Save &amp; Add Stock') + '</button>' +
         '</div>',
         'xl'
       );
 
-      modalDirty = Boolean(d.items); // back from New Product with work in progress
+      modalDirty = Boolean(d.items && !d.unchanged); // back from New Product with work in progress
       var tbody = $('po-lines-tbody');
       function rowsOf() { return Array.prototype.slice.call(tbody.querySelectorAll('tr')); }
 
@@ -4167,7 +4210,7 @@
       }
 
       function recalcPoTotal() {
-        var items = 0;
+        var items = goneTotal;
         var discounts = 0;
         rowsOf().forEach(function (tr) {
           var r = readRow(tr);
@@ -4187,7 +4230,7 @@
         $('po-sum-extra').textContent = money(extra);
         $('po-grand-total').textContent = money(total);
         var rawInit = String($('po-init-paid').value || '').trim();
-        var paidNow = rawInit === '' ? total : parsePaiseExact(rawInit);
+        var paidNow = edit ? edit.paid_amount_paise : (rawInit === '' ? total : parsePaiseExact(rawInit));
         if (!isFinite(paidNow) || paidNow < 0) paidNow = 0;
         var due = Math.max(0, total - paidNow);
         $('po-grand-due').textContent = money(due);
@@ -4202,7 +4245,7 @@
         var tr = document.createElement('tr');
         tr.setAttribute('data-pid', String(p.id));
         tr.innerHTML =
-          '<td><strong>' + name + '</strong><div class="small muted"><span class="mono">' + esc(p.sku) + '</span> | Stock ' + printer.fmtQty(p.stock_qty) + ' ' + esc(p.unit) + '</div>' +
+          '<td><strong>' + name + '</strong><div class="small muted"><span class="mono">' + esc(p.sku) + '</span>' + (p.stock_qty === undefined ? '' : ' | Stock ' + printer.fmtQty(p.stock_qty) + ' ' + esc(p.unit)) + '</div>' +
             '<label class="small po-upd" title="Sets the product cost to the price after discount"><input type="checkbox" class="po-row-updcost"' + (it.update_product_cost !== false ? ' checked' : '') + ' /> Update cost price</label></td>' +
           '<td><input type="number" class="input tabular text-right po-row-qty" min="0.001" step="any" value="' + esc(it.qty !== undefined ? it.qty : '1') + '" aria-label="Quantity of ' + name + '" /></td>' +
           '<td><input type="number" class="input tabular text-right po-row-cost" min="0" step="any" value="' + esc(it.unit_cost || ((p.cost_paise || 0) / 100).toFixed(2)) + '" aria-label="Unit cost of ' + name + '" /></td>' +
@@ -4224,7 +4267,14 @@
       }
 
       function productById(id) {
-        return products.filter(function (p) { return p.id === Number(id); })[0];
+        id = Number(id);
+        var p = products.filter(function (x) { return x.id === id; })[0];
+        // A product that was switched off since is not in the list, but must not drop off the bill.
+        if (!p && edit) {
+          var it = edit.items.filter(function (x) { return x.product_id === id; })[0];
+          if (it) p = { id: id, sku: it.sku, name: it.name, unit: it.unit, cost_paise: it.unit_cost_paise };
+        }
+        return p;
       }
 
       // A product already on the bill gets one more instead of a second row, so repeat scans count up.
@@ -4286,6 +4336,7 @@
 
       function snapshotPoDraft() {
         return {
+          edit: edit,
           supplier_id: Number($('po-sup-pick').value || 0) || null,
           supplier_name: $('po-sup-name').value || '',
           supplier_phone: $('po-sup-phone').value || '',
@@ -4396,9 +4447,16 @@
         if (initPaid !== null && (!isFinite(initPaid) || initPaid < 0)) {
           return reject($('po-init-paid'), 'Invalid Paid Now amount');
         }
+        var billTotal = items.reduce(function (sum, it) {
+          return sum + Math.round(Math.round(it.qty * 1000) * it.unit_cost_paise / 1000) - it.discount_paise;
+        }, goneTotal + extra);
+        if (edit && billTotal < edit.paid_amount_paise) {
+          return toast(money(edit.paid_amount_paise) + ' is already paid on this bill, more than its new total. Void a payment in its details first.', 'warn');
+        }
         var btn = $('btn-po-save');
         btn.disabled = true;
-        api.createStockPurchase({
+        var payload = {
+          purchase_id: edit ? edit.id : undefined,
           bill_no: $('po-bill-no').value || '',
           purchase_date: $('po-date').value || todayIso(),
           due_date: $('po-due-wrap').classList.contains('hidden') ? '' : ($('po-due').value || ''),
@@ -4414,7 +4472,8 @@
           initial_paid_paise: initPaid,
           payment_method: $('po-method').value,
           notes: $('po-notes').value || ''
-        }).then(function (rec) {
+        };
+        (edit ? api.updateStockPurchase(payload) : api.createStockPurchase(payload)).then(function (rec) {
           closeModal();
           loadCoreData();
           if (state.view === 'supplier-detail' && state.selectedSupplierId) {
@@ -4422,7 +4481,11 @@
           } else {
             loadStockPurchasesView();
           }
-          toast('Stock-in bill ' + rec.bill_no + ' saved (' + rec.item_count + ' item(s) added to stock)', 'ok');
+          if (edit) {
+            var due = rec.balance_due_paise > 0;
+            toast('Stock-in bill ' + rec.bill_no + ' updated' + (due ? '. ' + money(rec.balance_due_paise) + ' is due.' : ''), 'ok',
+              due ? { label: 'Pay Due', onClick: function () { openStockPurchasePayModal(rec); } } : null);
+          } else toast('Stock-in bill ' + rec.bill_no + ' saved (' + rec.item_count + ' item(s) added to stock)', 'ok');
         }).catch(function (err) {
           btn.disabled = false;
           showError(err);
@@ -4498,10 +4561,12 @@
         '</div>' +
         '<div class="modal-foot" style="justify-content:space-between;">' +
           ((!isVoided && isAdmin()) ? '<button type="button" class="btn" style="color:var(--danger);" id="btn-po-void-bill">Void Bill</button>' : '<span></span>') +
-          '<button type="button" class="btn" data-close-modal>Close</button>' +
+          '<span><button type="button" class="btn" data-close-modal>Close</button>' +
+          ((!isVoided && isAdmin()) ? ' <button type="button" class="btn btn-primary" id="btn-po-edit-bill">Edit Bill</button>' : '') + '</span>' +
         '</div>',
         'lg'
       );
+      if ($('btn-po-edit-bill')) $('btn-po-edit-bill').addEventListener('click', function () { editStockPurchase(p.id); });
       if ($('btn-po-void-bill')) {
         $('btn-po-void-bill').addEventListener('click', function () {
           promptReasonModal(
@@ -4595,6 +4660,13 @@
     });
   }
 
+  // The supplier of the latest purchase, then how many others.
+  function supplierCell(names) {
+    if (!names.length) return '<td>-</td>';
+    return '<td title="' + esc(names.join(', ')) + '"><span>' + esc(names[0]) + '</span>' +
+      (names.length > 1 ? ' <span class="small muted">+' + (names.length - 1) + ' more</span>' : '') + '</td>';
+  }
+
   function loadInventory() {
     var catSel = $('prod-cat-filter');
     var prevCat = catSel.value;
@@ -4656,7 +4728,7 @@
       var tb = $('inventory-tbody');
       if (!rows.length) {
         var filtered = $('prod-search').value.trim() || $('prod-cat-filter').value;
-        tb.innerHTML = '<tr><td colspan="' + (isAdmin() ? 9 : 8) + '" class="text-center muted" style="padding:24px;">' +
+        tb.innerHTML = '<tr><td colspan="' + (isAdmin() ? 10 : 8) + '" class="text-center muted" style="padding:24px;">' +
           (filtered ? 'No products match your search.' : (state.invTab === 'low' ? 'No products are low on stock.' : 'No products yet. Use New Stock-In or Import CSV to add them.')) + '</td></tr>';
         return;
       }
@@ -4670,6 +4742,7 @@
           '<tr>' +
             '<td class="mono" style="white-space:nowrap;"><strong>' + esc(p.sku) + '</strong></td>' +
             '<td><strong>' + esc(p.name) + '</strong>' + (p.barcode ? '<div class="small muted mono">' + esc(p.barcode) + '</div>' : '') + '</td>' +
+            (isAdmin() ? supplierCell(p.suppliers || []) : '') +
             '<td>' + esc(p.category) + '</td>' +
             '<td class="mono small">' + esc(p.hsn_code || '-') + '</td>' +
             '<td class="text-right tabular">' + money(p.price_paise) + '</td>' +

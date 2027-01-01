@@ -374,6 +374,7 @@ mod tests {
             low_stock_threshold: 5.0,
             active: true,
             updated_at: String::new(),
+            suppliers: Vec::new(),
         }
     }
 

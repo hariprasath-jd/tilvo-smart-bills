@@ -1223,6 +1223,11 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
                 .and_then(|b| svc.create_stock_purchase(&token, b))
                 .and_then(|r| Ok(serde_json::to_value(r)?))
         }
+        (Method::Post, "/api/stock-purchases/update") => {
+            read_json::<pos_core::models::UpdateStockPurchaseRequest>(&mut req)
+                .and_then(|b| svc.update_stock_purchase(&token, b))
+                .and_then(|r| Ok(serde_json::to_value(r)?))
+        }
         (Method::Post, "/api/stock-purchases/payment") => {
             read_json::<RecordStockPurchasePaymentRequest>(&mut req)
                 .and_then(|b| svc.record_stock_purchase_payment(&token, b))

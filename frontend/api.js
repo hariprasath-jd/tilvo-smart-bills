@@ -511,6 +511,10 @@
       if (isTauri()) return tauriInvoke('api_create_stock_purchase', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/stock-purchases/create', payload);
     },
+    updateStockPurchase: function (payload) {
+      if (isTauri()) return tauriInvoke('api_update_stock_purchase', { token: getToken(), payload: payload });
+      return httpJson('POST', '/api/stock-purchases/update', payload);
+    },
     recordStockPurchasePayment: function (payload) {
       if (isTauri()) return tauriInvoke('api_record_stock_purchase_payment', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/stock-purchases/payment', payload);

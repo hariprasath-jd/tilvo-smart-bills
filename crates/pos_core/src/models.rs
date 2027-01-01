@@ -299,6 +299,9 @@ pub struct Product {
     pub low_stock_threshold: f64,
     pub active: bool,
     pub updated_at: String,
+    /// Names of linked suppliers, latest purchase first. Filled in product lists for admins.
+    #[serde(default)]
+    pub suppliers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1499,6 +1502,14 @@ pub struct CreateStockPurchaseRequest {
     pub payment_method: String,
     #[serde(default)]
     pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateStockPurchaseRequest {
+    pub purchase_id: i64,
+    /// The bill as it should be. `initial_paid_paise` is not used: payments stay as they are.
+    #[serde(flatten)]
+    pub bill: CreateStockPurchaseRequest,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

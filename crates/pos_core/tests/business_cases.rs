@@ -160,6 +160,7 @@ fn gst_rejects_nan_infinity_negative_and_over_100_percent_discount() {
         low_stock_threshold: 2.0,
         active: true,
         updated_at: String::new(),
+        suppliers: Vec::new(),
     };
     let lines = vec![PricingLine {
         product: &p,
@@ -1311,6 +1312,7 @@ fn gst_bill_discount_allocation_sum_matches_total() {
         low_stock_threshold: 1.0,
         active: true,
         updated_at: String::new(),
+        suppliers: Vec::new(),
     };
     let p1 = make_prod(1, 10);
     let p2 = make_prod(2, 10);
@@ -3583,4 +3585,110 @@ fn product_names_are_unique_ignoring_case_and_spacing() {
     assert!(res.errors[0].starts_with("Row 2:") && res.errors[1].starts_with("Row 5:"), "{:?}", res.errors);
     let eggs = svc.list_products(&admin, Some("egg"), None, false, true).unwrap();
     assert_eq!(eggs.iter().filter(|p| p.active).map(|p| p.id).collect::<Vec<_>>(), vec![new_egg.id]);
+}
+
+#[test]
+fn stock_in_bill_can_be_edited() {
+    use pos_core::models::{StockPurchaseRecord, UpdateStockPurchaseRequest, VoidStockPurchaseRequest};
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let t = svc.login("admin", "admin123").unwrap().token;
+    let ps = svc.list_products(&t, None, None, false, false).unwrap();
+    let (a, b, c) = (&ps[0], &ps[1], &ps[2]);
+    let get = |id: i64| svc.list_products(&t, None, None, false, false).unwrap().into_iter().find(|p| p.id == id).unwrap();
+    let line = |id: i64, qty: f64, cost: i64, upd: bool| {
+        serde_json::json!({"product_id": id, "qty": qty, "unit_cost_paise": cost, "update_product_cost": upd})
+    };
+    let create = |no: &str, sup: &str, items: serde_json::Value, paid: i64| {
+        svc.create_stock_purchase(
+            &t,
+            serde_json::from_value(serde_json::json!({"bill_no": no, "supplier_name": sup, "items": items, "initial_paid_paise": paid})).unwrap(),
+        )
+        .unwrap()
+    };
+    let edit = |r: &StockPurchaseRecord, sup: &str, date: &str, items: serde_json::Value| {
+        let req: UpdateStockPurchaseRequest = serde_json::from_value(serde_json::json!({
+            "purchase_id": r.id, "bill_no": r.bill_no, "supplier_name": sup, "purchase_date": date, "items": items
+        }))
+        .unwrap();
+        svc.update_stock_purchase(&t, req)
+    };
+
+    let bill = create("E-1", "Edit Traders", serde_json::json!([line(a.id, 10.0, 1000, true), line(b.id, 4.0, 500, false)]), 12000);
+    let day = bill.purchase_date.clone();
+    assert_eq!((bill.total_paise, bill.status.as_str()), (12000, "paid"));
+    assert_eq!(get(a.id).suppliers[0], "Edit Traders");
+    assert!(!get(c.id).suppliers.contains(&"Edit Traders".to_string()));
+
+    // A missed item is added and a quantity corrected: stock moves by the difference, the rest is due.
+    let r = edit(&bill, "Edit Traders", &day, serde_json::json!([line(a.id, 12.0, 1000, true), line(b.id, 4.0, 500, false), line(c.id, 2.5, 2000, true)])).unwrap();
+    assert_eq!((r.id, r.items.len()), (bill.id, 3));
+    assert_eq!((r.total_paise, r.paid_amount_paise, r.balance_due_paise, r.status.as_str()), (19000, 12000, 7000, "partial"));
+    assert_eq!(r.payments.len(), 1);
+    assert_eq!(get(a.id).stock_qty, a.stock_qty + 12.0);
+    assert_eq!(get(b.id).stock_qty, b.stock_qty + 4.0);
+    assert_eq!(get(c.id).stock_qty, c.stock_qty + 2.5);
+    assert_eq!(get(c.id).cost_paise, 2000);
+    assert!(get(c.id).suppliers.contains(&"Edit Traders".to_string()));
+    let moves = svc.list_stock_movements(&t, 10).unwrap();
+    let edits: Vec<_> = moves.iter().filter(|m| m.reason == "Stock-In Edit").map(|m| (m.product_id, m.delta_qty)).collect();
+    assert_eq!(edits.len(), 2, "unchanged lines do not move stock: {:?}", edits);
+    assert!(edits.contains(&(a.id, 2.0)) && edits.contains(&(c.id, 2.5)));
+    let su = svc.login("suadmin", "suadmin123").unwrap().token;
+    assert!(svc.list_activity_logs(&su, None, Some("STOCK_IN_EDIT"), None, None, 10).unwrap()[0].details.contains("Rs.120.00 to Rs.190.00"));
+
+    // Saving without a change does nothing to stock.
+    let same = serde_json::json!([line(a.id, 12.0, 1000, true), line(b.id, 4.0, 500, false), line(c.id, 2.5, 2000, true)]);
+    edit(&bill, "Edit Traders", &day, same.clone()).unwrap();
+    assert_eq!(get(a.id).stock_qty, a.stock_qty + 12.0);
+
+    // A later bill has set a newer cost; correcting the older bill must not bring the old one back.
+    create("E-2", "Other Traders", serde_json::json!([line(a.id, 1.0, 1500, true)]), 0);
+    assert!(get(a.id).suppliers.contains(&"Other Traders".to_string()));
+    edit(&bill, "Edit Traders", &day, serde_json::json!([line(a.id, 12.0, 1100, true), line(b.id, 4.0, 500, false), line(c.id, 2.5, 2000, true)])).unwrap();
+    assert_eq!(get(a.id).cost_paise, 1500);
+
+    // Less than what is paid, more than is in stock, another bill's number, no items and a voided bill are refused.
+    let before = svc.get_stock_purchase(&t, bill.id).unwrap();
+    let less = edit(&bill, "Edit Traders", &day, serde_json::json!([line(a.id, 1.0, 1000, true)])).unwrap_err().to_string();
+    assert!(less.contains("already paid"), "{}", less);
+    svc.adjust_stock(&t, serde_json::from_value(serde_json::json!({"product_id": c.id, "delta_qty": -get(c.id).stock_qty, "reason": "sold"})).unwrap()).unwrap();
+    let gone = edit(&bill, "Edit Traders", &day, serde_json::json!([line(a.id, 12.0, 1100, true), line(b.id, 4.0, 500, false)])).unwrap_err().to_string();
+    assert!(gone.contains("left in stock"), "{}", gone);
+    assert!(edit(&bill, "Edit Traders", &day, serde_json::json!([])).is_err());
+    let twin = create("E-3", "Edit Traders", serde_json::json!([line(b.id, 1.0, 500, false)]), 0);
+    let mut taken = twin.clone();
+    taken.bill_no = "e-1".into();
+    assert!(edit(&taken, "Edit Traders", &day, serde_json::json!([line(b.id, 1.0, 500, false)])).is_err());
+    svc.void_stock_purchase(&t, VoidStockPurchaseRequest { purchase_id: twin.id, reason: "x".into() }).unwrap();
+    assert!(edit(&twin, "Edit Traders", &day, serde_json::json!([line(b.id, 1.0, 500, false)])).is_err());
+    let after = svc.get_stock_purchase(&t, bill.id).unwrap();
+    assert_eq!((after.total_paise, after.items.len()), (before.total_paise, 3), "a refused edit changes nothing");
+    assert_eq!(get(b.id).stock_qty, b.stock_qty + 4.0);
+
+    // The wrong supplier is corrected, and does not stay on the products.
+    let wrong = create("E-4", "Wrong Traders", serde_json::json!([line(b.id, 1.0, 500, false)]), 0);
+    let fixed = edit(&wrong, "Right Traders", &day, serde_json::json!([line(b.id, 1.0, 500, false)])).unwrap();
+    assert_eq!(fixed.supplier_name, "Right Traders");
+    let names = get(b.id).suppliers;
+    assert!(names.contains(&"Right Traders".to_string()) && !names.contains(&"Wrong Traders".to_string()), "{:?}", names);
+
+    // Voiding an edited bill takes back what it holds now.
+    svc.void_stock_purchase(&t, VoidStockPurchaseRequest { purchase_id: fixed.id, reason: "x".into() }).unwrap();
+    assert_eq!(get(b.id).stock_qty, b.stock_qty + 4.0);
+
+    // Cashiers can neither edit nor see suppliers; admins find products by supplier.
+    let cashier = svc.login("cashier", "cashier123").unwrap().token;
+    let req = serde_json::from_value(serde_json::json!({"purchase_id": bill.id, "supplier_name": "X", "items": same})).unwrap();
+    assert!(svc.update_stock_purchase(&cashier, req).is_err());
+    assert!(svc.list_products(&cashier, None, None, false, false).unwrap().iter().all(|p| p.suppliers.is_empty()));
+    assert!(svc.list_products(&cashier, Some("Right Trad"), None, false, false).unwrap().is_empty());
+    assert_eq!(svc.list_products(&t, Some("right trad"), None, false, false).unwrap().len(), 1);
+
+    // A closed day: missed items can still be added, its paid amounts stay, but the bill cannot move.
+    let late = create("E-5", "Edit Traders", serde_json::json!([line(b.id, 1.0, 500, false)]), 500);
+    let closed = svc.close_day(&su, serde_json::from_value(serde_json::json!({"business_date": day})).unwrap()).unwrap();
+    assert_eq!(closed.business_date, day);
+    let r = edit(&late, "Edit Traders", &day, serde_json::json!([line(b.id, 3.0, 500, false)])).unwrap();
+    assert_eq!((r.paid_amount_paise, r.balance_due_paise, r.payments.len()), (500, 1000, 1));
+    assert!(edit(&late, "Edit Traders", "2024-01-05", serde_json::json!([line(b.id, 3.0, 500, false)])).is_err());
 }

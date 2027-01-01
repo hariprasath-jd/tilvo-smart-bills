@@ -668,6 +668,15 @@ fn api_create_stock_purchase(
 }
 
 #[tauri::command]
+fn api_update_stock_purchase(
+    state: State<'_, AppState>,
+    token: String,
+    payload: pos_core::models::UpdateStockPurchaseRequest,
+) -> Result<StockPurchaseRecord, String> {
+    state.svc.update_stock_purchase(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
 fn api_record_stock_purchase_payment(
     state: State<'_, AppState>,
     token: String,
@@ -787,6 +796,7 @@ fn main() {
             api_list_stock_purchases,
             api_get_stock_purchase,
             api_create_stock_purchase,
+            api_update_stock_purchase,
             api_record_stock_purchase_payment,
             api_list_stock_purchase_payments,
             api_backup_db
