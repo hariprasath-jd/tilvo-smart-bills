@@ -1468,6 +1468,9 @@ pub struct StockPurchaseItemInput {
     pub discount_paise: i64,
     #[serde(default)]
     pub update_product_cost: bool,
+    /// Used when the bill's `gst_mode` is "product".
+    #[serde(default)]
+    pub gst_rate_bps: i32,
 }
 
 /// Transport, loading, customs or similar on a supplier's bill.
@@ -1501,6 +1504,14 @@ pub struct CreateStockPurchaseRequest {
     pub items: Vec<StockPurchaseItemInput>,
     #[serde(default)]
     pub extra_expenses: Vec<ExtraExpense>,
+    /// How GST is added: "" not at all, "total" on all items together, "product" at each item's own rate.
+    #[serde(default)]
+    pub gst_mode: String,
+    /// For "total": the rate, or 0 when `gst_paise` was typed from the supplier's bill.
+    #[serde(default)]
+    pub gst_rate_bps: i32,
+    #[serde(default)]
+    pub gst_paise: i64,
     /// Added to the total to match the supplier's rounded bill. Below zero rounds down.
     #[serde(default)]
     pub round_off_paise: i64,
@@ -1537,8 +1548,11 @@ pub struct StockPurchaseItemRecord {
     pub unit_cost_paise: i64,
     #[serde(default)]
     pub discount_paise: i64,
-    /// Amount payable for the line, after its discount.
+    /// Amount payable for the line, after its discount and before GST.
     pub line_total_paise: i64,
+    /// Used when the bill's `gst_mode` is "product".
+    #[serde(default)]
+    pub gst_rate_bps: i32,
     pub updated_cost: bool,
 }
 
@@ -1598,8 +1612,14 @@ pub struct StockPurchaseRecord {
     pub supplier_phone: String,
     pub supplier_gstin: String,
     pub supplier_address: String,
-    /// Item totals after discount, plus the extra expenses and the round off.
+    /// Item totals after discount, plus GST, the extra expenses and the round off.
     pub total_paise: i64,
+    #[serde(default)]
+    pub gst_mode: String,
+    #[serde(default)]
+    pub gst_rate_bps: i32,
+    #[serde(default)]
+    pub gst_paise: i64,
     #[serde(default)]
     pub round_off_paise: i64,
     /// Sum of the extra expenses, and their names joined by commas.

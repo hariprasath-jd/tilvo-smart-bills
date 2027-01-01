@@ -2361,6 +2361,9 @@ fn v5_suppliers_and_bulk_stock_in_purchase_bills() {
             CreateStockPurchaseRequest {
                 extra_expenses: Vec::new(),
                 round_off_paise: 0,
+                gst_mode: String::new(),
+                gst_rate_bps: 0,
+                gst_paise: 0,
                 bill_no: "SUP-1".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -2371,6 +2374,7 @@ fn v5_suppliers_and_bulk_stock_in_purchase_bills() {
                 supplier_address: String::new(),
                 save_supplier: true,
                 items: vec![StockPurchaseItemInput {
+                    gst_rate_bps: 0,
                     product_id: p1.id,
                     qty: 5.0,
                     unit_cost_paise: 8000,
@@ -2393,6 +2397,9 @@ fn v5_suppliers_and_bulk_stock_in_purchase_bills() {
             CreateStockPurchaseRequest {
                 extra_expenses: Vec::new(),
                 round_off_paise: 0,
+                gst_mode: String::new(),
+                gst_rate_bps: 0,
+                gst_paise: 0,
                 bill_no: "WH-2026-09".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -2404,6 +2411,7 @@ fn v5_suppliers_and_bulk_stock_in_purchase_bills() {
                 save_supplier: true,
                 items: vec![
                     StockPurchaseItemInput {
+                        gst_rate_bps: 0,
                         product_id: p1.id,
                         qty: 10.0,
                         unit_cost_paise: 8000, // Rs 800
@@ -2411,6 +2419,7 @@ fn v5_suppliers_and_bulk_stock_in_purchase_bills() {
                         update_product_cost: true,
                     },
                     StockPurchaseItemInput {
+                        gst_rate_bps: 0,
                         product_id: p2.id,
                         qty: 4.0,
                         unit_cost_paise: 15000, // Rs 600
@@ -2546,6 +2555,9 @@ fn v6_many_to_many_supplier_products_and_detail() {
             CreateStockPurchaseRequest {
                 extra_expenses: Vec::new(),
                 round_off_paise: 0,
+                gst_mode: String::new(),
+                gst_rate_bps: 0,
+                gst_paise: 0,
                 bill_no: "BETA-101".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -2556,6 +2568,7 @@ fn v6_many_to_many_supplier_products_and_detail() {
                 supplier_address: "Coimbatore".into(),
                 save_supplier: false,
                 items: vec![StockPurchaseItemInput {
+                    gst_rate_bps: 0,
                     product_id: p1.id,
                     qty: 5.0,
                     unit_cost_paise: 4800,
@@ -2696,6 +2709,9 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
             CreateStockPurchaseRequest {
                 extra_expenses: Vec::new(),
                 round_off_paise: 0,
+                gst_mode: String::new(),
+                gst_rate_bps: 0,
+                gst_paise: 0,
                 bill_no: "MISMATCH-1".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -2706,6 +2722,7 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                 supplier_address: String::new(),
                 save_supplier: true,
                 items: vec![StockPurchaseItemInput {
+                    gst_rate_bps: 0,
                     product_id: prod.id,
                     qty: 2.0,
                     unit_cost_paise: 1000,
@@ -2726,6 +2743,9 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
             CreateStockPurchaseRequest {
                 extra_expenses: Vec::new(),
                 round_off_paise: 0,
+                gst_mode: String::new(),
+                gst_rate_bps: 0,
+                gst_paise: 0,
                 bill_no: "FUTURE-1".into(),
                 purchase_date: "2099-01-01".into(),
                 due_date: String::new(),
@@ -2736,6 +2756,7 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                 supplier_address: String::new(),
                 save_supplier: true,
                 items: vec![StockPurchaseItemInput {
+                    gst_rate_bps: 0,
                     product_id: prod.id,
                     qty: 2.0,
                     unit_cost_paise: 1000,
@@ -2757,6 +2778,9 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
             CreateStockPurchaseRequest {
                 extra_expenses: Vec::new(),
                 round_off_paise: 0,
+                gst_mode: String::new(),
+                gst_rate_bps: 0,
+                gst_paise: 0,
                 bill_no: "ZEN-001".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -2767,6 +2791,7 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                 supplier_address: String::new(),
                 save_supplier: true,
                 items: vec![StockPurchaseItemInput {
+                    gst_rate_bps: 0,
                     product_id: prod.id,
                     qty: 10.0,
                     unit_cost_paise: 1000,
@@ -2788,6 +2813,9 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
             CreateStockPurchaseRequest {
                 extra_expenses: Vec::new(),
                 round_off_paise: 0,
+                gst_mode: String::new(),
+                gst_rate_bps: 0,
+                gst_paise: 0,
                 bill_no: "zen-001".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -2798,6 +2826,7 @@ fn v7_schema_guards_day_end_voids_and_integrity() {
                 supplier_address: String::new(),
                 save_supplier: true,
                 items: vec![StockPurchaseItemInput {
+                    gst_rate_bps: 0,
                     product_id: prod.id,
                     qty: 1.0,
                     unit_cost_paise: 1000,
@@ -3147,6 +3176,9 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
             CreateStockPurchaseRequest {
                 extra_expenses: Vec::new(),
                 round_off_paise: 0,
+                gst_mode: String::new(),
+                gst_rate_bps: 0,
+                gst_paise: 0,
                 bill_no: "RE-1".into(),
                 purchase_date: String::new(),
                 due_date: String::new(),
@@ -3157,6 +3189,7 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
                 supplier_address: String::new(),
                 save_supplier: true,
                 items: vec![StockPurchaseItemInput {
+                    gst_rate_bps: 0,
                     product_id: prod.id,
                     qty: 1.0,
                     unit_cost_paise: 1000,
@@ -3186,6 +3219,9 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
         CreateStockPurchaseRequest {
             extra_expenses: Vec::new(),
                 round_off_paise: 0,
+                gst_mode: String::new(),
+                gst_rate_bps: 0,
+                gst_paise: 0,
             bill_no: "RE-2".into(),
             purchase_date: String::new(),
             due_date: String::new(),
@@ -3196,6 +3232,7 @@ fn voided_sale_payments_excluded_from_reports_void_shift_and_edit() {
             supplier_address: String::new(),
             save_supplier: true,
             items: vec![StockPurchaseItemInput {
+                gst_rate_bps: 0,
                 product_id: prod.id,
                 qty: 2.0,
                 unit_cost_paise: 1000,
@@ -3776,4 +3813,55 @@ fn stock_in_bill_can_be_rounded_off() {
     assert!(create(body("R-3", 10000, i64::MAX)).is_err());
     assert!(create(body("R-3", 10000, i64::MIN)).is_err());
     assert!(create(body("R-4", 500, -500)).is_err(), "nothing left to pay");
+}
+
+#[test]
+fn stock_in_gst_on_the_total_or_per_product() {
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let t = svc.login("admin", "admin123").unwrap().token;
+    let ps = svc.list_products(&t, None, None, false, false).unwrap();
+    let (a, b) = (ps[0].id, ps[1].id);
+    let body = |no: &str, gst: serde_json::Value| {
+        let mut v = serde_json::json!({"bill_no": no, "supplier_name": "Taxed", "extra_expense_paise": 1000, "items": [
+            {"product_id": a, "qty": 2.0, "unit_cost_paise": 10005, "discount_paise": 10, "gst_rate_bps": 500, "update_product_cost": true},
+            {"product_id": b, "qty": 1.0, "unit_cost_paise": 5000, "gst_rate_bps": 1800}]});
+        v.as_object_mut().unwrap().extend(gst.as_object().unwrap().clone());
+        v
+    };
+    let create = |v: serde_json::Value| svc.create_stock_purchase(&t, serde_json::from_value(v).unwrap());
+
+    // Items are Rs. 250.00 after discount; the extra expense carries no GST.
+    let none = create(body("G-0", serde_json::json!({}))).unwrap();
+    assert_eq!((none.total_paise, none.gst_paise, none.items[0].gst_rate_bps), (26000, 0, 0));
+    let pct = create(body("G-1", serde_json::json!({"gst_mode": "total", "gst_rate_bps": 1800, "gst_paise": 1}))).unwrap();
+    assert_eq!((pct.total_paise, pct.gst_paise, pct.gst_rate_bps), (30500, 4500, 1800));
+    let typed = create(body("G-2", serde_json::json!({"gst_mode": "total", "gst_paise": 3333}))).unwrap();
+    assert_eq!((typed.total_paise, typed.gst_paise, typed.gst_rate_bps), (29333, 3333, 0));
+    let each = create(body("G-3", serde_json::json!({"gst_mode": "product", "gst_paise": 1}))).unwrap();
+    assert_eq!((each.total_paise, each.gst_paise), (26000 + 1000 + 900, 1900));
+    assert_eq!((each.items[0].gst_rate_bps, each.items[1].gst_rate_bps), (500, 1800));
+    let listed = svc.list_stock_purchases(&t, Some("G-3"), None, None, 5).unwrap();
+    assert_eq!((listed[0].gst_mode.as_str(), listed[0].gst_paise), ("product", 1900));
+    let cost = svc.list_products(&t, None, None, false, false).unwrap().into_iter().find(|p| p.id == a).unwrap().cost_paise;
+    assert_eq!(cost, 10000, "the cost price is before GST");
+
+    for bad in [
+        serde_json::json!({"gst_mode": "other"}),
+        serde_json::json!({"gst_mode": "total", "gst_rate_bps": 4001}),
+        serde_json::json!({"gst_mode": "total", "gst_rate_bps": -1}),
+        serde_json::json!({"gst_mode": "total", "gst_paise": -1}),
+        serde_json::json!({"gst_mode": "total", "gst_paise": i64::MAX}),
+    ] {
+        assert!(create(body("G-X", bad.clone())).is_err(), "{}", bad);
+    }
+    let mut bad = body("G-X", serde_json::json!({"gst_mode": "product"}));
+    bad["items"][0]["gst_rate_bps"] = 4001.into();
+    assert!(create(bad).is_err());
+
+    // Changing the choice on a saved bill changes its total and leaves no old rates behind.
+    let mut v = body("G-3", serde_json::json!({"gst_mode": "total", "gst_rate_bps": 1200}));
+    v["purchase_id"] = each.id.into();
+    let now = svc.update_stock_purchase(&t, serde_json::from_value(v).unwrap()).unwrap();
+    assert_eq!((now.total_paise, now.gst_paise, now.balance_due_paise), (29000, 3000, 1100));
+    assert!(now.items.iter().all(|it| it.gst_rate_bps == 0));
 }

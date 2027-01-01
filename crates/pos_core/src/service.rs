@@ -9335,7 +9335,8 @@ impl PosService {
                         paid_amount_paise, balance_due_paise, status, payment_method,
                         notes, created_by, created_at,
                         COALESCE(voided_at, ''), COALESCE(void_reason, ''), COALESCE(voided_by, ''),
-                        extra_expense_paise, extra_expense_note, extra_expenses, round_off_paise
+                        extra_expense_paise, extra_expense_note, extra_expenses, round_off_paise,
+                        gst_mode, gst_rate_bps, gst_paise
                  FROM stock_purchases WHERE id = ?1",
                 params![id],
                 |r| {
@@ -9371,6 +9372,9 @@ impl PosService {
                         extra_expense_note: extra_note,
                         extra_expenses: extras,
                         round_off_paise: r.get(23)?,
+                        gst_mode: r.get(24)?,
+                        gst_rate_bps: r.get(25)?,
+                        gst_paise: r.get(26)?,
                         items: Vec::new(),
                         payments: Vec::new(),
                     })
@@ -9380,7 +9384,8 @@ impl PosService {
             .ok_or_else(|| PosError::NotFound("Stock-in purchase bill not found".into()))?;
 
         let mut istmt = conn.prepare(
-            "SELECT id, purchase_id, product_id, sku, name, unit, qty, unit_cost_paise, line_total_paise, updated_cost, discount_paise
+            "SELECT id, purchase_id, product_id, sku, name, unit, qty, unit_cost_paise, line_total_paise, updated_cost, discount_paise,
+                    gst_rate_bps
              FROM stock_purchase_items WHERE purchase_id = ?1 ORDER BY id ASC",
         )?;
         rec.items = istmt
@@ -9397,6 +9402,7 @@ impl PosService {
                     line_total_paise: r.get(8)?,
                     updated_cost: r.get::<_, i64>(9)? != 0,
                     discount_paise: r.get(10)?,
+                    gst_rate_bps: r.get(11)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -9446,7 +9452,8 @@ impl PosService {
                     p.notes, p.created_by, p.created_at,
                     (SELECT COUNT(*) FROM stock_purchase_items i WHERE i.purchase_id = p.id),
                     COALESCE(p.voided_at, ''), COALESCE(p.void_reason, ''), COALESCE(p.voided_by, ''),
-                    p.extra_expense_paise, p.extra_expense_note, p.round_off_paise
+                    p.extra_expense_paise, p.extra_expense_note, p.round_off_paise,
+                    p.gst_mode, p.gst_rate_bps, p.gst_paise
              FROM stock_purchases p WHERE 1=1",
         );
         let mut args: Vec<String> = Vec::new();
@@ -9498,6 +9505,9 @@ impl PosService {
                 extra_expense_note: r.get(22)?,
                 extra_expenses: Vec::new(),
                 round_off_paise: r.get(23)?,
+                gst_mode: r.get(24)?,
+                gst_rate_bps: r.get(25)?,
+                gst_paise: r.get(26)?,
                 items: Vec::new(),
                 payments: Vec::new(),
             })
@@ -9645,7 +9655,21 @@ impl PosService {
             net_unit_cost_paise: i64,
             discount_paise: i64,
             line_total_paise: i64,
+            gst_rate_bps: i32,
             update_product_cost: bool,
+        }
+
+        let good_rate = |bps: i32| (0..=crate::gst::MAX_GST_RATE_BPS).contains(&bps);
+        let gst_on = |paise: i64, bps: i32| ((paise as i128 * bps as i128 + 5000) / 10000) as i64;
+        let by_product = match req.gst_mode.as_str() {
+            "" | "total" => false,
+            "product" => true,
+            _ => return Err(PosError::Validation("Unknown GST option".into())),
+        };
+        let mut gst_paise: i64 = 0;
+        if by_product {
+            let gone = old.iter().flat_map(|o| &o.items).filter(|it| it.product_id.is_none());
+            gst_paise = gone.map(|it| gst_on(it.line_total_paise, it.gst_rate_bps)).sum();
         }
 
         let mut lines: Vec<ValidLine> = Vec::with_capacity(req.items.len());
@@ -9698,6 +9722,11 @@ impl PosService {
                 .checked_add(line_total)
                 .ok_or_else(|| PosError::Validation("Bill total exceeds supported range".into()))?;
             Self::check_amount(total_paise, "Bill total")?;
+            let gst_rate_bps = if by_product { it.gst_rate_bps } else { 0 };
+            if !good_rate(gst_rate_bps) {
+                return Err(PosError::Validation(format!("GST rate of '{}' must be between 0% and 40%", name)));
+            }
+            gst_paise += gst_on(line_total, gst_rate_bps);
             lines.push(ValidLine {
                 product_id: it.product_id,
                 sku,
@@ -9708,9 +9737,22 @@ impl PosService {
                 net_unit_cost_paise,
                 discount_paise: it.discount_paise,
                 line_total_paise: line_total,
+                gst_rate_bps,
                 update_product_cost: it.update_product_cost,
             });
         }
+        let mut gst_rate_bps = 0;
+        if req.gst_mode == "total" {
+            if !good_rate(req.gst_rate_bps) {
+                return Err(PosError::Validation("GST rate must be between 0% and 40%".into()));
+            }
+            gst_rate_bps = req.gst_rate_bps;
+            gst_paise = if gst_rate_bps > 0 { gst_on(total_paise, gst_rate_bps) } else { req.gst_paise };
+            if gst_paise < 0 || gst_paise > gst_on(total_paise, crate::gst::MAX_GST_RATE_BPS) {
+                return Err(PosError::Validation("GST amount must be between 0 and 40% of the items".into()));
+            }
+        }
+        total_paise += gst_paise;
         let mut extras = req.extra_expenses.clone();
         if extras.is_empty() {
             extras.push(ExtraExpense { note: req.extra_expense_note.clone(), amount_paise: req.extra_expense_paise });
@@ -9826,11 +9868,12 @@ impl PosService {
                     supplier_name = ?5, supplier_phone = ?6, supplier_gstin = ?7, supplier_address = ?8,
                     total_paise = ?9, balance_due_paise = ?10, status = ?11, notes = ?12,
                     extra_expense_paise = ?13, extra_expense_note = ?14, extra_expenses = ?15,
-                    round_off_paise = ?16
-                 WHERE id = ?17",
+                    round_off_paise = ?16, gst_mode = ?17, gst_rate_bps = ?18, gst_paise = ?19
+                 WHERE id = ?20",
                 params![
                     bill_no, purchase_date, due_date, supplier_id, sup_name, sup_phone, sup_gstin, sup_addr,
-                    total_paise, bal, status, req.notes.trim(), extra_paise, extra_note, extras_json, req.round_off_paise, o.id
+                    total_paise, bal, status, req.notes.trim(), extra_paise, extra_note, extras_json, req.round_off_paise,
+                    req.gst_mode, gst_rate_bps, gst_paise, o.id
                 ],
             )?;
         } else {
@@ -9840,8 +9883,8 @@ impl PosService {
                     supplier_phone, supplier_gstin, supplier_address, total_paise,
                     paid_amount_paise, balance_due_paise, status, payment_method,
                     notes, created_by, created_at, extra_expense_paise, extra_expense_note,
-                    extra_expenses, round_off_paise
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                    extra_expenses, round_off_paise, gst_mode, gst_rate_bps, gst_paise
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                 params![
                     bill_no,
                     purchase_date,
@@ -9862,7 +9905,10 @@ impl PosService {
                     extra_paise,
                     extra_note,
                     extras_json,
-                    req.round_off_paise
+                    req.round_off_paise,
+                    req.gst_mode,
+                    gst_rate_bps,
+                    gst_paise
                 ],
             )?;
         }
@@ -9871,8 +9917,9 @@ impl PosService {
         for ln in &lines {
             tx.execute(
                 "INSERT INTO stock_purchase_items (
-                    purchase_id, product_id, sku, name, unit, qty, unit_cost_paise, line_total_paise, updated_cost, discount_paise
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    purchase_id, product_id, sku, name, unit, qty, unit_cost_paise, line_total_paise, updated_cost, discount_paise,
+                    gst_rate_bps
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     purchase_id,
                     ln.product_id,
@@ -9883,7 +9930,8 @@ impl PosService {
                     ln.unit_cost_paise,
                     ln.line_total_paise,
                     if ln.update_product_cost { 1 } else { 0 },
-                    ln.discount_paise
+                    ln.discount_paise,
+                    ln.gst_rate_bps
                 ],
             )?;
             // On an edit, only what changed may set a price, and never over that of a later bill.
@@ -10714,7 +10762,8 @@ impl PosService {
                     p.notes, p.created_by, p.created_at,
                     (SELECT COUNT(*) FROM stock_purchase_items i WHERE i.purchase_id = p.id),
                     COALESCE(p.voided_at, ''), COALESCE(p.void_reason, ''), COALESCE(p.voided_by, ''),
-                    p.extra_expense_paise, p.extra_expense_note, p.round_off_paise
+                    p.extra_expense_paise, p.extra_expense_note, p.round_off_paise,
+                    p.gst_mode, p.gst_rate_bps, p.gst_paise
              FROM stock_purchases p
              WHERE p.supplier_id = ?1
              ORDER BY p.purchase_date DESC, p.id DESC LIMIT 200",
@@ -10747,6 +10796,9 @@ impl PosService {
                     extra_expense_note: r.get(22)?,
                     extra_expenses: Vec::new(),
                     round_off_paise: r.get(23)?,
+                    gst_mode: r.get(24)?,
+                    gst_rate_bps: r.get(25)?,
+                    gst_paise: r.get(26)?,
                     items: Vec::new(),
                     payments: Vec::new(),
                 })

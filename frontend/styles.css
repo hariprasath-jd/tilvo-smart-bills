@@ -1696,8 +1696,12 @@ table.data-table td.text-center.muted[colspan] { padding: 34px 16px; }
 .po-lines th:nth-child(2) { width: 88px; }
 .po-lines th:nth-child(3) { width: 112px; }
 .po-lines th:nth-child(4) { width: 154px; }
-.po-lines th:nth-child(5) { width: 104px; }
-.po-lines th:nth-child(6) { width: 40px; }
+.po-lines th:nth-child(5) { width: 64px; }
+.po-lines th:nth-child(6) { width: 104px; }
+.po-lines th:nth-child(7) { width: 40px; }
+.po-lines table:not(.po-with-gst) .po-gst-col { display: none; }
+.po-row-gst { padding-left: 6px; padding-right: 8px; min-width: 0; -moz-appearance: textfield; }
+.po-row-gst::-webkit-inner-spin-button { display: none; }
 .po-lines .po-row-total { white-space: nowrap; }
 .po-row-qty, .po-row-cost, .po-row-disc { padding-left: 8px; min-width: 0; }
 .po-upd { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--ink-2); cursor: pointer; }

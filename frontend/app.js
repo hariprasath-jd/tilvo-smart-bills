@@ -4070,6 +4070,9 @@
         due_date: p.due_date,
         payment_method: p.payment_method,
         extras: p.extra_expenses.map(function (x) { return { note: x.note, amount: (x.amount_paise / 100).toFixed(2) }; }),
+        gst_mode: p.gst_mode,
+        gst_type: p.gst_mode === 'total' && !p.gst_rate_bps ? 'flat' : 'percent',
+        gst_value: p.gst_mode === 'total' ? (p.gst_rate_bps ? String(p.gst_rate_bps / 100) : (p.gst_paise / 100).toFixed(2)) : '',
         round_off: p.round_off_paise ? (p.round_off_paise / 100).toFixed(2) : '',
         notes: p.notes,
         items: p.items.filter(function (it) { return it.product_id; }).map(function (it) {
@@ -4078,6 +4081,7 @@
             qty: it.qty,
             unit_cost: (it.unit_cost_paise / 100).toFixed(2),
             discount: it.discount_paise ? (it.discount_paise / 100).toFixed(2) : '',
+            gst: p.gst_mode === 'product' ? String(it.gst_rate_bps / 100) : undefined,
             update_product_cost: it.updated_cost
           };
         })
@@ -4140,7 +4144,7 @@
               '<button type="button" class="btn" id="btn-po-new-sku">' + ICONS.plus + 'New Product</button>' +
             '</div>' +
             '<div class="table-wrap po-lines">' +
-              '<table class="data-table"><thead><tr><th>Product</th><th class="text-right">Qty</th><th class="text-right">Unit Cost (Rs.)</th><th class="text-right">Item Discount</th><th class="text-right">Total</th><th></th></tr></thead>' +
+              '<table class="data-table"><thead><tr><th>Product</th><th class="text-right">Qty</th><th class="text-right">Unit Cost (Rs.)</th><th class="text-right">Item Discount</th><th class="text-right po-gst-col">GST %</th><th class="text-right">Total</th><th></th></tr></thead>' +
               '<tbody id="po-lines-tbody"></tbody></table>' +
               gone.map(function (it) {
                 return '<div class="small muted">' + esc(it.name) + ' x ' + printer.fmtQty(it.qty) + ', ' + money(it.line_total_paise) + ' (deleted product, stays on the bill)</div>';
@@ -4150,6 +4154,14 @@
             '<div class="field"><label for="po-notes">Notes</label><input id="po-notes" class="input" value="' + esc(d.notes || '') + '" placeholder="Batch, vehicle #, terms..." /></div>' +
           '</div>' +
           '<div class="po-side">' +
+            '<div class="po-side-title"><label for="po-gst-mode">GST</label></div>' +
+            '<select id="po-gst-mode" class="select">' +
+              [['', 'No GST, or already in the prices'], ['total', 'On the total amount'], ['product', 'As per each product']].map(function (m) {
+                return '<option value="' + m[0] + '"' + ((d.gst_mode || '') === m[0] ? ' selected' : '') + '>' + m[1] + '</option>';
+              }).join('') +
+            '</select>' +
+            '<div class="po-disc" id="po-gst-total"><input id="po-gst-value" class="input tabular text-right" type="number" min="0" step="any" aria-label="GST on the total amount" value="' + esc(d.gst_value || '') + '" />' +
+              '<select id="po-gst-type" class="select" aria-label="GST type"><option value="percent">%</option><option value="flat"' + (d.gst_type === 'flat' ? ' selected' : '') + '>Rs.</option></select></div>' +
             '<div class="po-side-title">Extra Expense</div>' +
             '<div id="po-extras"></div>' +
             '<datalist id="po-extra-list"><option value="Transport"></option><option value="Loading"></option><option value="Customs duty"></option><option value="Packing"></option><option value="Insurance"></option></datalist>' +
@@ -4157,6 +4169,7 @@
             '<div class="po-sum">' +
               '<div><span>Items</span><span id="po-sum-items" class="tabular"></span></div>' +
               '<div><span>Item discounts</span><span id="po-sum-disc" class="tabular"></span></div>' +
+              '<div id="po-sum-gst-row"><span>GST</span><span id="po-sum-gst" class="tabular"></span></div>' +
               '<div><span>Extra expense</span><span id="po-sum-extra" class="tabular"></span></div>' +
               '<div class="po-round"><label><input type="checkbox" class="switch" role="switch" id="po-round-on"' + (d.round_off ? ' checked' : '') + ' /> Round off</label>' +
                 '<input id="po-round" class="input tabular text-right" type="number" min="-10" max="10" step="any" aria-label="Round off (Rs.)" value="' + esc(d.round_off || '') + '" /></div>' +
@@ -4189,6 +4202,37 @@
       var roundTyped = null; // not known yet for an amount that came with the draft
       function rowsOf() { return Array.prototype.slice.call(tbody.querySelectorAll('tr')); }
 
+      function percentToBps(text) {
+        var bps = Math.round(Number(text || 0) * 100);
+        return bps >= 0 && bps <= 4000 ? bps : NaN;
+      }
+
+      function gstOn(paise, bps) { return Math.round(paise * bps / 10000); }
+
+      // GST on the whole bill, where `net` is the items after discount. NaN marks a bad rate or amount.
+      function billGst(net) {
+        var mode = $('po-gst-mode').value;
+        if (mode === 'total') {
+          var raw = $('po-gst-value').value;
+          if ($('po-gst-type').value === 'percent') return gstOn(net, percentToBps(raw));
+          var typed = parsePaiseExact(raw || '0');
+          return typed >= 0 && typed <= gstOn(net, 4000) ? typed : NaN;
+        }
+        if (mode !== 'product') return 0;
+        return rowsOf().reduce(function (sum, tr) {
+          var r = readRow(tr);
+          return sum + (r.goodQty && r.goodCost && r.goodDisc ? gstOn(r.gross - r.disc, r.gst_bps) : 0);
+        }, gone.reduce(function (sum, it) { return sum + gstOn(it.line_total_paise, it.gst_rate_bps); }, 0));
+      }
+
+      function showGstMode() {
+        var mode = $('po-gst-mode').value;
+        $('po-gst-total').classList.toggle('hidden', mode !== 'total');
+        $('po-sum-gst-row').classList.toggle('hidden', !mode);
+        tbody.parentNode.classList.toggle('po-with-gst', mode === 'product');
+      }
+      showGstMode();
+
       // All amounts of one row in paise, rounded the same way as the server. NaN marks a bad field.
       function readRow(tr) {
         var qty = Number(tr.querySelector('.po-row-qty').value || 0);
@@ -4207,6 +4251,7 @@
           cost: cost,
           gross: gross,
           disc: disc,
+          gst_bps: percentToBps(tr.querySelector('.po-row-gst').value),
           goodQty: isFinite(qty) && Math.round(qty * 1000) > 0,
           goodCost: isFinite(cost) && cost >= 0,
           goodDisc: isFinite(disc) && disc >= 0 && !(disc > gross)
@@ -4277,6 +4322,7 @@
           var r = readRow(tr);
           var ok = r.goodQty && r.goodCost;
           tr.querySelector('.po-row-disc').classList.toggle('input-bad', ok && !r.goodDisc);
+          tr.querySelector('.po-row-gst').classList.toggle('input-bad', isNaN(r.gst_bps));
           var gross = ok ? r.gross : 0;
           var disc = ok && r.goodDisc ? r.disc : 0;
           tr.querySelector('.po-row-total').textContent = money(gross - disc);
@@ -4284,10 +4330,14 @@
           discounts += disc;
         });
         var extra = extraRows().reduce(function (sum, x) { return sum + (x.paise > 0 ? x.paise : 0); }, 0);
-        var total = items - discounts + extra;
+        var gst = billGst(items - discounts);
+        $('po-gst-value').classList.toggle('input-bad', isNaN(gst));
+        gst = gst || 0;
+        var total = items - discounts + gst + extra;
         total += roundOff(total);
         $('po-sum-items').textContent = money(items);
         $('po-sum-disc').textContent = (discounts > 0 ? '- ' : '') + money(discounts);
+        $('po-sum-gst').textContent = money(gst);
         $('po-sum-extra').textContent = money(extra);
         $('po-grand-total').textContent = money(total);
         var rawInit = String($('po-init-paid').value || '').trim();
@@ -4313,6 +4363,7 @@
           '<td><input type="number" class="input tabular text-right po-row-cost" min="0" step="any" value="' + esc(it.unit_cost || ((p.cost_paise || 0) / 100).toFixed(2)) + '" aria-label="Unit cost of ' + name + '" /></td>' +
           '<td><div class="po-disc"><input type="number" class="input tabular text-right po-row-disc" min="0" step="any" placeholder="0" value="' + esc(it.discount || '') + '" aria-label="Discount on ' + name + '" />' +
             '<select class="select po-row-disc-type" aria-label="Discount type for ' + name + '"><option value="flat">Rs.</option><option value="percent"' + (it.discount_type === 'percent' ? ' selected' : '') + '>%</option></select></div></td>' +
+          '<td class="po-gst-col"><input type="number" class="input tabular text-right po-row-gst" min="0" max="40" step="any" value="' + esc(it.gst !== undefined ? it.gst : String((p.gst_rate_bps || 0) / 100)) + '" aria-label="GST % of ' + name + '" /></td>' +
           '<td class="text-right tabular"><strong class="po-row-total"></strong></td>' +
           '<td class="text-center"><button type="button" class="btn btn-sm btn-ghost po-row-del" title="Remove" aria-label="Remove ' + name + '">' + ICONS.trash + '</button></td>';
         tbody.appendChild(tr);
@@ -4413,6 +4464,9 @@
           due_date: $('po-due').value || '',
           payment_method: $('po-method').value || 'cash',
           initial_paid: $('po-init-paid').value || '',
+          gst_mode: $('po-gst-mode').value,
+          gst_type: $('po-gst-type').value,
+          gst_value: $('po-gst-value').value,
           round_off: $('po-round-on').checked ? $('po-round').value || '0' : '',
           extras: extraRows().map(function (x) { return { note: x.note, amount: x.amtEl.value }; }),
           notes: $('po-notes').value || '',
@@ -4423,6 +4477,7 @@
               unit_cost: tr.querySelector('.po-row-cost').value || '0.00',
               discount: tr.querySelector('.po-row-disc').value || '',
               discount_type: tr.querySelector('.po-row-disc-type').value,
+              gst: tr.querySelector('.po-row-gst').value,
               update_product_cost: tr.querySelector('.po-row-updcost').checked
             };
           })
@@ -4430,6 +4485,13 @@
       }
 
       $('po-init-paid').addEventListener('input', recalcPoTotal);
+      $('po-gst-mode').addEventListener('change', function () {
+        showGstMode();
+        recalcPoTotal();
+        if ($('po-gst-mode').value === 'total') $('po-gst-value').focus();
+      });
+      $('po-gst-type').addEventListener('change', recalcPoTotal);
+      $('po-gst-value').addEventListener('input', recalcPoTotal);
       $('po-round').addEventListener('input', function () { roundTyped = true; recalcPoTotal(); });
       $('po-round-on').addEventListener('change', function () { roundTyped = false; recalcPoTotal(); });
       $('btn-po-extra-add').addEventListener('click', function () { addExtraRow({}).querySelector('.po-extra-note').focus(); });
@@ -4490,6 +4552,7 @@
       $('btn-po-save').addEventListener('click', function () {
         var supName = ($('po-sup-name').value || '').trim();
         if (!supName) return reject($('po-sup-name'), 'Enter the supplier name');
+        var gstMode = $('po-gst-mode').value;
         var trs = rowsOf();
         if (!trs.length) return reject($('po-find'), 'Add at least one product');
         var items = [];
@@ -4499,14 +4562,22 @@
           if (!r.goodQty) return reject(trs[i].querySelector('.po-row-qty'), 'Enter a quantity for ' + pname);
           if (!r.goodCost) return reject(trs[i].querySelector('.po-row-cost'), 'Check the unit cost of ' + pname);
           if (!r.goodDisc) return reject(trs[i].querySelector('.po-row-disc'), 'The discount on ' + pname + ' cannot be more than ' + money(r.gross));
+          if (gstMode === 'product' && isNaN(r.gst_bps)) return reject(trs[i].querySelector('.po-row-gst'), 'The GST of ' + pname + ' must be between 0% and 40%');
           items.push({
             product_id: r.product_id,
+            gst_rate_bps: gstMode === 'product' ? r.gst_bps : 0,
             qty: r.qty,
             unit_cost_paise: r.cost,
             discount_paise: r.disc,
             update_product_cost: trs[i].querySelector('.po-row-updcost').checked
           });
         }
+        var net = items.reduce(function (sum, it) {
+          return sum + Math.round(Math.round(it.qty * 1000) * it.unit_cost_paise / 1000) - it.discount_paise;
+        }, goneTotal);
+        var gst = billGst(net);
+        if (gstMode === 'total' && !Number($('po-gst-value').value)) return reject($('po-gst-value'), 'Enter the GST, or choose No GST');
+        if (isNaN(gst)) return reject($('po-gst-value'), 'GST must be between 0% and 40% of the items');
         var extras = extraRows();
         var extra = 0;
         for (var n = 0; n < extras.length; n += 1) {
@@ -4522,9 +4593,7 @@
         if (initPaid !== null && (!isFinite(initPaid) || initPaid < 0)) {
           return reject($('po-init-paid'), 'Invalid Paid Now amount');
         }
-        var billTotal = items.reduce(function (sum, it) {
-          return sum + Math.round(Math.round(it.qty * 1000) * it.unit_cost_paise / 1000) - it.discount_paise;
-        }, goneTotal + extra + round);
+        var billTotal = net + gst + extra + round;
         if (edit && billTotal < edit.paid_amount_paise) {
           return toast(money(edit.paid_amount_paise) + ' is already paid on this bill, more than its new total. Void a payment in its details first.', 'warn');
         }
@@ -4543,6 +4612,9 @@
           save_supplier: true,
           items: items,
           extra_expenses: extras.filter(function (x) { return x.paise; }).map(function (x) { return { note: x.note, amount_paise: x.paise }; }),
+          gst_mode: gstMode,
+          gst_rate_bps: gstMode === 'total' && $('po-gst-type').value === 'percent' ? percentToBps($('po-gst-value').value) : 0,
+          gst_paise: gst,
           round_off_paise: round,
           initial_paid_paise: initPaid,
           payment_method: $('po-method').value,
@@ -4598,12 +4670,14 @@
     api.getStockPurchase(id).then(function (p) {
       var isVoided = p.status === 'voided';
       var itemRows = (p.items || []).map(function (it) {
-        return '<tr><td><strong>' + esc(it.name) + '</strong><div class="small muted mono">' + esc(it.sku) + '</div></td>' +
+        return '<tr><td><strong>' + esc(it.name) + '</strong><div class="small muted"><span class="mono">' + esc(it.sku) + '</span>' + (p.gst_mode === 'product' ? ' | GST ' + printer.fmtPct(it.gst_rate_bps) : '') + '</div></td>' +
           '<td class="text-right tabular">' + printer.fmtQty(it.qty) + ' ' + esc(it.unit) + '</td>' +
           '<td class="text-right tabular">' + money(it.unit_cost_paise) + (it.updated_cost ? ' <span class="badge badge-blue">updated</span>' : '') + '</td>' +
           '<td class="text-right tabular">' + (it.discount_paise ? '- ' + money(it.discount_paise) : '-') + '</td>' +
           '<td class="text-right tabular"><strong>' + money(it.line_total_paise) + '</strong></td></tr>';
-      }).join('') + p.extra_expenses.map(function (x) {
+      }).join('') + (p.gst_mode
+        ? '<tr><td colspan="4">GST' + (p.gst_rate_bps ? ' ' + printer.fmtPct(p.gst_rate_bps) : '') + ' <span class="small muted">(' + (p.gst_mode === 'product' ? 'as per each product' : 'on the total amount') + ')</span></td><td class="text-right tabular"><strong>' + money(p.gst_paise) + '</strong></td></tr>'
+        : '') + p.extra_expenses.map(function (x) {
         return '<tr><td colspan="4">' + esc(x.note) + ' <span class="small muted">(extra expense)</span></td><td class="text-right tabular"><strong>' + money(x.amount_paise) + '</strong></td></tr>';
       }).join('') + (p.round_off_paise
         ? '<tr><td colspan="4">Round off</td><td class="text-right tabular"><strong>' + (p.round_off_paise < 0 ? '- ' : '') + money(Math.abs(p.round_off_paise)) + '</strong></td></tr>'

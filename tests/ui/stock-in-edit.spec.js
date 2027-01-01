@@ -199,3 +199,56 @@ test('the details of a saved supplier cannot be typed over on a bill', async ({ 
   await bill.getByRole('button', { name: 'Edit' }).click();
   await expect(page.locator('#po-sup-name')).toBeDisabled();
 });
+
+test('GST on a stock-in bill: on the total, or as per each product', async ({ page, login }) => {
+  await login();
+  const sku = await page.evaluate(async () => (await window.PosApi.listProducts({})).find((p) => p.gst_rate_bps === 1800).sku);
+  await page.click('.nav-btn[data-view="inventory"]');
+  await page.click('[data-inv-tab="purchases"]');
+  await page.click('#btn-prod-add');
+  await page.fill('#po-sup-name', 'Taxed');
+  await page.fill('#po-bill-no', 'GS-1');
+  await page.fill('#po-find', sku);
+  await page.click('#btn-po-add-row');
+  await page.fill('.po-row-cost', '100');
+  const total = page.locator('#po-grand-total');
+  const rowGst = page.locator('.po-row-gst');
+  await expect(total).toHaveText('Rs. 100.00');
+  await expect(rowGst).toBeHidden();
+
+  await page.selectOption('#po-gst-mode', 'total');
+  await page.click('#btn-po-save');
+  await expect(page.getByText('Enter the GST, or choose No GST')).toBeVisible();
+  await page.fill('#po-gst-value', '5');
+  await expect(total).toHaveText('Rs. 105.00');
+  await page.selectOption('#po-gst-type', 'flat');
+  await page.fill('#po-gst-value', '7.25');
+  await expect(total).toHaveText('Rs. 107.25');
+  await page.fill('#po-gst-value', '50');
+  await page.click('#btn-po-save');
+  await expect(page.getByText('GST must be between 0% and 40% of the items')).toBeVisible();
+
+  await page.selectOption('#po-gst-mode', 'product');
+  await expect(page.locator('#po-gst-value')).toBeHidden();
+  await expect(rowGst).toHaveValue('18'); // the product's own rate
+  await expect(total).toHaveText('Rs. 118.00');
+  await rowGst.fill('12'); // the supplier's bill says otherwise
+  await expect(page.locator('#po-sum-gst')).toHaveText('Rs. 12.00');
+  await page.click('#btn-po-save');
+  const bill = page.locator('#purchases-tbody tr', { hasText: 'GS-1' });
+  await expect(bill).toContainText('Rs. 112.00');
+
+  await bill.getByRole('button', { name: 'Details' }).click();
+  await expect(page.locator('.modal-body tr', { hasText: 'as per each product' })).toContainText('Rs. 12.00');
+  await page.click('#btn-po-edit-bill');
+  await expect(rowGst).toHaveValue('12');
+  await page.selectOption('#po-gst-mode', 'total');
+  await page.selectOption('#po-gst-type', 'flat');
+  await page.fill('#po-gst-value', '20');
+  await page.click('#btn-po-save');
+  await expect(bill).toContainText('Rs. 120.00');
+  await bill.getByRole('button', { name: 'Edit' }).click();
+  await expect(page.locator('#po-gst-value')).toHaveValue('20.00');
+  await expect(page.locator('#po-gst-type')).toHaveValue('flat');
+  await expect(total).toHaveText('Rs. 120.00');
+});
