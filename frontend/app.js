@@ -4965,6 +4965,7 @@
             (isAdmin()
               ? '<td class="text-right" style="white-space:nowrap;">' +
                   '<button type="button" class="btn btn-sm" data-adjust-prod="' + p.id + '" title="Correct the stock quantity">Adjust</button> ' +
+                  '<button type="button" class="btn btn-sm" data-price-prod="' + p.id + '" title="Selling and cost price changes">Prices</button> ' +
                   '<button type="button" class="btn btn-sm" data-edit-prod="' + p.id + '">Edit</button>' +
                 '</td>'
               : '') +
@@ -4979,6 +4980,12 @@
           if (p) openProductModal(p);
         });
       });
+      tb.querySelectorAll('[data-price-prod]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var id = Number(b.getAttribute('data-price-prod'));
+          openPriceHistoryModal(rows.filter(function (x) { return x.id === id; })[0]);
+        });
+      });
       tb.querySelectorAll('[data-adjust-prod]').forEach(function (b) {
         b.addEventListener('click', function () {
           var id = Number(b.getAttribute('data-adjust-prod'));
@@ -4989,6 +4996,76 @@
     }).catch(function (err) {
       if (request === state.invRequest) showError(err, 'Failed to load inventory');
     });
+  }
+
+  // Who changed a selling or cost price, when and how. One product, or with null all of them.
+  function openPriceHistoryModal(p) {
+    openModal(
+      '<div class="modal-head"><h3>Price History</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal aria-label="Close">' + ICONS.close + '</button></div>' +
+      '<div class="modal-body">' +
+        (p
+          ? '<div class="ph-now"><div><strong>' + esc(p.name) + '</strong><div class="small muted mono">' + esc(p.sku) + '</div></div>' +
+              '<div><span class="small muted">Selling price now</span><strong id="ph-price" class="tabular">' + money(p.price_paise) + '</strong></div>' +
+              '<div><span class="small muted">Cost price now</span><strong id="ph-cost" class="tabular">' + money(p.cost_paise) + '</strong></div></div>'
+          : '') +
+        '<div class="ph-filters">' +
+          (p ? '' : '<input id="ph-search" class="input" type="search" placeholder="Search product, SKU or barcode" aria-label="Search product, SKU or barcode" />') +
+          '<select id="ph-kind" class="select" aria-label="Which price"><option value="">Selling and cost price</option><option value="price">Selling price only</option><option value="cost">Cost price only</option></select>' +
+          '<label for="ph-from">From</label><input id="ph-from" class="input" type="date" max="' + todayIso() + '" />' +
+          '<label for="ph-to">To</label><input id="ph-to" class="input" type="date" max="' + todayIso() + '" />' +
+        '</div>' +
+        '<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th>' + (p ? '' : '<th>Product</th>') +
+          '<th>Selling Price</th><th>Cost Price</th><th>Changed In</th><th>Changed By</th></tr></thead><tbody id="ph-rows"></tbody></table></div>' +
+      '</div>' +
+      '<div class="modal-foot"><button type="button" class="btn hidden" id="ph-more">Load older</button><button type="button" class="btn" data-close-modal>Close</button></div>',
+      'xl'
+    );
+    var cols = p ? 5 : 6;
+    var limit = 100;
+    var latest = 0;
+
+    function priceCell(before, after) {
+      if (before === null) return '<strong>' + money(after) + '</strong> <span class="small muted">first price</span>';
+      if (before === after) return '<span class="muted">' + money(after) + '</span>';
+      var up = after > before;
+      var pct = before > 0 ? printer.addCommas(Math.round(Math.abs(after - before) * 1000 / before) / 10) + '%' : '';
+      return '<span class="muted">' + money(before) + '</span> &rarr; <strong>' + money(after) + '</strong> ' +
+        '<span class="badge badge-gray">' + (up ? '&uarr;' : '&darr;') + (pct ? ' ' + pct : '') + '<span class="sr-only">' + (up ? ' higher' : ' lower') + '</span></span>';
+    }
+
+    function load() {
+      var request = latest += 1;
+      var box = $('ph-rows');
+      var filter = { kind: $('ph-kind').value, from: $('ph-from').value, to: $('ph-to').value, limit: limit + 1 };
+      if (p) filter.product_id = p.id;
+      else filter.search = $('ph-search').value;
+      var filtered = filter.kind || filter.from || filter.to || filter.search;
+      api.listPriceChanges(filter).then(function (rows) {
+        // Closed, or a newer search is on its way
+        if (request !== latest || !document.body.contains(box)) return;
+        $('ph-more').classList.toggle('hidden', rows.length <= limit);
+        if (p && !filtered && rows.length) { // newer than the product list behind this window
+          $('ph-price').textContent = money(rows[0].new_price_paise);
+          $('ph-cost').textContent = money(rows[0].new_cost_paise);
+        }
+        box.innerHTML = rows.slice(0, limit).map(function (c) {
+          return '<tr><td class="small" style="white-space:nowrap;">' + esc(c.created_at) + '</td>' +
+            (p ? '' : '<td><strong>' + esc(c.product_name) + '</strong><div class="small muted mono">' + esc(c.sku) + '</div></td>') +
+            '<td class="tabular">' + priceCell(c.old_price_paise, c.new_price_paise) + '</td>' +
+            '<td class="tabular">' + priceCell(c.old_cost_paise, c.new_cost_paise) + '</td>' +
+            '<td>' + esc(c.source) + (c.ref_no ? '<div class="small muted mono">' + esc(c.ref_no) + '</div>' : '') + '</td>' +
+            '<td>' + esc(c.user_name || '-') + '</td></tr>';
+        }).join('') || '<tr><td colspan="' + cols + '" class="text-center muted" style="padding:24px;">' +
+          (filtered ? 'No price changes match.' : 'No price changes recorded yet. The next change will show here.') + '</td></tr>';
+      }).catch(function (err) { if (request === latest) showError(err, 'Failed to load price history'); });
+    }
+
+    var wait;
+    function restart() { limit = 100; load(); }
+    ['ph-kind', 'ph-from', 'ph-to'].forEach(function (id) { $(id).addEventListener('change', restart); });
+    if (!p) $('ph-search').addEventListener('input', function () { clearTimeout(wait); wait = setTimeout(function () { if ($('ph-search')) restart(); }, 200); });
+    $('ph-more').addEventListener('click', function () { limit += 200; load(); });
+    load();
   }
 
   // Correct stock for damage, loss or a physical count. Purchases go through Stock-In.
@@ -7697,6 +7774,7 @@
     $('prod-cat-filter').addEventListener('change', loadInventory);
     $('btn-prod-add').addEventListener('click', function () { openNewStockPurchaseModal(null); });
     $('btn-prod-import').addEventListener('click', openCsvImportModal);
+    $('btn-price-history').addEventListener('click', function () { openPriceHistoryModal(null); });
     $('btn-prod-export').addEventListener('click', function () {
       api.exportProductsCsv().then(function (csv) {
         downloadCsv('tilvosmartbills_products.csv', csv);

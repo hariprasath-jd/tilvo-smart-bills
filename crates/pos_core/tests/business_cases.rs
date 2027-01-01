@@ -3865,3 +3865,56 @@ fn stock_in_gst_on_the_total_or_per_product() {
     assert_eq!((now.total_paise, now.gst_paise, now.balance_due_paise), (29000, 3000, 1100));
     assert!(now.items.iter().all(|it| it.gst_rate_bps == 0));
 }
+
+#[test]
+fn every_price_change_is_in_the_price_history() {
+    use pos_core::models::PriceChangeFilter;
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let t = svc.login("admin", "admin123").unwrap().token;
+    let list = |f: serde_json::Value| {
+        let mut f: PriceChangeFilter = serde_json::from_value(f).unwrap();
+        f.limit = 100;
+        svc.list_price_changes(&t, f).unwrap()
+    };
+    let save = |id: Option<i64>, name: &str, price: i64, cost: i64| {
+        let body = serde_json::json!({"id": id, "sku": "PH_1", "barcode": "", "name": name, "category": "General", "hsn_code": "", "unit": "pcs",
+            "price_paise": price, "cost_paise": cost, "gst_rate_bps": 0, "stock_qty": 0.0, "low_stock_threshold": 1.0, "active": true});
+        svc.upsert_product(&t, serde_json::from_value(body).unwrap()).unwrap().id
+    };
+    let id = save(None, "Tracked 50% item", 10000, 8000);
+    save(Some(id), "Tracked 50% item", 12000, 8000);
+    save(Some(id), "Tracked 50% item", 12000, 8000); // nothing changed
+    let bill = |no: &str, cost: i64, update: bool| {
+        serde_json::json!({"bill_no": no, "supplier_name": "S",
+            "items": [{"product_id": id, "qty": 2.0, "unit_cost_paise": cost, "update_product_cost": update}]})
+    };
+    let made = svc.create_stock_purchase(&t, serde_json::from_value(bill("PB-1", 9000, true)).unwrap()).unwrap();
+    svc.create_stock_purchase(&t, serde_json::from_value(bill("PB-2", 5000, false)).unwrap()).unwrap(); // leaves the cost alone
+    let mut edit = bill("PB-1", 9500, true);
+    edit["purchase_id"] = made.id.into();
+    svc.update_stock_purchase(&t, serde_json::from_value(edit).unwrap()).unwrap();
+    svc.import_products_csv(&t, "sku,name,price,cost\nPH_1,Tracked 50% item,130,95\nPH_2,From file,20,10\n").unwrap();
+
+    let got: Vec<_> = list(serde_json::json!({"product_id": id}))
+        .into_iter()
+        .map(|c| (c.old_price_paise, c.new_price_paise, c.old_cost_paise, c.new_cost_paise, format!("{} {}", c.source, c.ref_no).trim().to_string()))
+        .collect();
+    assert_eq!(got, [
+        (Some(12000), 13000, Some(9500), 9500, "CSV Import".to_string()),
+        (Some(12000), 12000, Some(9000), 9500, "Stock-In Edit PB-1".to_string()),
+        (Some(12000), 12000, Some(8000), 9000, "Stock-In Bill PB-1".to_string()),
+        (Some(10000), 12000, Some(8000), 8000, "Product Edit".to_string()),
+        (None, 10000, None, 8000, "Product Added".to_string()),
+    ]);
+    assert!(list(serde_json::json!({"product_id": id})).iter().all(|c| !c.user_name.is_empty() && c.sku == "PH_1"));
+    assert_eq!(list(serde_json::json!({"product_id": id, "kind": "price"})).len(), 3);
+    assert_eq!(list(serde_json::json!({"product_id": id, "kind": "cost"})).len(), 3);
+    assert_eq!(list(serde_json::json!({"search": "50% ITEM"})).len(), 5);
+    assert_eq!(list(serde_json::json!({"search": "ph_"})).len(), 6, "both new products; _ is not a wildcard");
+    assert_eq!(list(serde_json::json!({"search": "50_ item"})).len(), 0);
+    let today = list(serde_json::json!({}))[0].created_at[..10].to_string();
+    assert_eq!(list(serde_json::json!({"from": today, "to": today})).len(), 6);
+    assert_eq!(list(serde_json::json!({"to": "2020-01-01"})).len(), 0);
+    let cashier = svc.login("cashier", "cashier123").unwrap().token;
+    assert!(svc.list_price_changes(&cashier, PriceChangeFilter::default()).is_err(), "cost prices are for admins");
+}

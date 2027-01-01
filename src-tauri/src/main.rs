@@ -4,7 +4,8 @@ use pos_core::{
     CategoryRecord, CheckoutRequest, CloseDayRequest, CloseShiftRequest,
     CreateRefundRequestPayload, CreateUserRequest, CsvImportResult, Customer, CustomerDetail,
     DashboardSnapshot, DayCloseRecord, DayEndPreview, ExpensePayment, ExpenseRecord, HeldBill,
-    HoldBillRequest, InitialSetupRequest, OpenShiftRequest, PartialReturnRequest, PosService,
+    HoldBillRequest, InitialSetupRequest, OpenShiftRequest, PartialReturnRequest, PosService, PriceChange,
+    PriceChangeFilter,
     Product, QuoteRequest, RecordExpensePaymentRequest, RecordSalePaymentRequest,
     RefundRequestRecord, RepurchaseSaleRequest, ReviewRefundRequestPayload, SalePayment,
     SaleQuote, SaleRecord, SaleReturnRecord, SaleSummary, SalesReport, ShiftCashMovementRequest,
@@ -169,6 +170,11 @@ fn api_delete_product(state: State<'_, AppState>, token: String, id: i64) -> Res
 #[tauri::command]
 fn api_adjust_stock(state: State<'_, AppState>, token: String, payload: StockAdjustmentRequest) -> Result<Product, String> {
     state.svc.adjust_stock(&token, payload).map_err(map_err)
+}
+
+#[tauri::command]
+fn api_list_price_changes(state: State<'_, AppState>, token: String, filter: PriceChangeFilter) -> Result<Vec<PriceChange>, String> {
+    state.svc.list_price_changes(&token, filter).map_err(map_err)
 }
 
 #[tauri::command]
@@ -737,6 +743,7 @@ fn main() {
             api_upsert_product,
             api_delete_product,
             api_adjust_stock,
+            api_list_price_changes,
             api_list_stock_movements,
             api_export_products_csv,
             api_import_products_csv,

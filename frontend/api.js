@@ -275,6 +275,10 @@
       if (isTauri()) return tauriInvoke('api_adjust_stock', { token: getToken(), payload: payload });
       return httpJson('POST', '/api/products/adjust-stock', payload);
     },
+    listPriceChanges: function (filter) {
+      if (isTauri()) return tauriInvoke('api_list_price_changes', { token: getToken(), filter: filter });
+      return httpJson('GET', '/api/price-changes' + qs(filter));
+    },
     listStockMovements: function (limit) {
       if (isTauri()) return tauriInvoke('api_list_stock_movements', { token: getToken(), limit: limit || 100 });
       return httpJson('GET', '/api/stock-movements' + qs({ limit: limit || 100 }));

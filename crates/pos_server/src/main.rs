@@ -11,7 +11,7 @@ use pos_core::{
     PosService, QuoteRequest, RecordExpensePaymentRequest, RecordSalePaymentRequest,
     RecordStockPurchasePaymentRequest, RepurchaseSaleRequest, RestoreBackupRequest,
     ReviewRefundRequestPayload, SaveBackupConfigRequest, SaveUpdateConfigRequest,
-    SetFontSizeRequest, ShiftCashMovementRequest, StockAdjustmentRequest, StoreSettings,
+    PriceChangeFilter, SetFontSizeRequest, ShiftCashMovementRequest, StockAdjustmentRequest, StoreSettings,
     SubmitFeedbackRequest, UpdateFeedbackStatusRequest, UpdateSaleRequest, UpdateUserRequest,
     UpsertCategoryRequest, UpsertCustomerRequest, UpsertExpenseRequest, UpsertProductRequest,
     UpsertSupplierRequest, VoidSaleRequest,
@@ -982,6 +982,19 @@ fn handle_api(ctx: &AppCtx, mut req: Request, path: &str, query: HashMap<String,
             .map(|_| json!({ "ok": true })),
         (Method::Post, "/api/products/adjust-stock") => read_json::<StockAdjustmentRequest>(&mut req)
             .and_then(|b| svc.adjust_stock(&token, b))
+            .and_then(|r| Ok(serde_json::to_value(r)?)),
+        (Method::Get, "/api/price-changes") => svc
+            .list_price_changes(&token, {
+                let text = |k: &str| query.get(k).cloned().unwrap_or_default();
+                PriceChangeFilter {
+                    product_id: query.get("product_id").and_then(|s| s.parse().ok()),
+                    search: text("search"),
+                    kind: text("kind"),
+                    from: text("from"),
+                    to: text("to"),
+                    limit: query.get("limit").and_then(|s| s.parse().ok()).unwrap_or(100),
+                }
+            })
             .and_then(|r| Ok(serde_json::to_value(r)?)),
         (Method::Get, "/api/stock-movements") => svc
             .list_stock_movements(

@@ -1112,6 +1112,7 @@ pub fn init_schema_and_seed_with_mode(conn: &Connection, seed_demo: bool) -> Pos
          VALUES (?1, 'v8_supplier_opening_balance_and_previous_payments', ?2)",
         params![CURRENT_SCHEMA_VERSION, now],
     )?;
+    start_price_history(conn)?;
     // A record only. `schema_version` stays at 8 because v2.0.x can still read this file.
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at)
@@ -1175,6 +1176,74 @@ pub(crate) fn needs_upgrade(conn: &Connection) -> bool {
     conn.prepare("SELECT cost_paise FROM sale_items LIMIT 0").is_err()
 }
 
+/// Creates the price history and, the first time, fills it with the edits v3.0.0 wrote in its activity log.
+pub(crate) fn start_price_history(conn: &Connection) -> PosResult<()> {
+    let exists: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'product_price_changes'",
+        [],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE product_price_changes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL,
+            old_price_paise INTEGER,
+            new_price_paise INTEGER NOT NULL,
+            old_cost_paise INTEGER,
+            new_cost_paise INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            ref_no TEXT NOT NULL DEFAULT '',
+            user_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+        );
+        CREATE INDEX idx_price_changes_product ON product_price_changes(product_id);",
+    )?;
+    {
+        let mut logs = tx.prepare(
+            "SELECT p.id, l.details, COALESCE(u.display_name, l.username), l.created_at
+             FROM activity_logs l
+             JOIN products p ON p.id = CAST(l.entity_id AS INTEGER)
+             LEFT JOIN users u ON u.id = l.user_id
+             WHERE l.action = 'PRODUCT_UPDATE' ORDER BY l.id",
+        )?;
+        let mut rows = logs.query([])?;
+        while let Some(r) = rows.next()? {
+            let Some([price, new_price, cost, new_cost]) = logged_prices(&r.get::<_, String>(1)?) else { continue };
+            if (price, cost) != (new_price, new_cost) {
+                tx.execute(
+                    "INSERT INTO product_price_changes (product_id, old_price_paise, new_price_paise, old_cost_paise,
+                                                        new_cost_paise, source, user_name, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'Product Edit', ?6, ?7)",
+                    params![r.get::<_, i64>(0)?, price, new_price, cost, new_cost, r.get::<_, String>(2)?, r.get::<_, String>(3)?],
+                )?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// The four amounts of "... price=Rs.1.00 -> Rs.2.00 cost=Rs.3.00 -> Rs.4.00 gst=...", in paise.
+fn logged_prices(details: &str) -> Option<[i64; 4]> {
+    // From the right, because a product's name can hold anything.
+    let (_, prices) = details.rsplit_once(" price=Rs.")?;
+    let (price, rest) = prices.split_once(" cost=Rs.")?;
+    let (cost, _) = rest.split_once(" gst=")?;
+    let paise = |text: &str| {
+        let (rupees, paise) = text.split_once('.')?;
+        let digits = format!("{}{}", rupees.replace(',', ""), paise);
+        digits.parse::<i64>().ok().filter(|n| paise.len() == 2 && *n >= 0)
+    };
+    let (p0, p1) = price.split_once(" -> Rs.")?;
+    let (c0, c1) = cost.split_once(" -> Rs.")?;
+    Some([paise(p0)?, paise(p1)?, paise(c0)?, paise(c1)?])
+}
+
 /// Rows in each table that holds the shop's records.
 pub(crate) fn record_counts(conn: &Connection) -> PosResult<Vec<(&'static str, i64)>> {
     let mut out = Vec::new();
@@ -1182,7 +1251,7 @@ pub(crate) fn record_counts(conn: &Connection) -> PosResult<Vec<(&'static str, i
         "products", "categories", "customers", "suppliers", "users", "held_bills",
         "sales", "sale_items", "sale_payments", "sale_returns", "sale_return_items", "credit_notes",
         "stock_movements", "stock_purchases", "stock_purchase_items", "stock_purchase_payments",
-        "supplier_payments", "customer_payments", "supplier_products", "expenses", "expense_payments",
+        "supplier_payments", "customer_payments", "supplier_products", "product_price_changes", "expenses", "expense_payments",
         "shifts", "shift_cash_movements", "day_closes", "refund_requests", "activity_logs",
     ] {
         let exists: bool = conn.query_row(

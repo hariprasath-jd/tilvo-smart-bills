@@ -2062,6 +2062,7 @@ impl PosService {
                 return Err(PosError::Conflict(format!("SKU '{}' already exists", sku)));
             }
 
+            Self::note_price_change(&tx, existing_id, Some(req.price_paise), req.cost_paise, "Product Edit", "", &admin.display_name, &now)?;
             // Always preserve server-side stock_qty on product metadata edits so stock updates
             // only flow through Stock-In bills / explicit movements and never get clobbered by stale snapshots.
             tx.execute(
@@ -2120,6 +2121,7 @@ impl PosService {
                 ],
             )?;
             let new_id = tx.last_insert_rowid();
+            Self::note_first_price(&tx, new_id, "Product Added", &admin.display_name, &now)?;
             if stock_qty.abs() > 1e-6 {
                 tx.execute(
                     "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
@@ -2284,6 +2286,78 @@ impl PosService {
             }
         }
         s
+    }
+
+    /// Call before the product is updated. Writes nothing when both prices stay the same.
+    #[allow(clippy::too_many_arguments)]
+    fn note_price_change(
+        tx: &Connection,
+        product_id: i64,
+        new_price: Option<i64>,
+        new_cost: i64,
+        source: &str,
+        ref_no: &str,
+        user: &str,
+        now: &str,
+    ) -> PosResult<()> {
+        tx.execute(
+            "INSERT INTO product_price_changes (product_id, old_price_paise, new_price_paise, old_cost_paise,
+                                                new_cost_paise, source, ref_no, user_name, created_at)
+             SELECT id, price_paise, COALESCE(?2, price_paise), cost_paise, ?3, ?4, ?5, ?6, ?7
+             FROM products WHERE id = ?1 AND (price_paise != COALESCE(?2, price_paise) OR cost_paise != ?3)",
+            params![product_id, new_price, new_cost, source, ref_no, user, now],
+        )?;
+        Ok(())
+    }
+
+    fn note_first_price(tx: &Connection, product_id: i64, source: &str, user: &str, now: &str) -> PosResult<()> {
+        tx.execute(
+            "INSERT INTO product_price_changes (product_id, new_price_paise, new_cost_paise, source, user_name, created_at)
+             SELECT id, price_paise, cost_paise, ?2, ?3, ?4 FROM products WHERE id = ?1",
+            params![product_id, source, user, now],
+        )?;
+        Ok(())
+    }
+
+    /// Selling and cost price changes, newest first.
+    pub fn list_price_changes(&self, token: &str, f: PriceChangeFilter) -> PosResult<Vec<PriceChange>> {
+        let conn = self.lock();
+        let _admin = Self::require_admin(&conn, token)?;
+        let (from, to) = Self::validate_date_range(Some(&f.from), Some(&f.to))?;
+        let only = match f.kind.as_str() {
+            "price" => "c.old_price_paise IS NOT c.new_price_paise",
+            "cost" => "c.old_cost_paise IS NOT c.new_cost_paise",
+            _ => "1",
+        };
+        // '%' and '_' typed in the search stand for themselves.
+        let like = f.search.trim().to_lowercase().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let mut stmt = conn.prepare(&format!(
+            "SELECT c.id, c.product_id, p.name, p.sku, c.old_price_paise, c.new_price_paise, c.old_cost_paise,
+                    c.new_cost_paise, c.source, c.ref_no, c.user_name, c.created_at
+             FROM product_price_changes c JOIN products p ON p.id = c.product_id
+             WHERE (?1 IS NULL OR c.product_id = ?1) AND {only}
+               AND (?2 = '%%' OR LOWER(p.name) LIKE ?2 ESCAPE '\\' OR LOWER(p.sku) LIKE ?2 ESCAPE '\\' OR LOWER(p.barcode) LIKE ?2 ESCAPE '\\')
+               AND (?3 IS NULL OR substr(c.created_at, 1, 10) >= ?3)
+               AND (?4 IS NULL OR substr(c.created_at, 1, 10) <= ?4)
+             ORDER BY c.id DESC LIMIT ?5"
+        ))?;
+        let rows = stmt.query_map(params![f.product_id, format!("%{}%", like), from, to, f.limit.clamp(1, 50_000)], |r| {
+            Ok(PriceChange {
+                id: r.get(0)?,
+                product_id: r.get(1)?,
+                product_name: r.get(2)?,
+                sku: r.get(3)?,
+                old_price_paise: r.get(4)?,
+                new_price_paise: r.get(5)?,
+                old_cost_paise: r.get(6)?,
+                new_cost_paise: r.get(7)?,
+                source: r.get(8)?,
+                ref_no: r.get(9)?,
+                user_name: r.get(10)?,
+                created_at: r.get(11)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn list_stock_movements(&self, token: &str, limit: i64) -> PosResult<Vec<StockMovement>> {
@@ -2595,6 +2669,7 @@ impl PosService {
                     "INSERT OR IGNORE INTO categories (name, created_at) VALUES (?1, ?2)",
                     params![category, now],
                 )?;
+                Self::note_price_change(&tx, pid, Some(price_paise), cost_paise, "CSV Import", "", &admin.display_name, &now)?;
                 tx.execute(
                     "UPDATE products SET barcode=?1, name=?2, category=?3, hsn_code=?4, unit=?5,
                                          price_paise=?6, cost_paise=?7, gst_rate_bps=?8, stock_qty=?9,
@@ -2662,6 +2737,7 @@ impl PosService {
                     ],
                 )?;
                 let pid = tx.last_insert_rowid();
+                Self::note_first_price(&tx, pid, "CSV Import", &admin.display_name, &now)?;
                 if stock_qty.abs() > 1e-6 {
                     tx.execute(
                         "INSERT INTO stock_movements (product_id, delta_qty, reason, ref_no, user_name, created_at)
@@ -9982,6 +10058,8 @@ impl PosService {
                 )?;
             }
             if sets_cost {
+                let source = if edit_id.is_some() { "Stock-In Edit" } else { "Stock-In Bill" };
+                Self::note_price_change(&tx, ln.product_id, None, ln.net_unit_cost_paise, source, &bill_no, &admin.display_name, &now)?;
                 tx.execute(
                     "UPDATE products SET cost_paise = ?1, updated_at = ?2 WHERE id = ?3",
                     params![ln.net_unit_cost_paise, now, ln.product_id],
@@ -11012,6 +11090,43 @@ impl PosService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn price_history_starts_with_the_edits_in_the_activity_log() {
+        let svc = PosService::open_in_memory_demo().unwrap();
+        let t = svc.login("admin", "admin123").unwrap().token;
+        let pid = svc.list_products(&t, None, None, false, false).unwrap()[0].id;
+        {
+            let conn = svc.lock();
+            conn.execute_batch("DROP TABLE product_price_changes; DELETE FROM activity_logs").unwrap();
+            let uid: i64 = conn.query_row("SELECT id FROM users WHERE username = 'admin'", [], |r| r.get(0)).unwrap();
+            for (id, details) in [
+                (pid, "Updated product 'Rice price=Rs.9 cost=Rs.1' (S) price=Rs.1200.50 -> Rs.1,25,000.00 cost=Rs.10.00 -> Rs.10.00 gst=5% -> 5%"),
+                (pid, "Updated product 'Rice' (S) price=Rs.5.00 -> Rs.5.00 cost=Rs.10.00 -> Rs.10.00 gst=5% -> 12%"),
+                (pid, "Updated product 'Rice' (S)"),
+                (pid, "Updated product 'Rice' (S) price=Rs.x -> Rs.5.00 cost=Rs.10.00 -> Rs.10.00 gst=5% -> 5%"),
+                (999_999, "Updated product 'Gone' (S) price=Rs.1.00 -> Rs.2.00 cost=Rs.1.00 -> Rs.1.00 gst=5% -> 5%"),
+                (pid, "Updated product 'Rice' (S) price=Rs.5.00 -> Rs.5.00 cost=Rs.0.05 -> Rs.7.00 gst=5% -> 5%"),
+            ] {
+                conn.execute(
+                    "INSERT INTO activity_logs (user_id, username, role, action, entity_type, entity_id, details, created_at)
+                     VALUES (?1, 'admin', 'admin', 'PRODUCT_UPDATE', 'product', ?2, ?3, '2026-12-01 10:00:00')",
+                    params![uid, id.to_string(), details],
+                )
+                .unwrap();
+            }
+            crate::db::start_price_history(&conn).unwrap();
+            crate::db::start_price_history(&conn).unwrap(); // once only
+        }
+        let got: Vec<_> = svc
+            .list_price_changes(&t, PriceChangeFilter { limit: 10, ..Default::default() })
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.old_price_paise.unwrap(), c.new_price_paise, c.old_cost_paise.unwrap(), c.new_cost_paise, c.created_at))
+            .collect();
+        let at = || "2026-12-01 10:00:00".to_string();
+        assert_eq!(got, [(500, 500, 5, 700, at()), (120_050, 12_500_000, 1000, 1000, at())]);
+    }
 
     #[test]
     fn amounts_in_messages_have_indian_commas() {

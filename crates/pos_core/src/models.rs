@@ -351,6 +351,43 @@ pub struct StockAdjustmentRequest {
     pub ref_no: String,
 }
 
+/// One change of a product's selling or cost price.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PriceChange {
+    pub id: i64,
+    pub product_id: i64,
+    pub product_name: String,
+    pub sku: String,
+    /// None when the product was added, so there was no price before.
+    pub old_price_paise: Option<i64>,
+    pub new_price_paise: i64,
+    pub old_cost_paise: Option<i64>,
+    pub new_cost_paise: i64,
+    /// "Product Added", "Product Edit", "CSV Import", "Stock-In Bill" or "Stock-In Edit".
+    pub source: String,
+    pub ref_no: String,
+    pub user_name: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PriceChangeFilter {
+    #[serde(default)]
+    pub product_id: Option<i64>,
+    /// Part of a product's name, SKU or barcode.
+    #[serde(default)]
+    pub search: String,
+    /// "price" or "cost" for changes of only that one.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+    #[serde(default)]
+    pub limit: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StockMovement {
     pub id: i64,
