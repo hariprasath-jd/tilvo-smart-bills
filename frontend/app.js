@@ -4978,7 +4978,8 @@
               ? '<td class="text-right" style="white-space:nowrap;">' +
                   '<button type="button" class="btn btn-sm btn-icon" data-adjust-prod="' + p.id + '" title="Adjust stock" aria-label="Adjust stock of ' + esc(p.name) + '">' + ICONS.adjust + '</button> ' +
                   '<button type="button" class="btn btn-sm btn-icon" data-price-prod="' + p.id + '" title="Price history" aria-label="Price history of ' + esc(p.name) + '">' + ICONS.history + '</button> ' +
-                  '<button type="button" class="btn btn-sm btn-icon" data-edit-prod="' + p.id + '" title="Edit product" aria-label="Edit ' + esc(p.name) + '">' + ICONS.edit + '</button>' +
+                  '<button type="button" class="btn btn-sm btn-icon" data-edit-prod="' + p.id + '" title="Edit product" aria-label="Edit ' + esc(p.name) + '">' + ICONS.edit + '</button> ' +
+                  '<button type="button" class="btn btn-sm btn-icon" style="color:var(--danger);" data-remove-prod="' + p.id + '" title="Remove product" aria-label="Remove ' + esc(p.name) + '">' + ICONS.trash + '</button>' +
                 '</td>'
               : '') +
           '</tr>'
@@ -4996,6 +4997,13 @@
         b.addEventListener('click', function () {
           var id = Number(b.getAttribute('data-price-prod'));
           openPriceHistoryModal(rows.filter(function (x) { return x.id === id; })[0]);
+        });
+      });
+      tb.querySelectorAll('[data-remove-prod]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var id = Number(b.getAttribute('data-remove-prod'));
+          var p = rows.filter(function (x) { return x.id === id; })[0];
+          if (p) confirmRemoveProduct(p, b);
         });
       });
       tb.querySelectorAll('[data-adjust-prod]').forEach(function (b) {
@@ -5198,6 +5206,32 @@
     return rates.sort(function (a, b) { return a - b; });
   }
 
+  function confirmRemoveProduct(p, btn) {
+    if (state.cart.some(function (c) { return c.product.id === p.id; })) {
+      return toast(p.name + ' is in the current bill. Take it out of the bill first.', 'warn');
+    }
+    var stock = p.stock_qty > 0 ? ' It still has ' + printer.fmtQty(p.stock_qty) + ' ' + p.unit + ' in stock.' : '';
+    confirmDialog('Remove "' + p.name + '"?' + stock + ' It will no longer show in billing or inventory. Old bills and reports keep it.', function () {
+      btn.disabled = true;
+      api.deleteProduct(p.id).then(function () {
+        closeModal();
+        loadCoreData().then(loadInventory);
+        toast(p.name + ' removed', 'ok', {
+          label: 'Undo',
+          onClick: function () {
+            api.upsertProduct(Object.assign({}, p, { active: true })).then(function () {
+              loadCoreData().then(loadInventory);
+              toast(p.name + ' is back', 'ok');
+            }).catch(showError);
+          }
+        });
+      }).catch(function (err) {
+        btn.disabled = false;
+        showError(err);
+      });
+    }, { title: 'Remove Product', okLabel: 'Remove' });
+  }
+
   function openProductModal(p, onDone) {
     var editing = Boolean(p);
     var curCat = p ? (p.category || 'General') : (state.categories[0] || 'General');
@@ -5247,7 +5281,7 @@
         '</div>' +
       '</div>' +
       '<div class="modal-foot">' +
-        (editing ? '<button type="button" class="btn" style="margin-right:auto;color:var(--danger);" id="mp-delete">Archive</button>' : '') +
+        (editing ? '<button type="button" class="btn" style="margin-right:auto;color:var(--danger);" id="mp-delete">Remove</button>' : '') +
         '<button type="button" class="btn" ' + cancelAttr + '>' + cancelLabel + '</button>' +
         '<button type="button" class="btn btn-primary" id="mp-save">Save Product</button>' +
       '</div>'
@@ -5370,18 +5404,7 @@
     }
     if (editing) {
       $('mp-delete').addEventListener('click', function () {
-        confirmDialog('Archive product "' + p.name + '"? It will be hidden from billing.', function () {
-          var delBtn = $('mp-delete');
-          delBtn.disabled = true;
-          api.deleteProduct(p.id).then(function () {
-            closeModal();
-            loadCoreData().then(loadInventory);
-            toast('Product archived');
-          }).catch(function (err) {
-            delBtn.disabled = false;
-            showError(err);
-          });
-        }, { title: 'Archive Product', okLabel: 'Archive' });
+        confirmRemoveProduct(p, $('mp-delete'));
       });
     }
   }

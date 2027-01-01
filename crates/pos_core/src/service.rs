@@ -2059,7 +2059,7 @@ impl PosService {
                 |r| r.get(0),
             )?;
             if dup > 0 {
-                return Err(PosError::Conflict(format!("SKU '{}' already exists", sku)));
+                return Err(Self::sku_taken(&tx, &sku));
             }
 
             Self::note_price_change(&tx, existing_id, Some(req.price_paise), req.cost_paise, "Product Edit", "", &admin.display_name, &now)?;
@@ -2097,7 +2097,7 @@ impl PosService {
                 |r| r.get(0),
             )?;
             if dup > 0 {
-                return Err(PosError::Conflict(format!("SKU '{}' already exists", sku)));
+                return Err(Self::sku_taken(&tx, &sku));
             }
             tx.execute(
                 "INSERT INTO products (sku, barcode, name, category, category_id, hsn_code, unit, price_paise, cost_paise,
@@ -2177,6 +2177,18 @@ impl PosService {
             Self::row_to_product,
         )
         .map_err(Into::into)
+    }
+
+    /// A removed product is in no list but still holds its SKU, so the message says so.
+    fn sku_taken(conn: &Connection, sku: &str) -> PosError {
+        let removed: Option<String> = conn
+            .query_row("SELECT name FROM products WHERE sku = ?1 AND active = 0", params![sku], |r| r.get(0))
+            .optional()
+            .unwrap_or(None);
+        PosError::Conflict(match removed {
+            Some(name) => format!("SKU '{}' belongs to the removed product '{}'. Use another SKU.", sku, name),
+            None => format!("SKU '{}' already exists", sku),
+        })
     }
 
     pub fn delete_product(&self, token: &str, product_id: i64) -> PosResult<()> {

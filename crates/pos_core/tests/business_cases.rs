@@ -4015,3 +4015,34 @@ fn open_shift_is_shared_by_all_accounts() {
     assert_ne!(closed.closed_by.as_deref(), Some(shift.display_name.as_str()), "keeps who closed it");
     assert!(svc.get_active_shift(&admin).unwrap().is_none());
 }
+
+#[test]
+fn removing_a_product_needs_an_admin_and_keeps_its_bills() {
+    use serde_json::{from_value, json};
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let admin = svc.login("admin", "admin123").unwrap().token;
+    let cashier = svc.login("cashier", "cashier123").unwrap().token;
+    let p = add_product(&svc, &admin, "GONE-1", 50000, 10.0);
+    let cart = json!({"items": [{"product_id": p.id, "qty": 1.0}], "payment_method": "cash"});
+    let sale = svc.checkout(&cashier, from_value(cart.clone()).unwrap()).unwrap();
+    let listed = || svc.list_products(&admin, Some("GONE-1"), None, false, false).unwrap();
+
+    assert!(svc.delete_product(&cashier, p.id).is_err());
+    assert_eq!(listed().len(), 1);
+    svc.delete_product(&admin, p.id).unwrap();
+    assert!(listed().is_empty());
+    assert!(svc.checkout(&cashier, from_value(cart).unwrap()).is_err(), "cannot be sold any more");
+    assert_eq!(svc.get_sale(&admin, sale.id).unwrap().items[0].name, p.name);
+
+    let mut again = serde_json::to_value(&p).unwrap();
+    again["id"] = serde_json::Value::Null;
+    again["name"] = "Another".into();
+    let err = svc.upsert_product(&admin, from_value(again.clone()).unwrap()).unwrap_err().to_string();
+    assert!(err.contains("removed product"), "{err}");
+
+    // Undo: switched on again with its stock.
+    again["id"] = p.id.into();
+    again["name"] = p.name.as_str().into();
+    svc.upsert_product(&admin, from_value(again).unwrap()).unwrap();
+    assert_eq!(listed()[0].stock_qty, 9.0);
+}

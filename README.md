@@ -160,7 +160,8 @@ On first run, **Tilvo Smart Bills** automatically creates **Desktop** and **Star
 ### Inventory, Categories & Stock Protection
 - Category dropdown with inline **`+ Add New Category...`** creation and full **Settings → Categories** manager (rename propagates to all products; delete blocked while in use).
 - Overselling / negative stock blocked by default (configurable via **Allow Negative Stock Sales**).
-- **One Product per Name:** `Egg`, `egg` and ` EGG ` count as the same product, in the product form and in CSV import. Archived products free their name.
+- **One Product per Name:** `Egg`, `egg` and ` EGG ` count as the same product, in the product form and in CSV import. Removed products free their name but keep their SKU.
+- **Remove a Product:** Admins and above can remove a product from the list, with Undo. Old bills, reports and stock history keep it.
 - **Partial CSV Import & Export:** Updates existing SKUs while preserving omitted columns (`barcode`, `category`, `hsn_code`, `cost`, `gst`, `stock_qty`), rejects invalid GST values (e.g. `"18%"`) with a detailed error summary modal, and neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`).
 - Full **Stock Movements** audit trail (sales, edits, voids, partial returns, full refunds with credit note reference, manual inward/outward adjustments).
 
