@@ -4462,26 +4462,25 @@
         if (hit) addProduct(hit).querySelector('.po-row-qty').focus();
       });
 
+      // A saved supplier's details are changed on the Suppliers page, not on a bill.
+      function lockSupplier() {
+        var saved = Boolean($('po-sup-pick').value);
+        ['po-sup-name', 'po-sup-phone', 'po-sup-gstin', 'po-sup-addr'].forEach(function (id) { $(id).disabled = saved; });
+      }
+      lockSupplier();
+
       $('po-sup-pick').addEventListener('change', function () {
-        var sid = Number($('po-sup-pick').value || 0);
-        var sup = suppliers.filter(function (s) { return s.id === sid; })[0];
-        if (!sup) return;
+        var sup = suppliers.filter(function (s) { return s.id === Number($('po-sup-pick').value || 0); })[0] || {};
         $('po-sup-name').value = sup.name || '';
         $('po-sup-phone').value = sup.phone || '';
         $('po-sup-gstin').value = sup.gstin || '';
         $('po-sup-addr').value = sup.address || '';
+        lockSupplier();
         showSupplierBrief();
         recalcPoTotal();
+        if (!sup.id) $('po-sup-name').focus();
       });
-
-      $('po-sup-name').addEventListener('input', function () {
-        var sid = Number($('po-sup-pick').value || 0);
-        var sup = suppliers.filter(function (s) { return s.id === sid; })[0];
-        if (sup && ($('po-sup-name').value || '').trim().toLowerCase() !== (sup.name || '').trim().toLowerCase()) {
-          $('po-sup-pick').value = '';
-        }
-        recalcPoTotal();
-      });
+      $('po-sup-name').addEventListener('input', recalcPoTotal);
 
       function reject(el, message) {
         el.focus();

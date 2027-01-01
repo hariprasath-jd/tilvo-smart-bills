@@ -168,3 +168,34 @@ test('a stock-in bill can be rounded off', async ({ page, login }) => {
   await page.uncheck('#po-round-on');
   await expect(total).toHaveText('Rs. 100.60');
 });
+
+test('the details of a saved supplier cannot be typed over on a bill', async ({ page, login }) => {
+  await login();
+  const id = await page.evaluate(async () => {
+    await window.PosApi.upsertSupplier({ name: 'Saved Traders', phone: '9876543210', gstin: '', address: 'Market Road', notes: '' });
+    return (await window.PosApi.listSuppliers('')).find((s) => s.name === 'Saved Traders').id;
+  });
+  await page.click('.nav-btn[data-view="inventory"]');
+  await page.click('#btn-prod-add');
+  const fields = ['#po-sup-name', '#po-sup-phone', '#po-sup-gstin', '#po-sup-addr'];
+  for (const f of fields) await expect(page.locator(f)).toBeEnabled();
+  await page.selectOption('#po-sup-pick', String(id));
+  for (const f of fields) await expect(page.locator(f)).toBeDisabled();
+  await expect(page.locator('#po-sup-name')).toHaveValue('Saved Traders');
+  await expect(page.locator('#po-sup-phone')).toHaveValue('9876543210');
+  await page.selectOption('#po-sup-pick', '');
+  for (const f of fields) await expect(page.locator(f)).toBeEnabled();
+  await expect(page.locator('#po-sup-name')).toHaveValue('');
+
+  await page.selectOption('#po-sup-pick', String(id));
+  await page.fill('#po-find', await page.evaluate(async () => (await window.PosApi.listProducts({}))[0].sku));
+  await page.click('#btn-po-add-row');
+  await page.fill('#po-bill-no', 'SV-1');
+  await page.click('#btn-po-save');
+  await expect(page.getByText('Stock-in bill SV-1 saved')).toBeVisible();
+  await page.click('[data-inv-tab="purchases"]');
+  const bill = page.locator('#purchases-tbody tr', { hasText: 'SV-1' });
+  await expect(bill).toContainText('9876543210');
+  await bill.getByRole('button', { name: 'Edit' }).click();
+  await expect(page.locator('#po-sup-name')).toBeDisabled();
+});
