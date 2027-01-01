@@ -8595,6 +8595,21 @@ impl PosService {
         })
     }
 
+    /// The counter has one cash drawer, so its open shift is shared by every account.
+    /// Older versions could leave one open per account: those come up one by one, oldest first.
+    fn open_counter_shift(conn: &Connection) -> PosResult<Option<ShiftRecord>> {
+        Ok(conn
+            .query_row(
+                "SELECT id, user_id, username, display_name, opening_float_paise, expected_cash_paise,
+                        counted_cash_paise, variance_paise, cash_in_paise, cash_out_paise,
+                        status, notes, opened_at, closed_at, closed_by
+                 FROM shifts WHERE status = 'open' ORDER BY id LIMIT 1",
+                [],
+                Self::row_to_shift_base,
+            )
+            .optional()?)
+    }
+
     pub fn open_shift(&self, token: &str, req: OpenShiftRequest) -> PosResult<ShiftRecord> {
         let mut conn = self.lock();
         let user = Self::require_user(&conn, token)?;
@@ -8604,15 +8619,11 @@ impl PosService {
                 "Opening cash float cannot be negative".into(),
             ));
         }
-        let already: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM shifts WHERE user_id = ?1 AND status = 'open'",
-            params![user.id],
-            |r| r.get(0),
-        )?;
-        if already > 0 {
-            return Err(PosError::Conflict(
-                "You already have an open shift. Close it before opening a new one.".into(),
-            ));
+        if let Some(open) = Self::open_counter_shift(&conn)? {
+            return Err(PosError::Conflict(format!(
+                "The counter already has an open shift, opened by {}. Close it before opening a new one.",
+                open.display_name
+            )));
         }
         let now = Self::now_str();
         let tx = conn.unchecked_transaction()?;
@@ -8647,19 +8658,8 @@ impl PosService {
 
     pub fn get_active_shift(&self, token: &str) -> PosResult<Option<ShiftRecord>> {
         let conn = self.lock();
-        let user = Self::require_user(&conn, token)?;
-        let base = conn
-            .query_row(
-                "SELECT id, user_id, username, display_name, opening_float_paise, expected_cash_paise,
-                        counted_cash_paise, variance_paise, cash_in_paise, cash_out_paise,
-                        status, notes, opened_at, closed_at, closed_by
-                 FROM shifts WHERE user_id = ?1 AND status = 'open'
-                 ORDER BY id DESC LIMIT 1",
-                params![user.id],
-                Self::row_to_shift_base,
-            )
-            .optional()?;
-        match base {
+        let _user = Self::require_user(&conn, token)?;
+        match Self::open_counter_shift(&conn)? {
             Some(s) => Ok(Some(Self::hydrate_shift(&conn, s)?)),
             None => Ok(None),
         }
@@ -8684,14 +8684,9 @@ impl PosService {
                 "Amount must be greater than zero".into(),
             ));
         }
-        let shift_id: i64 = conn
-            .query_row(
-                "SELECT id FROM shifts WHERE user_id = ?1 AND status = 'open' ORDER BY id DESC LIMIT 1",
-                params![user.id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| PosError::NotFound("No open shift found. Open a shift first.".into()))?;
+        let shift_id = Self::open_counter_shift(&conn)?
+            .ok_or_else(|| PosError::NotFound("No open shift found. Open a shift first.".into()))?
+            .id;
         let now = Self::now_str();
         let tx = conn.unchecked_transaction()?;
         tx.execute(
@@ -8742,17 +8737,7 @@ impl PosService {
                 "Counted cash cannot be negative".into(),
             ));
         }
-        let base = conn
-            .query_row(
-                "SELECT id, user_id, username, display_name, opening_float_paise, expected_cash_paise,
-                        counted_cash_paise, variance_paise, cash_in_paise, cash_out_paise,
-                        status, notes, opened_at, closed_at, closed_by
-                 FROM shifts WHERE user_id = ?1 AND status = 'open'
-                 ORDER BY id DESC LIMIT 1",
-                params![user.id],
-                Self::row_to_shift_base,
-            )
-            .optional()?
+        let base = Self::open_counter_shift(&conn)?
             .ok_or_else(|| PosError::NotFound("No open shift found".into()))?;
         let hydrated = Self::hydrate_shift(&conn, base)?;
         let expected = hydrated.expected_cash_paise;

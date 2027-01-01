@@ -5851,7 +5851,7 @@
       if (sh) {
         btn.textContent = 'Shift Open';
         btn.className = 'btn btn-sm btn-primary';
-        btn.title = 'Expected cash: ' + money(sh.expected_cash_paise) + ' (Click for Pay-In / Drop / Close)';
+        btn.title = 'Expected cash: ' + money(sh.expected_cash_paise) + ', opened by ' + (sh.display_name || sh.username) + ' (Click for Pay-In / Drop / Close)';
       } else {
         btn.textContent = 'Open Shift';
         btn.className = 'btn btn-sm';
@@ -5894,11 +5894,12 @@
       }
 
       var mvRows = (sh.movements || []).map(function (m) {
-        return '<tr><td class="small mono">' + esc(m.created_at) + '</td><td>' + (m.kind === 'pay_in' ? '<span class="badge badge-green">Pay-In</span>' : '<span class="badge badge-amber">Drop</span>') + '</td><td class="text-right tabular"><strong>' + money(m.amount_paise) + '</strong></td><td class="small">' + esc(m.reason || '-') + '</td></tr>';
+        return '<tr><td class="small mono">' + esc(m.created_at) + '</td><td>' + (m.kind === 'pay_in' ? '<span class="badge badge-green">Pay-In</span>' : '<span class="badge badge-amber">Drop</span>') + '</td><td class="text-right tabular"><strong>' + money(m.amount_paise) + '</strong></td><td class="small">' + esc(m.reason || '-') + '</td><td class="small">' + esc(m.created_by || '-') + '</td></tr>';
       }).join('');
       openModal(
         '<div class="modal-head"><h3>Active Shift #' + sh.id + ' (X-Report)</h3><button type="button" class="btn btn-ghost btn-sm" data-close-modal>' + ICONS.close + '</button></div>' +
         '<div class="modal-body">' +
+          '<p class="small muted" style="margin-top:0;">Opened by <strong>' + esc(sh.display_name || sh.username || '-') + '</strong> at ' + esc(sh.opened_at) + '. This balance is shared by all accounts.</p>' +
           '<div class="kpi-grid" style="margin-bottom:12px;">' +
             '<div class="kpi-card"><div class="kpi-label">Opening Float</div><div class="kpi-value">' + money(sh.opening_float_paise) + '</div></div>' +
             '<div class="kpi-card"><div class="kpi-label">Cash Sales</div><div class="kpi-value" style="color:var(--ok);">' + money(sh.cash_sales_paise) + '</div></div>' +
@@ -5914,7 +5915,7 @@
               '<button type="button" class="btn btn-sm" id="btn-sh-mv-add">Record</button>' +
             '</div>' +
           '</div>' +
-          (mvRows ? '<div class="table-wrap" style="margin-bottom:12px;"><table class="data-table"><thead><tr><th>Time</th><th>Type</th><th class="text-right">Amount</th><th>Reason</th></tr></thead><tbody>' + mvRows + '</tbody></table></div>' : '') +
+          (mvRows ? '<div class="table-wrap" style="margin-bottom:12px;"><table class="data-table"><thead><tr><th>Time</th><th>Type</th><th class="text-right">Amount</th><th>Reason</th><th>By</th></tr></thead><tbody>' + mvRows + '</tbody></table></div>' : '') +
           '<div class="card" style="padding:10px 12px;">' +
             '<div class="small" style="font-weight:600;margin-bottom:6px;">Close Shift</div>' +
             '<div class="form-grid">' +
@@ -6065,7 +6066,7 @@
               '<td class="mono">#' + s.id + '</td>' +
               '<td>' + esc(s.display_name || s.username) + '</td>' +
               '<td class="small">' + esc(s.opened_at) + '</td>' +
-              '<td class="small">' + esc(s.closed_at || '-') + '</td>' +
+              '<td class="small">' + esc(s.closed_at || '-') + (s.closed_by ? '<div class="muted">by ' + esc(s.closed_by) + '</div>' : '') + '</td>' +
               '<td class="text-right tabular">' + money(s.opening_float_paise) + '</td>' +
               '<td class="text-right tabular">' + money(s.expected_cash_paise) + '</td>' +
               '<td class="text-right tabular">' + (s.counted_cash_paise !== null && s.counted_cash_paise !== undefined ? money(s.counted_cash_paise) : '-') + '</td>' +

@@ -3988,3 +3988,30 @@ fn round_off_can_be_chosen_for_one_bill() {
         assert_eq!(held.estimated_total_paise, if round == Some(true) { 10000 } else { 10040 });
     }
 }
+
+#[test]
+fn open_shift_is_shared_by_all_accounts() {
+    use serde_json::{from_value, json};
+    let svc = PosService::open_in_memory_demo().unwrap();
+    let admin = svc.login("admin", "admin123").unwrap().token;
+    let cashier = svc.login("cashier", "cashier123").unwrap().token;
+    let p = add_product(&svc, &admin, "SHARED-1", 50000, 10.0);
+    let balance = |t: &str| svc.get_active_shift(t).unwrap().unwrap().expected_cash_paise;
+
+    let shift = svc.open_shift(&admin, from_value(json!({"opening_float_paise": 100000})).unwrap()).unwrap();
+    assert_eq!(svc.get_active_shift(&cashier).unwrap().unwrap().id, shift.id);
+    let second = svc.open_shift(&cashier, from_value(json!({"opening_float_paise": 0})).unwrap());
+    assert!(second.unwrap_err().to_string().contains(&shift.display_name), "says who opened it");
+
+    let sale = json!({"items": [{"product_id": p.id, "qty": 1.0}], "tax_inclusive": true, "payment_method": "cash"});
+    svc.checkout(&cashier, from_value(sale.clone()).unwrap()).unwrap();
+    svc.checkout(&admin, from_value(sale).unwrap()).unwrap();
+    svc.record_shift_cash_movement(&cashier, from_value(json!({"kind": "drop", "amount_paise": 30000, "reason": "Safe"})).unwrap())
+        .unwrap();
+    assert_eq!((balance(&admin), balance(&cashier)), (170000, 170000));
+
+    let closed = svc.close_shift(&cashier, from_value(json!({"counted_cash_paise": 170000})).unwrap()).unwrap();
+    assert_eq!((closed.id, closed.variance_paise), (shift.id, Some(0)));
+    assert_ne!(closed.closed_by.as_deref(), Some(shift.display_name.as_str()), "keeps who closed it");
+    assert!(svc.get_active_shift(&admin).unwrap().is_none());
+}
