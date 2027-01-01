@@ -1,6 +1,6 @@
 [package]
 name = "pos_core"
-version = "3.0.0"
+version = "3.0.1"
 edition = "2021"
 rust-version = "1.77"
 description = "Core offline-first retail POS engine (SQLite, GST, inventory, RBAC, reporting) compatible with Windows 7 SP1"
